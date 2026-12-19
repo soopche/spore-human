@@ -1,0 +1,397 @@
+import { CampResources, EraIndex } from './erasCatalog';
+
+export type VehicleId =
+  | 'raft_boat'
+  | 'mount_cart'
+  | 'sail_boat'
+  | 'armored_transport'
+  | 'hover_glider';
+
+export type VehicleDomain = 'water' | 'land' | 'hover';
+
+export interface VehicleDefinition {
+  id: VehicleId;
+  name: string;
+  shortName: string;
+  description: string;
+  requiredEra: EraIndex;
+  minIntellect: number;
+  domain: VehicleDomain;
+  baseSpeed: number;
+  baseTurnRate: number;
+  cargoMult: number;
+  armorBonus: number;
+  ramDamage: number;
+  visionBonusMeters: number;
+  hasReconCam: boolean;
+  canDeepSeaFish: boolean;
+  maxHp: number;
+  craftCost: CampResources;
+  repairCost: CampResources;
+  primaryColor: string;
+  accentColor: string;
+}
+
+export interface VehicleInstanceState {
+  crafted: boolean;
+  hp: number;
+}
+
+export type VehicleFleetState = Partial<Record<VehicleId, VehicleInstanceState>>;
+
+export const VEHICLES_CATALOG: VehicleDefinition[] = [
+  {
+    id: 'raft_boat',
+    name: 'Вёсельная лодка / плот',
+    shortName: 'Лодка',
+    description: 'Эпоха 2: плавание по глубокому морю и ловля крупной глубоководной рыбы.',
+    requiredEra: 2,
+    minIntellect: 5,
+    domain: 'water',
+    baseSpeed: 9.2,
+    baseTurnRate: 2.0,
+    cargoMult: 1.35,
+    armorBonus: 2,
+    ramDamage: 8,
+    visionBonusMeters: 6,
+    hasReconCam: false,
+    canDeepSeaFish: true,
+    maxHp: 110,
+    craftCost: { wood: 14, stone: 0, ore: 0 },
+    repairCost: { wood: 6, stone: 0, ore: 0 },
+    primaryColor: '#8d5b34',
+    accentColor: '#d9b57e',
+  },
+  {
+    id: 'mount_cart',
+    name: 'Ездовой зверь и повозка',
+    shortName: 'Повозка',
+    description: 'Эпоха 3: уверенный сухопутный ход и двойной сбор ресурсов с большим грузом.',
+    requiredEra: 3,
+    minIntellect: 6,
+    domain: 'land',
+    baseSpeed: 12.6,
+    baseTurnRate: 2.2,
+    cargoMult: 2.0,
+    armorBonus: 5,
+    ramDamage: 16,
+    visionBonusMeters: 8,
+    hasReconCam: false,
+    canDeepSeaFish: false,
+    maxHp: 180,
+    craftCost: { wood: 22, stone: 6, ore: 4 },
+    repairCost: { wood: 9, stone: 2, ore: 2 },
+    primaryColor: '#7a4f2d',
+    accentColor: '#c28b42',
+  },
+  {
+    id: 'sail_boat',
+    name: 'Парусный бот',
+    shortName: 'Парусник',
+    description: 'Эпоха 4: морской парусник для дальних рейдов и крупного улова.',
+    requiredEra: 4,
+    minIntellect: 7,
+    domain: 'water',
+    baseSpeed: 14.2,
+    baseTurnRate: 1.9,
+    cargoMult: 2.2,
+    armorBonus: 7,
+    ramDamage: 18,
+    visionBonusMeters: 16,
+    hasReconCam: false,
+    canDeepSeaFish: true,
+    maxHp: 260,
+    craftCost: { wood: 34, stone: 8, ore: 10 },
+    repairCost: { wood: 14, stone: 3, ore: 4 },
+    primaryColor: '#5c3c24',
+    accentColor: '#f3ede0',
+  },
+  {
+    id: 'armored_transport',
+    name: 'Бронированный транспорт',
+    shortName: 'Броневик',
+    description: 'Эпоха 4: тяжёлый таран для штурма стен и ворот, высокая броня и грузоподъёмность.',
+    requiredEra: 4,
+    minIntellect: 8,
+    domain: 'land',
+    baseSpeed: 11.4,
+    baseTurnRate: 1.7,
+    cargoMult: 2.5,
+    armorBonus: 16,
+    ramDamage: 40,
+    visionBonusMeters: 12,
+    hasReconCam: false,
+    canDeepSeaFish: false,
+    maxHp: 420,
+    craftCost: { wood: 26, stone: 22, ore: 28 },
+    repairCost: { wood: 10, stone: 8, ore: 12 },
+    primaryColor: '#475569',
+    accentColor: '#d97706',
+  },
+  {
+    id: 'hover_glider',
+    name: 'Ховер-глайдер / Разведмашина',
+    shortName: 'Ховер',
+    description: 'Эпоха 5: парит над сушей и морем, оснащён бортовой камерой (+35м обзор).',
+    requiredEra: 5,
+    minIntellect: 10,
+    domain: 'hover',
+    baseSpeed: 17.8,
+    baseTurnRate: 2.5,
+    cargoMult: 2.5,
+    armorBonus: 12,
+    ramDamage: 28,
+    visionBonusMeters: 35,
+    hasReconCam: true,
+    canDeepSeaFish: true,
+    maxHp: 320,
+    craftCost: { wood: 20, stone: 20, ore: 42 },
+    repairCost: { wood: 8, stone: 8, ore: 18 },
+    primaryColor: '#e2e8f0',
+    accentColor: '#0ea5e9',
+  },
+];
+
+export const VEHICLES_BY_ID: Record<VehicleId, VehicleDefinition> = Object.fromEntries(
+  VEHICLES_CATALOG.map((v) => [v.id, v])
+) as Record<VehicleId, VehicleDefinition>;
+
+export function formatResourceCostLabel(cost: CampResources): string {
+  const parts: string[] = [];
+  if (cost.wood > 0) parts.push(`🪵${cost.wood}`);
+  if (cost.stone > 0) parts.push(`🪨${cost.stone}`);
+  if (cost.ore > 0) parts.push(`⛏${cost.ore}`);
+  return parts.join(' ');
+}
+
+export function canAffordCampCost(have: CampResources, cost: CampResources): boolean {
+  return have.wood >= cost.wood && have.stone >= cost.stone && have.ore >= cost.ore;
+}
+
+export function normalizeVehicleFleet(raw: unknown): VehicleFleetState {
+  const out: VehicleFleetState = {};
+  if (!raw || typeof raw !== 'object') return out;
+  const obj = raw as Record<string, unknown>;
+  for (const def of VEHICLES_CATALOG) {
+    const entry = obj[def.id];
+    if (entry && typeof entry === 'object') {
+      const rec = entry as Record<string, unknown>;
+      const crafted = Boolean(rec.crafted);
+      const hp =
+        typeof rec.hp === 'number' && Number.isFinite(rec.hp)
+          ? Math.max(0, Math.min(def.maxHp, Math.round(rec.hp)))
+          : crafted
+            ? def.maxHp
+            : 0;
+      if (crafted) {
+        out[def.id] = { crafted: true, hp };
+      }
+    }
+  }
+  return out;
+}
+
+export function craftOrRepairVehicle(
+  fleet: VehicleFleetState,
+  vehicleId: VehicleId,
+  resources: CampResources
+): {
+  ok: boolean;
+  action: 'ready' | 'crafted' | 'repaired' | 'insufficient';
+  fleet: VehicleFleetState;
+  resources: CampResources;
+  message: string;
+} {
+  const def = VEHICLES_BY_ID[vehicleId];
+  const cur = fleet[vehicleId];
+
+  // Already crafted & healthy -> ready to ride immediately!
+  if (cur?.crafted && cur.hp > 0) {
+    return {
+      ok: true,
+      action: 'ready',
+      fleet,
+      resources,
+      message: `Транспорт: ${def.name} (V — выйти)`,
+    };
+  }
+
+  const isRepair = Boolean(cur?.crafted && cur.hp <= 0);
+  const cost = isRepair ? def.repairCost : def.craftCost;
+  if (!canAffordCampCost(resources, cost)) {
+    const missing: string[] = [];
+    if (resources.wood < cost.wood) missing.push(`Дерево ${resources.wood}/${cost.wood}`);
+    if (resources.stone < cost.stone) missing.push(`Камень ${resources.stone}/${cost.stone}`);
+    if (resources.ore < cost.ore) missing.push(`Руда ${resources.ore}/${cost.ore}`);
+    return {
+      ok: false,
+      action: 'insufficient',
+      fleet,
+      resources,
+      message: `${isRepair ? 'Для починки' : 'Для постройки'} «${def.shortName}» нужно: ${missing.join(', ')}`,
+    };
+  }
+
+  const nextResources: CampResources = {
+    wood: resources.wood - cost.wood,
+    stone: resources.stone - cost.stone,
+    ore: resources.ore - cost.ore,
+  };
+  const nextFleet: VehicleFleetState = {
+    ...fleet,
+    [vehicleId]: { crafted: true, hp: def.maxHp },
+  };
+  return {
+    ok: true,
+    action: isRepair ? 'repaired' : 'crafted',
+    fleet: nextFleet,
+    resources: nextResources,
+    message: isRepair
+      ? `🔧 «${def.shortName}» отремонтирован (${formatResourceCostLabel(cost)})!`
+      : `🛠️ Построен транспорт «${def.name}» (${formatResourceCostLabel(cost)})!`,
+  };
+}
+
+export function repairDamagedVehicle(
+  fleet: VehicleFleetState,
+  vehicleId: VehicleId,
+  resources: CampResources
+): {
+  ok: boolean;
+  fleet: VehicleFleetState;
+  resources: CampResources;
+  message: string;
+} {
+  const def = VEHICLES_BY_ID[vehicleId];
+  const cur = fleet[vehicleId];
+  if (!cur?.crafted) {
+    return { ok: false, fleet, resources, message: 'Сначала постройте этот транспорт' };
+  }
+  if (cur.hp >= def.maxHp) {
+    return { ok: false, fleet, resources, message: `«${def.shortName}» уже в полном порядке` };
+  }
+  const cost = def.repairCost;
+  if (!canAffordCampCost(resources, cost)) {
+    return {
+      ok: false,
+      fleet,
+      resources,
+      message: `Для починки «${def.shortName}» нужно: ${formatResourceCostLabel(cost)}`,
+    };
+  }
+  return {
+    ok: true,
+    fleet: { ...fleet, [vehicleId]: { crafted: true, hp: def.maxHp } },
+    resources: {
+      wood: resources.wood - cost.wood,
+      stone: resources.stone - cost.stone,
+      ore: resources.ore - cost.ore,
+    },
+    message: `🔧 «${def.shortName}» полностью отремонтирован (${formatResourceCostLabel(cost)})`,
+  };
+}
+
+export function damageVehicleState(
+  fleet: VehicleFleetState,
+  vehicleId: VehicleId,
+  incomingDamage: number
+): {
+  fleet: VehicleFleetState;
+  hp: number;
+  maxHp: number;
+  destroyed: boolean;
+  vehicleDamage: number;
+  riderDamage: number;
+} {
+  const def = VEHICLES_BY_ID[vehicleId];
+  const curHp = fleet[vehicleId]?.hp ?? def.maxHp;
+  const hullReduction = Math.max(0.45, 1 - def.armorBonus * 0.022);
+  const vehicleDamage = Math.max(2, Math.round(incomingDamage * 0.78 * hullReduction));
+  const riderDamage = Math.max(1, Math.round(incomingDamage * 0.25 * hullReduction));
+  const nextHp = Math.max(0, curHp - vehicleDamage);
+  const destroyed = nextHp <= 0;
+
+  return {
+    fleet: {
+      ...fleet,
+      [vehicleId]: { crafted: true, hp: nextHp },
+    },
+    hp: nextHp,
+    maxHp: def.maxHp,
+    destroyed,
+    vehicleDamage,
+    riderDamage,
+  };
+}
+
+export interface VehicleAccessStatus {
+  def: VehicleDefinition;
+  unlockedByEra: boolean;
+  canDrive: boolean;
+  crafted: boolean;
+  broken: boolean;
+  hp: number;
+  maxHp: number;
+  missingReason: string | null;
+}
+
+export function evaluateVehicleAccess(
+  eraIndex: EraIndex,
+  intellect: number,
+  fleet?: VehicleFleetState
+): VehicleAccessStatus[] {
+  return VEHICLES_CATALOG.map((def) => {
+    const unlockedByEra = eraIndex >= def.requiredEra;
+    const hasInt = intellect >= def.minIntellect || eraIndex > def.requiredEra;
+    const inst = fleet?.[def.id];
+    const crafted = Boolean(inst?.crafted);
+    const hp = crafted ? Math.max(0, inst?.hp ?? 0) : 0;
+    const broken = crafted && hp <= 0;
+    let missingReason: string | null = null;
+    if (!unlockedByEra) {
+      missingReason = `Нужна Эпоха ${def.requiredEra}`;
+    } else if (!hasInt) {
+      missingReason = `Нужен Интеллект ${def.minIntellect}+ (сейчас ${intellect})`;
+    }
+    return {
+      def,
+      unlockedByEra,
+      canDrive: unlockedByEra && hasInt,
+      crafted,
+      broken,
+      hp,
+      maxHp: def.maxHp,
+      missingReason,
+    };
+  });
+}
+
+export interface ComputedVehiclePerf {
+  topSpeed: number;
+  turnRate: number;
+  cargoMult: number;
+  ramDamage: number;
+  visionBonusMeters: number;
+  intellectEfficiencyPct: number;
+}
+
+export function computeVehiclePerformance(
+  def: VehicleDefinition,
+  intellect: number
+): ComputedVehiclePerf {
+  const extraInt = Math.max(0, intellect - def.minIntellect);
+  // Intellect directly improves steering precision, speed, cargo routing & optics
+  const speedMult = 1 + Math.min(0.45, extraInt * 0.032);
+  const turnMult = 1 + Math.min(0.5, extraInt * 0.035);
+  const cargoBonus = Math.min(1.0, extraInt * 0.06);
+  const visionExtra = Math.min(20, Math.round(extraInt * 1.4));
+
+  return {
+    topSpeed: Math.round(def.baseSpeed * speedMult * 10) / 10,
+    turnRate: Math.round(def.baseTurnRate * turnMult * 100) / 100,
+    cargoMult: Math.round((def.cargoMult + cargoBonus) * 100) / 100,
+    ramDamage: Math.round(def.ramDamage * (1 + extraInt * 0.025)),
+    visionBonusMeters: def.visionBonusMeters + visionExtra,
+    intellectEfficiencyPct: Math.round(speedMult * 100),
+  };
+}

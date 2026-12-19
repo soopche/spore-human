@@ -1,0 +1,6 @@
+{
+  "name": "Эволюция: Берег и Стая",
+  "description": "3D браузерная игра-эволюция: редактор существа, выживание на берегу и в воде, развитие отряда и переход между эпохами.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

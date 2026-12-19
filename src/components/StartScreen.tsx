@@ -1,0 +1,498 @@
+import React, { useEffect, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { Upload, Dna, Sparkles, Plus, Play, X, Check, Users } from 'lucide-react';
+import {
+  CreatureSaveData,
+  createPresetSave,
+  parseSporeAnalogDna,
+} from '../core/dnaContract';
+import { buildCreatureRig } from '../three/creatureMesh';
+import {
+  applyStudioEnvironment,
+  createStandardRenderer,
+  detectSoftwareGl,
+  startPacedLoop,
+} from '../three/glUtils';
+import { buildTerrainMesh, buildWaterMesh, groundHeightAt } from '../three/terrain';
+import { buildWorldProps } from '../three/worldProps';
+
+interface StartScreenProps {
+  urlDnaRaw: string | null;
+  existingSave: CreatureSaveData | null;
+  onImportDna: (save: CreatureSaveData) => void;
+  onStartAmphibian: () => void;
+  onStartScratch: () => void;
+  onResumeSaved: () => void;
+  onOpenCoopModal: () => void;
+}
+
+const SAMPLE_SPORE_ANALOG_JSON = JSON.stringify(
+  {
+    speciesName: 'Аква-Искатель',
+    dietType: 'omnivore',
+    primaryColor: '#ef6b3b',
+    spotsColor: '#2bb7b0',
+    dna: 65,
+    segments: 3,
+    parts: [{ type: 'flagella' }, { type: 'jaw' }],
+  },
+  null,
+  2
+);
+
+export const StartScreen: React.FC<StartScreenProps> = ({
+  urlDnaRaw,
+  existingSave,
+  onImportDna,
+  onStartAmphibian,
+  onStartScratch,
+  onResumeSaved,
+  onOpenCoopModal,
+}) => {
+  const mountRef = useRef<HTMLDivElement | null>(null);
+  const [importOpen, setImportOpen] = useState(Boolean(urlDnaRaw));
+  const [rawText, setRawText] = useState(urlDnaRaw ?? '');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [urlDetectedMsg, setUrlDetectedMsg] = useState<string | null>(
+    urlDnaRaw ? 'Обнаружен код ДНК в адресной строке — можно сразу импортировать.' : null
+  );
+
+  // Enter / Space shortcut to start primary path when modal is closed
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (importOpen) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        onStartAmphibian();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [importOpen, onStartAmphibian]);
+
+  // Live 3D Coastal Showcase matching the reference artwork
+  useEffect(() => {
+    const container = mountRef.current;
+    if (!container) return;
+
+    const isSoftwareGl = detectSoftwareGl();
+    const renderer = createStandardRenderer(container, isSoftwareGl);
+
+    const scene = new THREE.Scene();
+    const skyColor = new THREE.Color('#8ed1f5');
+    scene.background = skyColor;
+    scene.fog = new THREE.FogExp2('#9ad5f2', 0.011);
+
+    const envTex = applyStudioEnvironment(renderer, scene);
+
+    const camera = new THREE.PerspectiveCamera(
+      46,
+      (container.clientWidth || window.innerWidth) / (container.clientHeight || window.innerHeight),
+      0.1,
+      260
+    );
+
+    // Warm golden sunlight + cool sky/ground fill
+    const hemi = new THREE.HemisphereLight('#a8e0ff', '#5b7d38', 0.68);
+    scene.add(hemi);
+
+    const sun = new THREE.DirectionalLight('#ffefd0', 1.65);
+    sun.position.set(24, 34, 18);
+    if (!isSoftwareGl) {
+      sun.castShadow = true;
+      sun.shadow.mapSize.set(1024, 1024);
+      sun.shadow.camera.left = -26;
+      sun.shadow.camera.right = 26;
+      sun.shadow.camera.top = 26;
+      sun.shadow.camera.bottom = -26;
+      sun.shadow.bias = -0.0005;
+      sun.shadow.normalBias = 0.02;
+    }
+    scene.add(sun);
+
+    const terrain = buildTerrainMesh();
+    scene.add(terrain);
+
+    const water = buildWaterMesh(isSoftwareGl);
+    scene.add(water.mesh);
+
+    const props = buildWorldProps({ compact: true });
+    scene.add(props.group);
+
+    // Hero amphibian standing right at the shoreline, emerging from turquoise water!
+    const preset = createPresetSave('amphibian');
+    const heroRig = buildCreatureRig(preset.palette, preset.parts, {
+      maxAnisotropy: renderer.capabilities.getMaxAnisotropy(),
+    });
+    const hx = 2.8;
+    const hz = 1.8;
+    heroRig.root.position.set(hx, groundHeightAt(hx, hz), hz);
+    heroRig.root.rotation.y = -0.65;
+    heroRig.root.scale.setScalar(1.22);
+    scene.add(heroRig.root);
+
+    // 2 allied creatures of the same species on the grassy hill behind hero (just like reference)
+    const ally1 = buildCreatureRig(preset.palette, preset.parts, { maxAnisotropy: 2 });
+    ally1.root.position.set(12.2, groundHeightAt(12.2, -5.2), -5.2);
+    ally1.root.rotation.y = -1.1;
+    ally1.root.scale.setScalar(0.95);
+    scene.add(ally1.root);
+
+    const ally2 = buildCreatureRig(preset.palette, preset.parts, { maxAnisotropy: 2 });
+    ally2.root.position.set(15.2, groundHeightAt(15.2, -2.5), -2.5);
+    ally2.root.rotation.y = -1.7;
+    ally2.root.scale.setScalar(0.92);
+    scene.add(ally2.root);
+
+    if (!isSoftwareGl) {
+      renderer.compile(scene, camera);
+    }
+
+    const onResize = () => {
+      if (!container) return;
+      const w = container.clientWidth || window.innerWidth;
+      const h = container.clientHeight || window.innerHeight;
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+    };
+    window.addEventListener('resize', onResize);
+
+    const loop = startPacedLoop(renderer, isSoftwareGl, (dt, elapsed) => {
+      water.update(elapsed, 1.0);
+      props.updateFish(dt, elapsed);
+
+      // Gentle breathing & shoreline idle motion
+      heroRig.update({
+        moveSpeed: 0.25,
+        walkPhase: elapsed * 1.4,
+        isSwimming: false,
+        isGrounded: true,
+        isGliding: false,
+        attackProgress: 0,
+        hitFlash: 0,
+        squashY: 1 + Math.sin(elapsed * 2.2) * 0.015,
+        time: elapsed,
+      });
+
+      ally1.update({
+        moveSpeed: 0.15,
+        walkPhase: elapsed * 1.1 + 1.2,
+        isSwimming: false,
+        isGrounded: true,
+        isGliding: false,
+        attackProgress: 0,
+        hitFlash: 0,
+        squashY: 1,
+        time: elapsed + 1.5,
+      });
+      ally2.update({
+        moveSpeed: 0.15,
+        walkPhase: elapsed * 1.1 + 2.6,
+        isSwimming: false,
+        isGrounded: true,
+        isGliding: false,
+        attackProgress: 0,
+        hitFlash: 0,
+        squashY: 1,
+        time: elapsed + 3.1,
+      });
+
+      // Smooth panoramic coastal framing with hero in right-center, calm negative space on left for title/buttons
+      const pan = Math.sin(elapsed * 0.22) * 0.65;
+      camera.position.set(-4.6 + pan * 0.4, 2.75 + Math.sin(elapsed * 0.35) * 0.14, 7.6 + pan * 0.5);
+      camera.lookAt(1.3, 1.45, 0.2);
+
+      renderer.render(scene, camera);
+    });
+
+    return () => {
+      loop.stop();
+      window.removeEventListener('resize', onResize);
+      heroRig.dispose();
+      ally1.dispose();
+      ally2.dispose();
+      props.dispose();
+      terrain.geometry.dispose();
+      (terrain.material as THREE.Material).dispose();
+      water.mesh.geometry.dispose();
+      water.material.dispose();
+      water.rippleTex.dispose();
+      envTex.dispose();
+      renderer.dispose();
+      if (renderer.domElement.parentElement === container) {
+        container.removeChild(renderer.domElement);
+      }
+    };
+  }, []);
+
+  const handleConfirmImport = () => {
+    const res = parseSporeAnalogDna(rawText);
+    if (!res.ok) {
+      setErrorMsg(res.error);
+      return;
+    }
+    setErrorMsg(null);
+    onImportDna(res.data);
+  };
+
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const content = String(reader.result || '');
+      setRawText(content);
+      setErrorMsg(null);
+      setUrlDetectedMsg(`Загружен файл: ${file.name}`);
+    };
+    reader.readAsText(file);
+  };
+
+  return (
+    <div className="relative w-full h-full overflow-hidden">
+      {/* Isolated WebGL canvas mount */}
+      <div ref={mountRef} data-testid="title-canvas" className="absolute inset-0 z-0" />
+
+      {/* Measured left-side contrast scrim for typography legibility over sunny sky */}
+      <div
+        className="pointer-events-none absolute inset-0 z-10"
+        style={{
+          background:
+            'linear-gradient(105deg, rgba(10, 30, 36, 0.84) 0%, rgba(10, 30, 36, 0.58) 38%, rgba(10, 30, 36, 0.08) 72%, rgba(10, 30, 36, 0.0) 100%)',
+        }}
+      />
+
+      {/* Title & 3 Entry Actions anchored in calm left third */}
+      <main className="relative z-20 flex h-full w-full flex-col justify-between p-6 md:p-12 pointer-events-none">
+        <div className="max-w-lg pt-2 md:pt-6 pointer-events-auto">
+          {/* Custom inline SVG biological evolution emblem + Title lockup */}
+          <div className="flex items-center gap-4 mb-5">
+            <svg
+              viewBox="0 0 64 64"
+              className="w-14 h-14 shrink-0"
+              aria-hidden="true"
+            >
+              <circle cx="32" cy="32" r="30" fill="#11363c" stroke="#f59e0b" strokeWidth="2.5" />
+              <path
+                d="M19 44 C22 28, 30 22, 45 20 C42 36, 34 42, 19 44 Z"
+                fill="#ef6b3b"
+                stroke="#fff7ed"
+                strokeWidth="2"
+              />
+              <circle cx="35" cy="28" r="5" fill="#2bb7b0" />
+              <circle cx="27" cy="36" r="3" fill="#2bb7b0" />
+              <circle cx="43" cy="21" r="4.5" fill="#fdfaf5" stroke="#11363c" strokeWidth="1.5" />
+              <circle cx="44" cy="21" r="2" fill="#1e1b18" />
+            </svg>
+            <div>
+              <p className="text-xs font-semibold tracking-wider text-teal-200/90">
+                Этап II · Выход на сушу и стая
+              </p>
+              <h1 className="font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-amber-50 leading-[1.06] [text-wrap:balance]">
+                Эволюция: Берег и Стая
+              </h1>
+            </div>
+          </div>
+
+          <p className="text-sm sm:text-base text-stone-200/95 leading-relaxed mb-7 max-w-md">
+            Продолжите вид из «spore-аналог» или соберите амфибию в 3D-редакторе. Плавайте в
+            бирюзовой бухте, собирайте плоды и камни, ведите отряд и открывайте новые гены.
+          </p>
+
+          {urlDetectedMsg && !importOpen && (
+            <div className="mb-4 rounded-xl bg-teal-900/90 border border-teal-400/40 px-4 py-2.5 text-sm text-teal-100 flex items-center justify-between gap-3">
+              <span>{urlDetectedMsg}</span>
+              <button
+                type="button"
+                onClick={() => setImportOpen(true)}
+                className="shrink-0 rounded-lg bg-teal-500 px-3 py-1 text-xs font-bold text-slate-950 hover:bg-teal-400 cursor-pointer"
+              >
+                Открыть
+              </button>
+            </div>
+          )}
+
+          {/* Primary 3 requested entry buttons */}
+          <div className="flex flex-col gap-3 max-w-md">
+            <button
+              type="button"
+              data-start="true"
+              onClick={onStartAmphibian}
+              className="group flex items-center justify-between gap-3 rounded-xl bg-amber-500 px-5 py-3.5 text-left text-base font-bold text-slate-950 shadow-lg hover:bg-amber-400 active:scale-[0.99] transition-transform cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-200"
+            >
+              <span className="flex items-center gap-3">
+                <Sparkles className="w-5 h-5 shrink-0" />
+                <span>Слегка доработать заготовку (амфибия)</span>
+              </span>
+              <span className="text-xs font-mono-num opacity-75 whitespace-nowrap">Enter</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setImportOpen(true)}
+              className="flex items-center justify-between gap-3 rounded-xl bg-[#102e34]/95 border border-teal-300/35 px-5 py-3.5 text-left text-sm sm:text-base font-semibold text-teal-50 hover:bg-[#173f47] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-teal-300"
+            >
+              <span className="flex items-center gap-3">
+                <Dna className="w-5 h-5 text-teal-300 shrink-0" />
+                <span>Продолжить из spore-аналог</span>
+              </span>
+              <span className="text-xs text-teal-200/80 whitespace-nowrap">JSON / URL</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="start-coop-btn"
+              onClick={onOpenCoopModal}
+              className="flex items-center justify-between gap-3 rounded-xl bg-sky-950/90 border border-sky-400/40 px-5 py-3.5 text-left text-sm sm:text-base font-semibold text-sky-50 hover:bg-sky-900/90 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-sky-300"
+            >
+              <span className="flex items-center gap-3">
+                <Users className="w-5 h-5 text-sky-300 shrink-0" />
+                <span>Онлайн кооператив (Комната)</span>
+              </span>
+              <span className="text-xs text-sky-200/85 whitespace-nowrap">До 5 племён</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onStartScratch}
+              className="flex items-center justify-between gap-3 rounded-xl bg-[#142529]/90 border border-stone-400/25 px-5 py-3.5 text-left text-sm sm:text-base font-semibold text-stone-100 hover:bg-[#1d343a] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-200"
+            >
+              <span className="flex items-center gap-3">
+                <Plus className="w-5 h-5 text-amber-300 shrink-0" />
+                <span>Создать существо с нуля</span>
+              </span>
+            </button>
+
+            {existingSave && (
+              <button
+                type="button"
+                onClick={onResumeSaved}
+                className="mt-1 flex items-center justify-between gap-3 rounded-xl bg-emerald-800/90 border border-emerald-400/40 px-5 py-3 text-left text-sm font-semibold text-emerald-50 hover:bg-emerald-700 transition-colors cursor-pointer"
+              >
+                <span className="flex items-center gap-2.5 truncate">
+                  <Play className="w-4 h-4 shrink-0" />
+                  <span className="truncate">
+                    Продолжить сохранение: {existingSave.species}
+                  </span>
+                </span>
+                <span className="font-mono-num text-xs text-emerald-200 whitespace-nowrap">
+                  {existingSave.dnaPoints} ДНК
+                </span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Clean single-line borderless control hint in bottom safe margin */}
+        <footer className="text-xs sm:text-sm text-stone-100/90 [text-shadow:0_1px_4px_rgba(0,0,0,0.85)]">
+          WASD Движение · Мышь Обзор · Пробел Прыжок / Всплытие · Shift Рывок · Ctrl Нырнуть · E Действие · 1–4 Отряд
+        </footer>
+      </main>
+
+      {/* DNA Import Modal (spore-analog contract) */}
+      {importOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Импорт ДНК из spore-аналог"
+          className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/75 p-4"
+        >
+          <div className="w-full max-w-xl rounded-2xl bg-[#10262b] border border-teal-400/35 p-6 text-stone-100 shadow-2xl">
+            <div className="flex items-center justify-between gap-4 mb-4">
+              <div>
+                <h2 className="font-display text-xl font-bold text-amber-50">
+                  Импорт ДНК из «spore-аналог»
+                </h2>
+                <p className="text-xs text-stone-300 mt-0.5">
+                  Вставьте JSON, base64-строку из URL (?dna= / #dna=) или загрузите файл сохранения.
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Закрыть окно импорта"
+                onClick={() => setImportOpen(false)}
+                className="rounded-lg p-2 text-stone-300 hover:bg-white/10 hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {urlDetectedMsg && (
+              <p className="mb-3 rounded-lg bg-teal-900/70 px-3 py-2 text-xs text-teal-100">
+                {urlDetectedMsg}
+              </p>
+            )}
+
+            <label htmlFor="dna-input" className="block text-xs font-semibold text-stone-300 mb-1.5">
+              Данные ДНК (JSON или Base64)
+            </label>
+            <textarea
+              id="dna-input"
+              rows={7}
+              value={rawText}
+              onChange={(e) => {
+                setRawText(e.target.value);
+                setErrorMsg(null);
+              }}
+              placeholder='{"speciesName": "Пловец", "dietType": "omnivore", "primaryColor": "#ef6b3b", "dna": 60}'
+              className="w-full rounded-xl bg-[#09181c] border border-stone-600/50 p-3 font-mono text-xs text-teal-100 placeholder:text-stone-500 focus:border-amber-400 focus:outline-none"
+            />
+
+            {errorMsg && (
+              <p role="alert" className="mt-2 text-xs font-medium text-rose-300">
+                {errorMsg}
+              </p>
+            )}
+
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <label className="inline-flex items-center gap-2 rounded-lg bg-white/10 px-3 py-2 text-xs font-semibold text-stone-100 hover:bg-white/15 cursor-pointer">
+                  <Upload className="w-4 h-4" />
+                  <span>Загрузить .json</span>
+                  <input
+                    type="file"
+                    accept=".json,application/json,text/plain"
+                    onChange={handleFileUpload}
+                    className="hidden"
+                  />
+                </label>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRawText(SAMPLE_SPORE_ANALOG_JSON);
+                    setErrorMsg(null);
+                  }}
+                  className="rounded-lg bg-white/5 border border-white/15 px-3 py-2 text-xs font-medium text-stone-200 hover:bg-white/10 cursor-pointer"
+                >
+                  Пример ДНК
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setImportOpen(false)}
+                  className="rounded-lg px-4 py-2 text-xs font-semibold text-stone-300 hover:bg-white/10 cursor-pointer"
+                >
+                  Отмена
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmImport}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400 cursor-pointer"
+                >
+                  <Check className="w-4 h-4" />
+                  <span>Перенести вид</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
