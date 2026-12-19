@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { Upload, Dna, Sparkles, Plus, Play, X, Check, Users } from 'lucide-react';
+import { ArrowLeft, Upload, Dna, Sparkles, Plus, Play, X, Check, Users } from 'lucide-react';
 import {
   CreatureSaveData,
+  Stage1TransferSummary,
   createPresetSave,
   parseSporeAnalogDna,
 } from '../core/dnaContract';
@@ -18,8 +19,9 @@ import { buildWorldProps } from '../three/worldProps';
 
 interface StartScreenProps {
   urlDnaRaw: string | null;
+  stage1Url?: string | null;
   existingSave: CreatureSaveData | null;
-  onImportDna: (save: CreatureSaveData) => void;
+  onImportDna: (save: CreatureSaveData, summary?: Stage1TransferSummary) => void;
   onStartAmphibian: () => void;
   onStartScratch: () => void;
   onResumeSaved: () => void;
@@ -42,6 +44,7 @@ const SAMPLE_SPORE_ANALOG_JSON = JSON.stringify(
 
 export const StartScreen: React.FC<StartScreenProps> = ({
   urlDnaRaw,
+  stage1Url,
   existingSave,
   onImportDna,
   onStartAmphibian,
@@ -235,7 +238,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
       return;
     }
     setErrorMsg(null);
-    onImportDna(res.data);
+    onImportDna(res.data, res.transferSummary);
   };
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -268,6 +271,19 @@ export const StartScreen: React.FC<StartScreenProps> = ({
       {/* Title & 3 Entry Actions anchored in calm left third */}
       <main className="relative z-20 flex h-full w-full flex-col justify-between p-6 md:p-12 pointer-events-none">
         <div className="max-w-lg pt-2 md:pt-6 pointer-events-auto">
+          {stage1Url && (
+            <div className="mb-4">
+              <a
+                href={stage1Url}
+                data-testid="back-to-stage1-link"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#0d272c]/90 border border-teal-400/35 px-3 py-1.5 text-xs font-semibold text-teal-100 hover:bg-[#143a42] hover:text-white transition-colors"
+              >
+                <ArrowLeft className="w-3.5 h-3.5 text-teal-300" />
+                <span>Этап Клетки / Рыбы</span>
+              </a>
+            </div>
+          )}
+
           {/* Custom inline SVG biological evolution emblem + Title lockup */}
           <div className="flex items-center gap-4 mb-5">
             <svg

@@ -88,6 +88,26 @@ export interface InventoryState {
   pearls: number;
 }
 
+export interface Stage1SessionMeta {
+  room: string | null;
+  isHost: boolean;
+  playerName: string | null;
+  fromUrl: string | null;
+}
+
+export interface Stage1TransferSummary {
+  species: string;
+  playerName: string | null;
+  diet: DietType;
+  dnaBonus: number;
+  totalStartingDna: number;
+  statBonuses: Partial<CoreStats>;
+  traits: string[];
+  room: string | null;
+  isHost: boolean;
+  fromUrl: string | null;
+}
+
 export interface CreatureSaveData {
   version: number;
   source: 'amphibian_preset' | 'scratch' | 'spore_analog_import';
@@ -114,9 +134,94 @@ export interface CreatureSaveData {
   unlockedParts: string[];
   timeOfDay: number;
   dayCount: number;
+  stage1Session?: Stage1SessionMeta;
 }
 
 export const STORAGE_KEY = 'evo_shore_pack_save_v1';
+export const STAGE1_URL_STORAGE_KEY = 'evo_shore_stage1_url_v1';
+export const STAGE1_SESSION_STORAGE_KEY = 'evo_shore_stage1_session_v1';
+
+const MAX_DNA_URL_CHARS = 64000;
+const MAX_STAGE1_URL_CHARS = 2048;
+
+export function sanitizeExternalHttpUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_STAGE1_URL_CHARS) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+function readEnvStage1Url(): string {
+  try {
+    const meta = import.meta as unknown as { env?: Record<string, string | undefined> };
+    const candidate = meta?.env?.VITE_STAGE1_URL;
+    return sanitizeExternalHttpUrl(candidate) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+/** Default Stage 1 ("spore-аналог", Cell/Fish) URL from VITE_STAGE1_URL (can be overridden by ?from=). */
+export const STAGE1_URL: string = readEnvStage1Url();
+
+export function saveStage1BackUrl(url: string): void {
+  const safe = sanitizeExternalHttpUrl(url);
+  if (!safe) return;
+  try {
+    localStorage.setItem(STAGE1_URL_STORAGE_KEY, safe);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadStage1BackUrl(): string | null {
+  try {
+    const stored = localStorage.getItem(STAGE1_URL_STORAGE_KEY);
+    return sanitizeExternalHttpUrl(stored);
+  } catch {
+    return null;
+  }
+}
+
+export function resolveStage1BackUrl(fromParam?: string | null): string | null {
+  return sanitizeExternalHttpUrl(fromParam) ?? loadStage1BackUrl() ?? (STAGE1_URL || null);
+}
+
+export function saveStage1Session(meta: Stage1SessionMeta): void {
+  try {
+    localStorage.setItem(STAGE1_SESSION_STORAGE_KEY, JSON.stringify(meta));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadStage1Session(): Stage1SessionMeta | null {
+  try {
+    const raw = localStorage.getItem(STAGE1_SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      room: typeof parsed.room === 'string' && parsed.room.trim() ? parsed.room.trim().slice(0, 24) : null,
+      isHost: Boolean(parsed.isHost),
+      playerName:
+        typeof parsed.playerName === 'string' && parsed.playerName.trim()
+          ? parsed.playerName.trim().slice(0, 32)
+          : null,
+      fromUrl: sanitizeExternalHttpUrl(parsed.fromUrl),
+    };
+  } catch {
+    return null;
+  }
+}
 
 export const DEFAULT_AMPHIBIAN_PARTS: EquippedPart[] = [
   { slot: 'body', partId: 'body_amphibian_3', attachment: 'mid', scale: 1.0 },
@@ -258,23 +363,144 @@ function normalizeSquadClass(rawRole: unknown): SquadClass {
   return 'infantry';
 }
 
+const B64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const B64_LOOKUP = (() => {
+  const table = new Int16Array(128).fill(-1);
+  for (let i = 0; i < B64_ALPHABET.length; i++) {
+    table[B64_ALPHABET.charCodeAt(i)] = i;
+  }
+  return table;
+})();
+
+/** UTF-8 safe Base64URL encoder using TextEncoder + Uint8Array (safe for Cyrillic names). */
+export function encodeBase64UrlUtf8(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i];
+    const has1 = i + 1 < bytes.length;
+    const has2 = i + 2 < bytes.length;
+    const b1 = has1 ? bytes[i + 1] : 0;
+    const b2 = has2 ? bytes[i + 2] : 0;
+    out += B64_ALPHABET[b0 >> 2];
+    out += B64_ALPHABET[((b0 & 3) << 4) | (b1 >> 4)];
+    if (has1) out += B64_ALPHABET[((b1 & 15) << 2) | (b2 >> 6)];
+    if (has2) out += B64_ALPHABET[b2 & 63];
+  }
+  return out.replace(/\+/g, '-').replace(/\//g, '_');
+}
+
+/**
+ * UTF-8 safe Base64URL / Base64 decoder using Uint8Array + TextDecoder.
+ * Never throws Latin-1 `atob` failures on Russian/UTF-8 names or unpadded URL-safe tokens.
+ */
+export function decodeBase64UrlUtf8(input: string): string {
+  const cleaned = input
+    .trim()
+    .replace(/\s+/g, '')
+    .replace(/-/g, '+')
+    .replace(/_/g, '/')
+    .replace(/=+$/g, '');
+
+  const byteLen = Math.floor((cleaned.length * 3) / 4);
+  const bytes = new Uint8Array(byteLen);
+  let outIdx = 0;
+  let buffer = 0;
+  let bits = 0;
+
+  for (let i = 0; i < cleaned.length; i++) {
+    const code = cleaned.charCodeAt(i);
+    if (code >= 128) {
+      throw new Error('Invalid base64url character');
+    }
+    const val = B64_LOOKUP[code];
+    if (val < 0) {
+      throw new Error('Invalid base64url character');
+    }
+    buffer = (buffer << 6) | val;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      bytes[outIdx++] = (buffer >> bits) & 0xff;
+    }
+  }
+
+  return new TextDecoder('utf-8', { fatal: false }).decode(bytes.subarray(0, outIdx));
+}
+
 function tryDecodeBase64Json(input: string): string {
   const trimmed = input.trim();
   if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
     return trimmed;
   }
   try {
-    const normalized = trimmed.replace(/-/g, '+').replace(/_/g, '/');
-    const pad = normalized.length % 4 === 0 ? '' : '='.repeat(4 - (normalized.length % 4));
-    const bin = atob(normalized + pad);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) {
-      bytes[i] = bin.charCodeAt(i);
+    // Also handle URI-encoded JSON or Base64URL payloads gracefully
+    const candidate = trimmed.includes('%') ? decodeURIComponent(trimmed) : trimmed;
+    if (candidate.startsWith('{') || candidate.startsWith('[')) {
+      return candidate;
     }
-    return new TextDecoder('utf-8').decode(bytes);
+    return decodeBase64UrlUtf8(candidate);
   } catch {
-    return trimmed;
+    try {
+      return decodeBase64UrlUtf8(trimmed);
+    } catch {
+      return trimmed;
+    }
   }
+}
+
+function sanitizeLabel(raw: unknown, maxLen: number): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.replace(/[\u0000-\u001F\u007F]/g, '').trim();
+  if (!cleaned) return null;
+  return cleaned.slice(0, maxLen);
+}
+
+function readNumericTrait(
+  obj: Record<string, unknown>,
+  nestedStats: Record<string, unknown>,
+  nestedTraits: Record<string, unknown>,
+  keys: string[]
+): number | null {
+  for (const key of keys) {
+    const candidates = [obj[key], nestedStats[key], nestedTraits[key]];
+    for (const c of candidates) {
+      if (typeof c === 'number' && Number.isFinite(c)) return c;
+      if (typeof c === 'string' && c.trim() !== '') {
+        const parsed = Number(c);
+        if (Number.isFinite(parsed)) return parsed;
+      }
+      if (typeof c === 'boolean') return c ? 1 : 0;
+    }
+  }
+  return null;
+}
+
+function normalizeStage1Scale(val: number, typicalMax: number): number {
+  if (val <= 0) return 0;
+  // Support 0..1 normalized ratios, 1..10 small stats, or 10..100+ raw values
+  if (val <= 1.2) return Math.min(1, val);
+  return Math.min(1, val / Math.max(1, typicalMax));
+}
+
+function deriveComplementaryTint(hex: string, factor: number): string {
+  const clean = hex.trim().replace('#', '');
+  const full =
+    clean.length === 3
+      ? clean
+          .split('')
+          .map((ch) => ch + ch)
+          .join('')
+      : clean;
+  if (full.length !== 6) return hex;
+  const r = parseInt(full.slice(0, 2), 16);
+  const g = parseInt(full.slice(2, 4), 16);
+  const b = parseInt(full.slice(4, 6), 16);
+  const clamp = (n: number) => Math.max(0, Math.min(255, Math.round(n)));
+  const nr = factor >= 1 ? clamp(r + (255 - r) * (factor - 1)) : clamp(r * factor);
+  const ng = factor >= 1 ? clamp(g + (255 - g) * (factor - 1)) : clamp(g * factor);
+  const nb = factor >= 1 ? clamp(b + (255 - b) * (factor - 1)) : clamp(b * factor);
+  return `#${nr.toString(16).padStart(2, '0')}${ng.toString(16).padStart(2, '0')}${nb.toString(16).padStart(2, '0')}`;
 }
 
 function mapLegacyParts(raw: Record<string, unknown>, diet: DietType): EquippedPart[] {
@@ -381,10 +607,18 @@ function mapLegacyParts(raw: Record<string, unknown>, diet: DietType): EquippedP
   return base;
 }
 
+export interface DnaParseUrlContext {
+  room?: string | null;
+  name?: string | null;
+  fromUrl?: string | null;
+  isHost?: boolean;
+}
+
 export interface DnaParseResult {
   ok: true;
   data: CreatureSaveData;
   importedFrom: 'unified' | 'spore_analog_legacy';
+  transferSummary?: Stage1TransferSummary;
 }
 
 export interface DnaParseError {
@@ -392,9 +626,15 @@ export interface DnaParseError {
   error: string;
 }
 
-export function parseSporeAnalogDna(rawInput: string): DnaParseResult | DnaParseError {
+export function parseSporeAnalogDna(
+  rawInput: string,
+  urlContext?: DnaParseUrlContext
+): DnaParseResult | DnaParseError {
   if (!rawInput || !rawInput.trim()) {
     return { ok: false, error: 'Пустая строка ДНК. Вставьте JSON или base64-код из spore-аналог.' };
+  }
+  if (rawInput.length > MAX_DNA_URL_CHARS) {
+    return { ok: false, error: 'Слишком большой размер данных ДНК.' };
   }
 
   const decoded = tryDecodeBase64Json(rawInput);
@@ -412,44 +652,96 @@ export function parseSporeAnalogDna(rawInput: string): DnaParseResult | DnaParse
   const obj = parsed as Record<string, unknown>;
   const defaults = createPresetSave('amphibian');
 
-  const speciesRaw = obj.species ?? obj.speciesName ?? obj.name ?? obj.creatureName;
-  const species =
-    typeof speciesRaw === 'string' && speciesRaw.trim().length > 0
-      ? speciesRaw.trim().slice(0, 32)
-      : defaults.species;
+  const isUnified =
+    typeof obj.version === 'number' &&
+    Array.isArray(obj.parts) &&
+    obj.palette !== undefined &&
+    typeof obj.palette === 'object';
 
-  const diet = normalizeDiet(obj.diet ?? obj.dietType ?? obj.feeding);
+  const nestedStats = (
+    obj.stats && typeof obj.stats === 'object' && !Array.isArray(obj.stats) ? obj.stats : {}
+  ) as Record<string, unknown>;
+  const nestedTraits = (
+    obj.traits && typeof obj.traits === 'object' && !Array.isArray(obj.traits) ? obj.traits : {}
+  ) as Record<string, unknown>;
+  const nestedCoop = (
+    obj.coop && typeof obj.coop === 'object' && !Array.isArray(obj.coop) ? obj.coop : {}
+  ) as Record<string, unknown>;
 
-  const palObj = (obj.palette && typeof obj.palette === 'object' ? obj.palette : {}) as Record<string, unknown>;
-  const primaryCandidate = palObj.primary ?? obj.primaryColor ?? obj.bodyColor ?? obj.color;
-  const secondaryCandidate = palObj.secondary ?? obj.secondaryColor ?? obj.accentColor ?? obj.spotsColor;
+  const contextName = sanitizeLabel(urlContext?.name, 32);
+  const playerName =
+    sanitizeLabel(obj.playerName ?? obj.ownerName ?? nestedCoop.playerName ?? nestedCoop.name, 32) ??
+    contextName;
+
+  const speciesCandidate = sanitizeLabel(
+    obj.species ?? obj.speciesName ?? obj.creatureName ?? obj.name,
+    32
+  );
+  const species = speciesCandidate ?? contextName ?? defaults.species;
+
+  const diet = normalizeDiet(
+    obj.diet ?? obj.dietType ?? obj.feeding ?? nestedTraits.diet ?? nestedStats.diet
+  );
+
+  const palObj = (
+    obj.palette && typeof obj.palette === 'object' && !Array.isArray(obj.palette)
+      ? obj.palette
+      : {}
+  ) as Record<string, unknown>;
+  const primaryCandidate =
+    palObj.primary ?? obj.primaryColor ?? obj.bodyColor ?? obj.mainColor ?? obj.color;
+  const secondaryCandidate =
+    palObj.secondary ?? obj.secondaryColor ?? obj.accentColor ?? obj.spotsColor ?? obj.finColor;
   const bellyCandidate = palObj.belly ?? obj.bellyColor;
   const limbsCandidate = palObj.limbs ?? obj.limbColor;
   const eyeCandidate = palObj.eyeIris ?? obj.eyeColor;
   const validPatterns: SkinPattern[] = ['spots', 'stripes', 'scales', 'camo', 'tribal', 'biolum'];
   const validEyeStyles: EyeIrisStyle[] = ['round', 'slit', 'glow', 'ringed'];
-  const primaryResolved = isHexColor(primaryCandidate) ? primaryCandidate : defaults.palette.primary;
+  const primaryResolved = isHexColor(primaryCandidate)
+    ? primaryCandidate.trim()
+    : defaults.palette.primary;
+  const secondaryResolved = isHexColor(secondaryCandidate)
+    ? secondaryCandidate.trim()
+    : defaults.palette.secondary;
+  const bellyResolved = isHexColor(bellyCandidate)
+    ? bellyCandidate.trim()
+    : isHexColor(primaryCandidate)
+      ? deriveComplementaryTint(primaryResolved, 1.55)
+      : defaults.palette.belly;
+  const limbsResolved = isHexColor(limbsCandidate)
+    ? limbsCandidate.trim()
+    : isHexColor(primaryCandidate)
+      ? deriveComplementaryTint(primaryResolved, 0.82)
+      : defaults.palette.limbs;
 
   const palette: CreaturePalette = {
     primary: primaryResolved,
-    secondary: isHexColor(secondaryCandidate) ? secondaryCandidate : defaults.palette.secondary,
-    belly: isHexColor(bellyCandidate) ? bellyCandidate : defaults.palette.belly,
-    limbs: isHexColor(limbsCandidate) ? limbsCandidate : primaryResolved,
-    eyeIris: isHexColor(eyeCandidate) ? eyeCandidate : defaults.palette.eyeIris,
-    pattern: validPatterns.includes(palObj.pattern as SkinPattern)
-      ? (palObj.pattern as SkinPattern)
-      : defaults.palette.pattern,
-    eyeStyle: validEyeStyles.includes(palObj.eyeStyle as EyeIrisStyle)
-      ? (palObj.eyeStyle as EyeIrisStyle)
-      : defaults.palette.eyeStyle,
+    secondary: secondaryResolved,
+    belly: bellyResolved,
+    limbs: limbsResolved,
+    eyeIris: isHexColor(eyeCandidate) ? eyeCandidate.trim() : defaults.palette.eyeIris,
+    pattern: validPatterns.includes((palObj.pattern ?? obj.pattern) as SkinPattern)
+      ? ((palObj.pattern ?? obj.pattern) as SkinPattern)
+      : !isUnified
+        ? 'scales'
+        : defaults.palette.pattern,
+    eyeStyle: validEyeStyles.includes((palObj.eyeStyle ?? obj.eyeStyle) as EyeIrisStyle)
+      ? ((palObj.eyeStyle ?? obj.eyeStyle) as EyeIrisStyle)
+      : diet === 'carnivore' && !isUnified
+        ? 'slit'
+        : defaults.palette.eyeStyle,
   };
 
   const numOr = (v: unknown, fb: number, min: number, max: number) =>
     typeof v === 'number' && Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fb;
 
   // Migrate progression safely
-  const progObj = (obj.progression && typeof obj.progression === 'object' ? obj.progression : {}) as Record<string, unknown>;
-  const bonusObj = (progObj.bonusStats && typeof progObj.bonusStats === 'object' ? progObj.bonusStats : {}) as Record<string, unknown>;
+  const progObj = (
+    obj.progression && typeof obj.progression === 'object' ? obj.progression : {}
+  ) as Record<string, unknown>;
+  const bonusObj = (
+    progObj.bonusStats && typeof progObj.bonusStats === 'object' ? progObj.bonusStats : {}
+  ) as Record<string, unknown>;
   const zeroBonus = createZeroBonusStats();
   const progression: PlayerProgression = {
     level: Math.round(numOr(progObj.level, 1, 1, 50)),
@@ -481,13 +773,175 @@ export function parseSporeAnalogDna(rawInput: string): DnaParseResult | DnaParse
   const bodyPose = normalizeBodyPose(obj.bodyPose);
 
   const parts = mapLegacyParts(obj, diet);
+
+  // Stage 1 (Cell / Fish) trait & stat translation -> bonus stats + automatic 3D parts!
+  const inheritedTraits: string[] = [];
+  const inheritedStatBonuses: Partial<CoreStats> = {};
+  const setOrAddPart = (slot: PartSlot, partId: string, scale?: number) => {
+    const def = PARTS_BY_ID[partId];
+    if (!def) return;
+    const idx = parts.findIndex((p) => p.slot === slot);
+    const nextPart: EquippedPart = {
+      slot,
+      partId: def.id,
+      attachment: def.defaultAttachment,
+      scale: scale !== undefined ? Math.max(def.minScale, Math.min(def.maxScale, scale)) : def.defaultScale,
+    };
+    if (idx >= 0) parts[idx] = { ...parts[idx], ...nextPart };
+    else parts.push(nextPart);
+  };
+
+  if (!isUnified) {
+    const speedVal = readNumericTrait(obj, nestedStats, nestedTraits, ['speed', 'swimSpeed', 'velocity']);
+    const agilityVal = readNumericTrait(obj, nestedStats, nestedTraits, ['agility', 'dexterity', 'reflex']);
+    const sizeVal = readNumericTrait(obj, nestedStats, nestedTraits, ['constitution', 'size', 'physique', 'mass', 'bodySize']);
+    const staminaVal = readNumericTrait(obj, nestedStats, nestedTraits, ['stamina', 'endurance', 'energy']);
+    const healthVal = readNumericTrait(obj, nestedStats, nestedTraits, ['health', 'hp', 'maxHp', 'vitality']);
+    const intelVal = readNumericTrait(obj, nestedStats, nestedTraits, ['intelligence', 'intellect', 'brain', 'mind']);
+    const visionVal = readNumericTrait(obj, nestedStats, nestedTraits, ['vision', 'eyes', 'sight', 'eyeLevel', 'perception']);
+    const attackVal = readNumericTrait(obj, nestedStats, nestedTraits, ['attack', 'spikes', 'damage', 'claws', 'bite', 'power']);
+    const armorVal = readNumericTrait(obj, nestedStats, nestedTraits, ['armor', 'shell', 'defense', 'scales']);
+
+    // Body size / constitution
+    if (sizeVal !== null) {
+      const ratio = normalizeStage1Scale(sizeVal, sizeVal > 12 ? 30 : 10);
+      const bonus = Math.max(1, Math.min(5, Math.round(ratio * 4)));
+      progression.bonusStats.physique += bonus;
+      inheritedStatBonuses.physique = (inheritedStatBonuses.physique ?? 0) + bonus;
+      if (ratio >= 0.7) {
+        setOrAddPart('body', 'body_stout_4', 1.08);
+        inheritedTraits.push('Крупный корпус');
+      } else if (ratio <= 0.35) {
+        setOrAddPart('body', 'body_slim_2', 0.96);
+        inheritedTraits.push('Лёгкий корпус');
+      }
+    }
+
+    // Speed / Agility -> fish tail + fast legs
+    const agileScore = Math.max(
+      speedVal !== null ? normalizeStage1Scale(speedVal, speedVal > 12 ? 30 : 10) : 0,
+      agilityVal !== null ? normalizeStage1Scale(agilityVal, agilityVal > 12 ? 30 : 10) : 0
+    );
+    if (speedVal !== null || agilityVal !== null) {
+      const bonus = Math.max(1, Math.min(5, Math.round(agileScore * 4)));
+      progression.bonusStats.agility += bonus;
+      inheritedStatBonuses.agility = (inheritedStatBonuses.agility ?? 0) + bonus;
+      setOrAddPart('tail', 'tail_fish_fan', 1.05 + agileScore * 0.22);
+      if (agileScore >= 0.65) {
+        setOrAddPart('legs', 'legs_sprinter', 1.04);
+        inheritedTraits.push('Скоростной рыбий хвост');
+      } else {
+        setOrAddPart('legs', 'legs_webbed_hopper', 1.05);
+        inheritedTraits.push('Рыбий хвост и ласты');
+      }
+    } else {
+      setOrAddPart('tail', 'tail_fish_fan', 1.05);
+      inheritedTraits.push('Рыбий хвост');
+    }
+
+    // Stamina
+    if (staminaVal !== null) {
+      const ratio = normalizeStage1Scale(staminaVal, staminaVal > 20 ? 100 : 10);
+      const bonus = Math.max(1, Math.min(5, Math.round(ratio * 4)));
+      progression.bonusStats.stamina += bonus;
+      inheritedStatBonuses.stamina = (inheritedStatBonuses.stamina ?? 0) + bonus;
+    }
+
+    // Health
+    if (healthVal !== null) {
+      const ratio = normalizeStage1Scale(healthVal, healthVal > 25 ? 120 : 10);
+      const bonus = Math.max(1, Math.min(5, Math.round(ratio * 4)));
+      progression.bonusStats.health += bonus;
+      inheritedStatBonuses.health = (inheritedStatBonuses.health ?? 0) + bonus;
+    }
+
+    // Intelligence
+    if (intelVal !== null) {
+      const ratio = normalizeStage1Scale(intelVal, intelVal > 12 ? 25 : 10);
+      const bonus = Math.max(1, Math.min(5, Math.round(ratio * 4)));
+      progression.bonusStats.intellect += bonus;
+      inheritedStatBonuses.intellect = (inheritedStatBonuses.intellect ?? 0) + bonus;
+      if (ratio >= 0.65) {
+        setOrAddPart('special', 'special_brain_crest', 1.0);
+        inheritedTraits.push('Развитый мозговой гребень');
+      }
+    }
+
+    // Vision / Eyes -> match aquatic / wide / hawk eyes
+    if (visionVal !== null) {
+      const ratio = normalizeStage1Scale(visionVal, visionVal > 12 ? 40 : 10);
+      if (ratio >= 0.72) {
+        setOrAddPart('eyes', diet === 'carnivore' ? 'eyes_predator_hawk' : 'eyes_wide', 1.06);
+        inheritedTraits.push(diet === 'carnivore' ? 'Зоркие глаза хищника' : 'Широкий обзор');
+      } else {
+        setOrAddPart('eyes', 'eyes_stalk', 1.05);
+        inheritedTraits.push('Амфибийные глаза');
+      }
+    } else {
+      setOrAddPart('eyes', 'eyes_stalk', 1.05);
+      inheritedTraits.push('Амфибийные глаза');
+    }
+
+    // Attack / Spikes -> clawed arms / spiked tail
+    if (attackVal !== null) {
+      const ratio = normalizeStage1Scale(attackVal, attackVal > 12 ? 30 : 10);
+      const bonus = Math.max(1, Math.min(4, Math.round(ratio * 3)));
+      progression.bonusStats.physique += bonus;
+      inheritedStatBonuses.physique = (inheritedStatBonuses.physique ?? 0) + bonus;
+      if (ratio >= 0.55) {
+        setOrAddPart('arms', 'arms_razor_claws', 1.05);
+        if (agileScore < 0.7) {
+          setOrAddPart('tail', 'tail_spiked_club', 1.04);
+        }
+        inheritedTraits.push('Шипы и боевые когти');
+      } else {
+        setOrAddPart('arms', 'arms_clawed_fins', 1.0);
+      }
+    }
+
+    // Armor / Shell
+    if (armorVal !== null && normalizeStage1Scale(armorVal, armorVal > 12 ? 25 : 10) >= 0.55) {
+      setOrAddPart('special', 'special_shell_armor', 1.0);
+      inheritedTraits.push('Костяной панцирь');
+    }
+
+    // Diet-matched mouth label
+    if (diet === 'carnivore') {
+      setOrAddPart('mouth', 'mouth_carnivore_fangs', 1.04);
+      inheritedTraits.push('Клыкастая пасть');
+    } else if (diet === 'herbivore') {
+      setOrAddPart('mouth', 'mouth_herbivore_beak', 1.02);
+      inheritedTraits.push('Травоядный клюв');
+    } else {
+      setOrAddPart('mouth', 'mouth_omnivore_smile', 1.0);
+      inheritedTraits.push('Всеядная челюсть');
+    }
+  }
+
   const metrics = computeCreatureStats(parts, diet, progression.bonusStats, posture);
 
-  const dnaRaw = obj.dnaPoints ?? obj.dna ?? obj.points ?? obj.evolutionPoints;
-  const dnaPoints =
-    typeof dnaRaw === 'number' && Number.isFinite(dnaRaw)
-      ? Math.max(0, Math.min(99999, Math.round(dnaRaw)))
-      : defaults.dnaPoints;
+  const dnaRaw = readNumericTrait(obj, nestedStats, nestedTraits, [
+    'dnaPoints',
+    'dna',
+    'points',
+    'evolutionPoints',
+    'evoPoints',
+  ]);
+  let dnaBonus = 0;
+  let dnaPoints = defaults.dnaPoints;
+  if (isUnified) {
+    dnaPoints =
+      dnaRaw !== null ? Math.max(0, Math.min(99999, Math.round(dnaRaw))) : defaults.dnaPoints;
+  } else {
+    // Convert Stage 1 accumulated DNA into a generous but balanced 3D-editor starting bonus!
+    if (dnaRaw !== null && dnaRaw > 0) {
+      dnaBonus = Math.min(180, Math.max(10, Math.round(dnaRaw * 0.6)));
+      dnaPoints = Math.min(260, Math.max(defaults.dnaPoints, defaults.dnaPoints + dnaBonus));
+    } else {
+      dnaBonus = 15;
+      dnaPoints = defaults.dnaPoints + dnaBonus;
+    }
+  }
 
   const unlockedSet = new Set<string>(getDefaultUnlockedPartIds());
   if (Array.isArray(obj.unlockedParts)) {
@@ -513,7 +967,7 @@ export function parseSporeAnalogDna(rawInput: string): DnaParseResult | DnaParse
   const squadObj = (obj.squad && typeof obj.squad === 'object' ? obj.squad : null) as Record<string, unknown> | null;
   let squad = createDefaultSquad(metrics.derived.maxHp);
   if (squadObj && Array.isArray(squadObj.members) && squadObj.members.length > 0) {
-    const validCmds: SquadCommand[] = ['follow', 'attack', 'gather', 'hold'];
+    const validCmds: SquadCommand[] = ['follow', 'attack', 'gather', 'hold', 'heal'];
     const validForms: SquadFormation[] = ['wedge', 'line', 'circle'];
     const cmd = validCmds.includes(squadObj.command as SquadCommand)
       ? (squadObj.command as SquadCommand)
@@ -612,12 +1066,55 @@ export function parseSporeAnalogDna(rawInput: string): DnaParseResult | DnaParse
     ranged: parseSkill(skillsObj?.ranged, defaultSkills.ranged),
   };
 
-  const isUnified = typeof obj.version === 'number' && Array.isArray(obj.parts) && obj.palette !== undefined;
+  // Preserve Stage 1 coop/session data (room, isHost, playerName, fromUrl)
+  const storedSessionObj = (
+    obj.stage1Session && typeof obj.stage1Session === 'object' ? obj.stage1Session : {}
+  ) as Record<string, unknown>;
+  const roomResolved =
+    sanitizeLabel(
+      urlContext?.room ?? obj.room ?? obj.roomCode ?? nestedCoop.room ?? storedSessionObj.room,
+      24
+    ) ?? null;
+  const isHostResolved = Boolean(
+    urlContext?.isHost ||
+      obj.isHost ||
+      nestedCoop.isHost ||
+      storedSessionObj.isHost
+  );
+  const fromUrlResolved =
+    sanitizeExternalHttpUrl(
+      urlContext?.fromUrl ?? obj.from ?? obj.fromUrl ?? storedSessionObj.fromUrl
+    ) ?? null;
+
+  const stage1Session: Stage1SessionMeta | undefined =
+    roomResolved || isHostResolved || playerName || fromUrlResolved
+      ? {
+          room: roomResolved,
+          isHost: isHostResolved,
+          playerName,
+          fromUrl: fromUrlResolved,
+        }
+      : undefined;
+
   const eraSubStage: EraSubStage = obj.eraSubStage === 1 ? 1 : 0;
+
+  const transferSummary: Stage1TransferSummary = {
+    species,
+    playerName,
+    diet: metrics.derived.diet,
+    dnaBonus,
+    totalStartingDna: dnaPoints,
+    statBonuses: inheritedStatBonuses,
+    traits: Array.from(new Set(inheritedTraits)),
+    room: roomResolved,
+    isHost: isHostResolved,
+    fromUrl: fromUrlResolved,
+  };
 
   return {
     ok: true,
     importedFrom: isUnified ? 'unified' : 'spore_analog_legacy',
+    transferSummary,
     data: {
       version: 3,
       source: 'spore_analog_import',
@@ -644,26 +1141,84 @@ export function parseSporeAnalogDna(rawInput: string): DnaParseResult | DnaParse
       unlockedParts: Array.from(unlockedSet),
       timeOfDay: numOr(obj.timeOfDay, 0.34, 0, 1),
       dayCount: Math.round(numOr(obj.dayCount, 1, 1, 999)),
+      ...(stage1Session ? { stage1Session } : {}),
     },
   };
 }
 
-export function extractDnaFromUrl(search: string, hash: string): string | null {
-  try {
-    const params = new URLSearchParams(search);
-    const qDna = params.get('dna');
-    if (qDna && qDna.trim()) return qDna.trim();
+export interface Stage1UrlHandoff {
+  dnaRaw: string | null;
+  room: string | null;
+  name: string | null;
+  fromUrl: string | null;
+  isHost: boolean;
+}
 
-    if (hash && hash.includes('dna=')) {
-      const cleanHash = hash.startsWith('#') ? hash.slice(1) : hash;
-      const hashParams = new URLSearchParams(cleanHash);
-      const hDna = hashParams.get('dna');
-      if (hDna && hDna.trim()) return hDna.trim();
+export function extractStage1HandoffFromUrl(search: string, hash: string): Stage1UrlHandoff {
+  const result: Stage1UrlHandoff = {
+    dnaRaw: null,
+    room: null,
+    name: null,
+    fromUrl: null,
+    isHost: false,
+  };
+  try {
+    const qParams = new URLSearchParams(search);
+    const cleanHash = hash.startsWith('#') ? hash.slice(1) : hash;
+    const hParams = cleanHash.includes('=') ? new URLSearchParams(cleanHash) : new URLSearchParams();
+
+    const rawDna = hParams.get('dna') ?? qParams.get('dna');
+    if (rawDna && rawDna.trim() && rawDna.length <= MAX_DNA_URL_CHARS) {
+      result.dnaRaw = rawDna.trim();
     }
+
+    const rawRoom = qParams.get('room') ?? hParams.get('room');
+    result.room = sanitizeLabel(rawRoom, 24);
+
+    const rawName = qParams.get('name') ?? hParams.get('name');
+    result.name = sanitizeLabel(rawName, 32);
+
+    const rawFrom = qParams.get('from') ?? hParams.get('from');
+    result.fromUrl = sanitizeExternalHttpUrl(rawFrom);
+
+    const rawHost = (qParams.get('isHost') ?? hParams.get('isHost') ?? '').toLowerCase();
+    result.isHost = rawHost === '1' || rawHost === 'true' || rawHost === 'yes';
   } catch {
-    return null;
+    // Fallback safely to empty handoff
   }
-  return null;
+  return result;
+}
+
+export function buildCleanUrlAfterHandoff(pathname: string, search: string, hash: string): string {
+  const safePath = pathname && pathname.startsWith('/') ? pathname : '/';
+  try {
+    const qParams = new URLSearchParams(search);
+    qParams.delete('dna');
+    qParams.delete('from');
+    const cleanQuery = qParams.toString();
+
+    let cleanHash = '';
+    if (hash) {
+      const stripped = hash.startsWith('#') ? hash.slice(1) : hash;
+      if (stripped.includes('=')) {
+        const hParams = new URLSearchParams(stripped);
+        hParams.delete('dna');
+        hParams.delete('from');
+        const remHash = hParams.toString();
+        if (remHash) cleanHash = `#${remHash}`;
+      } else if (stripped && !stripped.startsWith('dna=')) {
+        cleanHash = `#${stripped}`;
+      }
+    }
+
+    return `${safePath}${cleanQuery ? `?${cleanQuery}` : ''}${cleanHash}`;
+  } catch {
+    return safePath;
+  }
+}
+
+export function extractDnaFromUrl(search: string, hash: string): string | null {
+  return extractStage1HandoffFromUrl(search, hash).dnaRaw;
 }
 
 export function saveCreatureToStorage(save: CreatureSaveData): void {
@@ -742,10 +1297,5 @@ export function encodeDnaForUrl(save: CreatureSaveData): string {
     era: save.era,
     eraIndex: save.eraIndex,
   });
-  const bytes = new TextEncoder().encode(compact);
-  let bin = '';
-  for (let i = 0; i < bytes.length; i++) {
-    bin += String.fromCharCode(bytes[i]);
-  }
-  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return encodeBase64UrlUtf8(compact);
 }

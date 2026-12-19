@@ -11,11 +11,13 @@ import {
   RotateCcw,
   Sparkles,
   Unlock,
+  X,
 } from 'lucide-react';
 import {
   CreatureSaveData,
   EyeIrisStyle,
   SkinPattern,
+  Stage1TransferSummary,
   exportSaveAsJson,
   saveCreatureToStorage,
 } from '../core/dnaContract';
@@ -49,6 +51,8 @@ import {
 
 interface CreatureBuilderProps {
   save: CreatureSaveData;
+  transferBanner?: Stage1TransferSummary | null;
+  onDismissTransferBanner?: () => void;
   onChangeSave: (next: CreatureSaveData) => void;
   onEnterWorld: (finalSave: CreatureSaveData) => void;
   onBackToMenu: () => void;
@@ -116,6 +120,8 @@ const EYE_STYLES: { id: EyeIrisStyle; label: string }[] = [
 
 export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
   save,
+  transferBanner,
+  onDismissTransferBanner,
   onChangeSave,
   onEnterWorld,
   onBackToMenu,
@@ -561,6 +567,102 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
         <div className="fixed top-20 left-1/2 -translate-x-1/2 z-30 rounded-lg bg-emerald-800/95 px-4 py-2 text-xs font-semibold text-emerald-50 shadow-lg">
           {exportNotice}
         </div>
+      )}
+
+      {transferBanner && (
+        <section
+          role="status"
+          data-testid="stage1-transfer-banner"
+          className="pointer-events-auto fixed top-20 left-1/2 -translate-x-1/2 z-30 w-[min(460px,calc(100vw-680px))] min-w-[290px] rounded-2xl bg-[#0c272e]/95 border border-teal-400/45 px-4 py-3 text-stone-100 shadow-2xl backdrop-blur-md"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-start gap-2 min-w-0">
+              <Sparkles className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <h2 className="font-display text-xs sm:text-sm font-bold text-amber-100 leading-snug">
+                  Эволюция завершена! Существо перенесено из этапа Рыбы
+                </h2>
+                <p className="text-[11px] text-teal-200/90 mt-0.5 leading-snug">
+                  Диета: <strong className="text-white">{DIET_LABELS[transferBanner.diet]}</strong>
+                  {transferBanner.dnaBonus > 0 ? (
+                    <>
+                      {' · '}Бонус ДНК:{' '}
+                      <strong className="text-amber-300 font-mono-num">
+                        +{transferBanner.dnaBonus}
+                      </strong>
+                    </>
+                  ) : null}
+                  {transferBanner.room ? (
+                    <>
+                      {' · '}Кооп: <strong className="text-sky-300">{transferBanner.room}</strong>
+                    </>
+                  ) : null}
+                </p>
+              </div>
+            </div>
+            {onDismissTransferBanner && (
+              <button
+                type="button"
+                aria-label="Скрыть баннер переноса"
+                onClick={onDismissTransferBanner}
+                className="rounded-lg p-1 text-stone-400 hover:bg-white/10 hover:text-white cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+
+          {(transferBanner.traits.length > 0 ||
+            Object.keys(transferBanner.statBonuses).length > 0) && (
+            <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[10.5px] text-stone-200 border-t border-white/10 pt-2">
+              {transferBanner.traits.slice(0, 5).map((trait) => (
+                <span key={trait} className="text-teal-200">
+                  • {trait}
+                </span>
+              ))}
+              {transferBanner.statBonuses.physique ? (
+                <span className="font-mono-num text-amber-200">
+                  Телосл. +{transferBanner.statBonuses.physique}
+                </span>
+              ) : null}
+              {transferBanner.statBonuses.agility ? (
+                <span className="font-mono-num text-amber-200">
+                  Ловк. +{transferBanner.statBonuses.agility}
+                </span>
+              ) : null}
+              {transferBanner.statBonuses.stamina ? (
+                <span className="font-mono-num text-amber-200">
+                  Выносл. +{transferBanner.statBonuses.stamina}
+                </span>
+              ) : null}
+              {transferBanner.statBonuses.health ? (
+                <span className="font-mono-num text-amber-200">
+                  Здор. +{transferBanner.statBonuses.health}
+                </span>
+              ) : null}
+              {transferBanner.statBonuses.intellect ? (
+                <span className="font-mono-num text-amber-200">
+                  Интелл. +{transferBanner.statBonuses.intellect}
+                </span>
+              ) : null}
+            </div>
+          )}
+
+          <div className="mt-2.5 flex items-center justify-between gap-2">
+            <span className="text-[10px] text-stone-300">
+              Доработайте 3D-детали или сразу выходите на сушу
+            </span>
+            <button
+              type="button"
+              data-testid="transfer-banner-go-shore"
+              onClick={() => onEnterWorld(save)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-bold text-slate-950 hover:bg-amber-400 cursor-pointer shrink-0"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              <span>На берег!</span>
+            </button>
+          </div>
+        </section>
       )}
 
       {/* Left Parts & Palette Panel */}

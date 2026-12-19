@@ -8,11 +8,16 @@ import {
   resupplyAmmoAtBase,
 } from './ammoSystem';
 import {
+  buildCleanUrlAfterHandoff,
   createPresetSave,
+  decodeBase64UrlUtf8,
+  encodeBase64UrlUtf8,
   encodeDnaForUrl,
   exportSaveAsJson,
   extractDnaFromUrl,
+  extractStage1HandoffFromUrl,
   parseSporeAnalogDna,
+  sanitizeExternalHttpUrl,
 } from './dnaContract';
 import { PARTS_CATALOG, normalizeBodyPose } from './partsCatalog';
 import { canAdvanceEra, getEraDefinition } from './erasCatalog';
@@ -963,6 +968,100 @@ test('Era 3, 4, and 5 city progression requires substantially higher resources a
   });
   assert.equal(era5Check.requiredPathsCount, 3);
   assert.equal(era5Check.canAdvance, true);
+});
+
+test('Stage 1 UTF-8 Base64URL codec and omnivorous fish parser map Cyrillic names, traits, DNA bonus, and 3D parts safely', () => {
+  const stage1Payload = {
+    speciesName: 'Глубинный Щукарь',
+    diet: 'carnivore',
+    color: '#1b9aaa',
+    secondaryColor: '#f4a261',
+    dna: 120,
+    speed: 9,
+    constitution: 8,
+    stamina: 7,
+    health: 9,
+    intelligence: 8,
+    vision: 9,
+    spikes: 8,
+    room: 'KZ42',
+    isHost: true,
+  };
+  const encoded = encodeBase64UrlUtf8(JSON.stringify(stage1Payload));
+  assert.equal(encoded.includes('+'), false);
+  assert.equal(encoded.includes('/'), false);
+  assert.equal(encoded.includes('='), false);
+
+  const decodedText = decodeBase64UrlUtf8(encoded);
+  assert.ok(decodedText.includes('Глубинный Щукарь'));
+
+  const res = parseSporeAnalogDna(encoded, {
+    room: 'KZ42',
+    name: 'Игрок Кирилл',
+    fromUrl: 'https://spore-stage1.vercel.app',
+    isHost: true,
+  });
+  assert.equal(res.ok, true);
+  if (res.ok) {
+    assert.equal(res.data.species, 'Глубинный Щукарь');
+    assert.equal(res.data.diet, 'carnivore');
+    assert.equal(res.data.palette.primary, '#1b9aaa');
+    assert.equal(res.data.palette.secondary, '#f4a261');
+    // DNA bonus converted from Stage 1 accumulated DNA
+    assert.ok(res.data.dnaPoints > 65);
+    assert.ok((res.transferSummary?.dnaBonus ?? 0) >= 50);
+    // Traits mapped to real 3D parts & stat bonuses
+    assert.ok(res.data.parts.some((p) => p.slot === 'mouth' && p.partId === 'mouth_carnivore_fangs'));
+    assert.ok(res.data.parts.some((p) => p.slot === 'tail' && p.partId === 'tail_fish_fan'));
+    assert.ok(res.data.parts.some((p) => p.slot === 'eyes' && p.partId === 'eyes_predator_hawk'));
+    assert.ok(res.data.parts.some((p) => p.slot === 'arms' && p.partId === 'arms_razor_claws'));
+    assert.ok(res.data.progression.bonusStats.agility > 0);
+    assert.ok(res.data.progression.bonusStats.physique > 0);
+    assert.ok(res.data.progression.bonusStats.intellect > 0);
+    // Coop & Stage 1 session preserved
+    assert.equal(res.data.stage1Session?.room, 'KZ42');
+    assert.equal(res.data.stage1Session?.isHost, true);
+    assert.equal(res.data.stage1Session?.playerName, 'Игрок Кирилл');
+    assert.equal(res.data.stage1Session?.fromUrl, 'https://spore-stage1.vercel.app/');
+  }
+
+  // Minimal / missing-field Stage 1 payload never crashes and fills safe defaults
+  const minimalEncoded = encodeBase64UrlUtf8(JSON.stringify({ name: 'Клетка-1' }));
+  const minimalRes = parseSporeAnalogDna(minimalEncoded);
+  assert.equal(minimalRes.ok, true);
+  if (minimalRes.ok) {
+    assert.equal(minimalRes.data.species, 'Клетка-1');
+    assert.equal(minimalRes.data.diet, 'omnivore');
+    assert.ok(minimalRes.data.parts.length >= 6);
+  }
+});
+
+test('extractStage1HandoffFromUrl validates external URLs strictly and buildCleanUrlAfterHandoff strips #dna=', () => {
+  const sampleDna = encodeBase64UrlUtf8(JSON.stringify({ name: 'Рыба' }));
+  const handoff = extractStage1HandoffFromUrl(
+    '?room=AB12&name=%D0%90%D0%BD%D0%BD%D0%B0&from=https%3A%2F%2Fcell-stage.vercel.app%2Fplay&isHost=1',
+    `#dna=${sampleDna}`
+  );
+  assert.equal(handoff.dnaRaw, sampleDna);
+  assert.equal(handoff.room, 'AB12');
+  assert.equal(handoff.name, 'Анна');
+  assert.equal(handoff.fromUrl, 'https://cell-stage.vercel.app/play');
+  assert.equal(handoff.isHost, true);
+
+  // Reject dangerous javascript: and data: schemes in ?from=
+  assert.equal(sanitizeExternalHttpUrl('javascript:alert(1)'), null);
+  assert.equal(sanitizeExternalHttpUrl('data:text/html,<script>alert(1)</script>'), null);
+  const unsafeHandoff = extractStage1HandoffFromUrl('?from=javascript:alert(1)', `#dna=${sampleDna}`);
+  assert.equal(unsafeHandoff.fromUrl, null);
+
+  // Clean URL strips long #dna= and ?from= while keeping clean path/room
+  const cleaned = buildCleanUrlAfterHandoff(
+    '/',
+    '?room=AB12&from=https%3A%2F%2Fcell-stage.vercel.app',
+    `#dna=${sampleDna}`
+  );
+  assert.equal(cleaned, '/?room=AB12');
+  assert.equal(buildCleanUrlAfterHandoff('/', `?dna=${sampleDna}`, ''), '/');
 });
 
 
