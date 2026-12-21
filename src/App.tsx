@@ -161,6 +161,90 @@ export default function App() {
     }
   }, [boot]);
 
+  // Automatically enter browser fullscreen (like F11) on the user's very first click/tap/keypress
+  useEffect(() => {
+    let finished = false;
+    let inFlight = false;
+
+    const cleanup = () => {
+      window.removeEventListener('pointerdown', onFirstInteraction, true);
+      window.removeEventListener('click', onFirstInteraction, true);
+      window.removeEventListener('keydown', onFirstInteraction, true);
+    };
+
+    const onFirstInteraction = (e: Event) => {
+      if (finished || inFlight) return;
+      if (document.fullscreenElement) {
+        finished = true;
+        cleanup();
+        return;
+      }
+
+      if (e instanceof KeyboardEvent) {
+        if (
+          e.key === 'Escape' ||
+          e.key === 'F11' ||
+          e.key === 'Tab' ||
+          e.metaKey ||
+          e.ctrlKey ||
+          e.altKey
+        ) {
+          return;
+        }
+      }
+
+      const target = e.target instanceof Element ? e.target : null;
+      // Don't hijack external navigation links or double-toggle the dedicated fullscreen button
+      if (target?.closest('a[href]') || target?.closest('[data-testid="start-fullscreen-btn"]')) {
+        return;
+      }
+
+      const rootEl = document.documentElement as HTMLElement & {
+        webkitRequestFullscreen?: () => Promise<void> | void;
+      };
+      const reqFs = rootEl.requestFullscreen?.bind(rootEl) ?? rootEl.webkitRequestFullscreen?.bind(rootEl);
+      if (!reqFs) {
+        finished = true;
+        cleanup();
+        return;
+      }
+
+      inFlight = true;
+      try {
+        const res = reqFs();
+        if (res && typeof (res as Promise<void>).then === 'function') {
+          (res as Promise<void>)
+            .then(() => {
+              finished = true;
+              cleanup();
+            })
+            .catch(() => {
+              inFlight = false;
+              // If pointerdown was rejected by browser gesture policy, allow click/keydown one fallback attempt
+              if (e.type === 'click' || e.type === 'keydown') {
+                finished = true;
+                cleanup();
+              }
+            });
+        } else {
+          finished = true;
+          cleanup();
+        }
+      } catch {
+        inFlight = false;
+        if (e.type === 'click' || e.type === 'keydown') {
+          finished = true;
+          cleanup();
+        }
+      }
+    };
+
+    window.addEventListener('pointerdown', onFirstInteraction, true);
+    window.addEventListener('click', onFirstInteraction, true);
+    window.addEventListener('keydown', onFirstInteraction, true);
+    return cleanup;
+  }, []);
+
   const [existingSave, setExistingSave] = useState<CreatureSaveData | null>(() =>
     loadCreatureFromStorage()
   );
@@ -439,7 +523,7 @@ export default function App() {
   }, []);
 
   return (
-    <div className="w-screen h-screen overflow-hidden bg-[#0e2629]">
+    <div className="w-screen h-dvh overflow-hidden bg-[#0e2629]">
       {screen === 'title' && (
         <StartScreen
           urlDnaRaw={boot.urlImportErrorRaw}

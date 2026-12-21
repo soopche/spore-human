@@ -1,6 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { ArrowLeft, Copy, Upload, Dna, Sparkles, Plus, Play, X, Check, Users } from 'lucide-react';
+import {
+  ArrowLeft,
+  Copy,
+  Upload,
+  Dna,
+  Sparkles,
+  Plus,
+  Play,
+  X,
+  Check,
+  Users,
+  Maximize2,
+  Minimize2,
+} from 'lucide-react';
 import {
   CreatureSaveData,
   Stage1TransferSummary,
@@ -68,6 +81,21 @@ export const StartScreen: React.FC<StartScreenProps> = ({
   const [createdMqttRoom, setCreatedMqttRoom] = useState<string | null>(null);
   const [copiedMqttLink, setCopiedMqttLink] = useState(false);
   const [mqttError, setMqttError] = useState<string | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(() => Boolean(document.fullscreenElement));
+
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  const toggleFullscreen = () => {
+    if (document.fullscreenElement) {
+      document.exitFullscreen?.().catch(() => {});
+    } else {
+      document.documentElement.requestFullscreen?.().catch(() => {});
+    }
+  };
   const [importOpen, setImportOpen] = useState(Boolean(urlDnaRaw));
   const [rawText, setRawText] = useState(urlDnaRaw ?? '');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -283,27 +311,41 @@ export const StartScreen: React.FC<StartScreenProps> = ({
         }}
       />
 
-      {/* Title & 3 Entry Actions anchored in calm left third */}
-      <main className="relative z-20 flex h-full w-full flex-col justify-between p-6 md:p-12 pointer-events-none">
-        <div className="max-w-lg pt-2 md:pt-6 pointer-events-auto">
+      {/* Subtle top-right Fullscreen toggle */}
+      <button
+        type="button"
+        data-testid="start-fullscreen-btn"
+        onClick={toggleFullscreen}
+        title={isFullscreen ? 'Выйти из полноэкранного режима (Esc)' : 'Развернуть на весь экран (F11)'}
+        aria-label={isFullscreen ? 'Выйти из полноэкранного режима' : 'Развернуть на весь экран'}
+        className="pointer-events-auto fixed top-3 right-3 z-30 inline-flex items-center gap-1.5 rounded-xl bg-[#0d272c]/85 border border-white/15 hover:border-amber-300/50 px-2.5 py-1.5 text-[11px] font-semibold text-stone-100 shadow-lg cursor-pointer transition"
+      >
+        {isFullscreen ? <Minimize2 className="w-3.5 h-3.5 text-amber-300" /> : <Maximize2 className="w-3.5 h-3.5 text-teal-300" />}
+        <span className="hidden sm:inline">{isFullscreen ? 'Окно' : 'Весь экран'}</span>
+      </button>
+
+      {/* Title & Entry Actions anchored in calm left third — sized to fit even compact 600px browser viewports cleanly */}
+      <main className="relative z-20 flex h-full w-full flex-col justify-between gap-2 px-5 py-3 sm:px-8 sm:py-4 lg:px-11 lg:py-5 pointer-events-none">
+        <div className="max-w-md w-full min-h-0 flex-1 flex flex-col overflow-y-auto pr-1 pointer-events-auto">
+          <div className="my-auto py-1">
           {stage1Url && (
-            <div className="mb-4">
+            <div className="mb-2">
               <a
                 href={stage1Url}
                 data-testid="back-to-stage1-link"
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#0d272c]/90 border border-teal-400/35 px-3 py-1.5 text-xs font-semibold text-teal-100 hover:bg-[#143a42] hover:text-white transition-colors"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#0d272c]/90 border border-teal-400/35 px-2.5 py-1 text-[11px] font-semibold text-teal-100 hover:bg-[#143a42] hover:text-white transition-colors"
               >
-                <ArrowLeft className="w-3.5 h-3.5 text-teal-300" />
+                <ArrowLeft className="w-3 h-3 text-teal-300" />
                 <span>Этап Клетки / Рыбы</span>
               </a>
             </div>
           )}
 
           {/* Custom inline SVG biological evolution emblem + Title lockup */}
-          <div className="flex items-center gap-4 mb-5">
+          <div className="flex items-center gap-3 mb-2.5">
             <svg
               viewBox="0 0 64 64"
-              className="w-14 h-14 shrink-0"
+              className="w-11 h-11 sm:w-12 sm:h-12 shrink-0"
               aria-hidden="true"
             >
               <circle cx="32" cy="32" r="30" fill="#11363c" stroke="#f59e0b" strokeWidth="2.5" />
@@ -319,27 +361,27 @@ export const StartScreen: React.FC<StartScreenProps> = ({
               <circle cx="44" cy="21" r="2" fill="#1e1b18" />
             </svg>
             <div>
-              <p className="text-xs font-semibold tracking-wider text-teal-200/90">
+              <p className="text-[11px] font-semibold tracking-wider text-teal-200/90">
                 Этап II · Выход на сушу и стая
               </p>
-              <h1 className="font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-amber-50 leading-[1.06] [text-wrap:balance]">
+              <h1 className="font-display text-2xl sm:text-4xl font-extrabold tracking-tight text-amber-50 leading-[1.06] [text-wrap:balance]">
                 Эволюция: Берег и Стая
               </h1>
             </div>
           </div>
 
-          <p className="text-sm sm:text-base text-stone-200/95 leading-relaxed mb-7 max-w-md">
+          <p className="text-xs sm:text-sm text-stone-200/95 leading-snug mb-3.5 max-w-md">
             Продолжите вид из «spore-аналог» или соберите амфибию в 3D-редакторе. Плавайте в
             бирюзовой бухте, собирайте плоды и камни, ведите отряд и открывайте новые гены.
           </p>
 
           {urlDetectedMsg && !importOpen && (
-            <div className="mb-4 rounded-xl bg-teal-900/90 border border-teal-400/40 px-4 py-2.5 text-sm text-teal-100 flex items-center justify-between gap-3">
+            <div className="mb-2.5 rounded-xl bg-teal-900/90 border border-teal-400/40 px-3 py-2 text-xs text-teal-100 flex items-center justify-between gap-2.5">
               <span>{urlDetectedMsg}</span>
               <button
                 type="button"
                 onClick={() => setImportOpen(true)}
-                className="shrink-0 rounded-lg bg-teal-500 px-3 py-1 text-xs font-bold text-slate-950 hover:bg-teal-400 cursor-pointer"
+                className="shrink-0 rounded-lg bg-teal-500 px-2.5 py-1 text-xs font-bold text-slate-950 hover:bg-teal-400 cursor-pointer"
               >
                 Открыть
               </button>
@@ -350,7 +392,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
           <div
             role="tablist"
             aria-label="Режим игры"
-            className="mb-3 grid grid-cols-2 gap-1.5 rounded-xl bg-[#0c2126]/90 border border-white/15 p-1 max-w-md"
+            className="mb-2.5 grid grid-cols-2 gap-1.5 rounded-xl bg-[#0c2126]/90 border border-white/15 p-1 max-w-md"
           >
             <button
               type="button"
@@ -361,7 +403,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                 setMenuMode('solo');
                 setMqttError(null);
               }}
-              className={`rounded-lg py-2 px-3 text-xs font-bold transition cursor-pointer ${
+              className={`rounded-lg py-1.5 px-3 text-xs font-bold transition cursor-pointer ${
                 menuMode === 'solo'
                   ? 'bg-amber-500 text-slate-950 shadow'
                   : 'text-stone-200 hover:bg-white/10'
@@ -378,7 +420,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                 setMenuMode('coop');
                 setMqttError(null);
               }}
-              className={`rounded-lg py-2 px-3 text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
+              className={`rounded-lg py-1.5 px-3 text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
                 menuMode === 'coop'
                   ? 'bg-sky-400 text-slate-950 shadow'
                   : 'text-sky-100 hover:bg-white/10'
@@ -390,39 +432,39 @@ export const StartScreen: React.FC<StartScreenProps> = ({
           </div>
 
           {menuMode === 'solo' ? (
-            <div className="flex flex-col gap-3 max-w-md">
+            <div className="flex flex-col gap-2 max-w-md">
               <button
                 type="button"
                 data-start="true"
                 onClick={onStartAmphibian}
-                className="group flex items-center justify-between gap-3 rounded-xl bg-amber-500 px-5 py-3.5 text-left text-base font-bold text-slate-950 shadow-lg hover:bg-amber-400 active:scale-[0.99] transition-transform cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-200"
+                className="group flex items-center justify-between gap-3 rounded-xl bg-amber-500 px-4 py-2.5 text-left text-sm sm:text-base font-bold text-slate-950 shadow-lg hover:bg-amber-400 active:scale-[0.99] transition-transform cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-200"
               >
-                <span className="flex items-center gap-3">
-                  <Sparkles className="w-5 h-5 shrink-0" />
+                <span className="flex items-center gap-2.5">
+                  <Sparkles className="w-4 h-4 shrink-0" />
                   <span>Слегка доработать заготовку (амфибия)</span>
                 </span>
-                <span className="text-xs font-mono-num opacity-75 whitespace-nowrap">Enter</span>
+                <span className="text-[11px] font-mono-num opacity-75 whitespace-nowrap">Enter</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setImportOpen(true)}
-                className="flex items-center justify-between gap-3 rounded-xl bg-[#102e34]/95 border border-teal-300/35 px-5 py-3.5 text-left text-sm sm:text-base font-semibold text-teal-50 hover:bg-[#173f47] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-teal-300"
+                className="flex items-center justify-between gap-3 rounded-xl bg-[#102e34]/95 border border-teal-300/35 px-4 py-2.5 text-left text-sm font-semibold text-teal-50 hover:bg-[#173f47] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-teal-300"
               >
-                <span className="flex items-center gap-3">
-                  <Dna className="w-5 h-5 text-teal-300 shrink-0" />
+                <span className="flex items-center gap-2.5">
+                  <Dna className="w-4 h-4 text-teal-300 shrink-0" />
                   <span>Продолжить из spore-аналог</span>
                 </span>
-                <span className="text-xs text-teal-200/80 whitespace-nowrap">JSON / URL</span>
+                <span className="text-[11px] text-teal-200/80 whitespace-nowrap">JSON / URL</span>
               </button>
 
               <button
                 type="button"
                 onClick={onStartScratch}
-                className="flex items-center justify-between gap-3 rounded-xl bg-[#142529]/90 border border-stone-400/25 px-5 py-3.5 text-left text-sm sm:text-base font-semibold text-stone-100 hover:bg-[#1d343a] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-200"
+                className="flex items-center justify-between gap-3 rounded-xl bg-[#142529]/90 border border-stone-400/25 px-4 py-2.5 text-left text-sm font-semibold text-stone-100 hover:bg-[#1d343a] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-200"
               >
-                <span className="flex items-center gap-3">
-                  <Plus className="w-5 h-5 text-amber-300 shrink-0" />
+                <span className="flex items-center gap-2.5">
+                  <Plus className="w-4 h-4 text-amber-300 shrink-0" />
                   <span>Создать существо с нуля</span>
                 </span>
               </button>
@@ -431,9 +473,9 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                 <button
                   type="button"
                   onClick={onResumeSaved}
-                  className="mt-1 flex items-center justify-between gap-3 rounded-xl bg-emerald-800/90 border border-emerald-400/40 px-5 py-3 text-left text-sm font-semibold text-emerald-50 hover:bg-emerald-700 transition-colors cursor-pointer"
+                  className="flex items-center justify-between gap-3 rounded-xl bg-emerald-800/90 border border-emerald-400/40 px-4 py-2.5 text-left text-sm font-semibold text-emerald-50 hover:bg-emerald-700 transition-colors cursor-pointer"
                 >
-                  <span className="flex items-center gap-2.5 truncate">
+                  <span className="flex items-center gap-2 truncate">
                     <Play className="w-4 h-4 shrink-0" />
                     <span className="truncate">
                       Продолжить сохранение: {existingSave.species}
@@ -448,7 +490,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
           ) : (
             <div
               data-testid="mqtt-coop-panel"
-              className="max-w-md rounded-2xl bg-[#0c2329]/95 border border-sky-400/35 p-4 text-stone-100 shadow-2xl space-y-3"
+              className="max-w-md rounded-2xl bg-[#0c2329]/95 border border-sky-400/35 p-3 text-stone-100 shadow-2xl space-y-2.5"
             >
               <div>
                 <label htmlFor="mqtt-player-name" className="block text-[11px] font-semibold text-sky-200 mb-1">
@@ -462,17 +504,17 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                   value={mqttName}
                   onChange={(e) => setMqttName(e.target.value)}
                   placeholder="Например: Рифовый Страж"
-                  className="w-full rounded-xl bg-[#071519] border border-white/15 px-3 py-2 text-sm text-white focus:border-sky-400 focus:outline-none"
+                  className="w-full rounded-xl bg-[#071519] border border-white/15 px-3 py-1.5 text-sm text-white focus:border-sky-400 focus:outline-none"
                 />
               </div>
 
               {createdMqttRoom ? (
-                <div className="rounded-xl bg-emerald-950/60 border border-emerald-400/40 p-3 space-y-2.5">
+                <div className="rounded-xl bg-emerald-950/60 border border-emerald-400/40 p-2.5 space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="text-xs text-emerald-200 font-semibold">Комната создана:</span>
                     <span
                       data-testid="mqtt-created-room-code"
-                      className="font-mono-num text-2xl font-extrabold text-amber-300"
+                      className="font-mono-num text-xl font-extrabold text-amber-300 leading-none"
                     >
                       #{createdMqttRoom}
                     </span>
@@ -487,7 +529,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                         setCopiedMqttLink(true);
                         window.setTimeout(() => setCopiedMqttLink(false), 2000);
                       }}
-                      className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 px-3 py-2 text-xs font-semibold text-sky-100 cursor-pointer"
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 px-2.5 py-1.5 text-xs font-semibold text-sky-100 cursor-pointer"
                     >
                       {copiedMqttLink ? (
                         <Check className="w-3.5 h-3.5 text-emerald-300" />
@@ -506,7 +548,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                           preferHost: true,
                         })
                       }
-                      className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 px-4 py-2 text-xs font-bold text-slate-950 cursor-pointer"
+                      className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 px-3.5 py-1.5 text-xs font-bold text-slate-950 cursor-pointer"
                     >
                       <Play className="w-3.5 h-3.5 fill-current" />
                       <span>Войти</span>
@@ -522,7 +564,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                     setCreatedMqttRoom(generateMqttRoomCode());
                     setCopiedMqttLink(false);
                   }}
-                  className="w-full flex items-center justify-between gap-2 rounded-xl bg-amber-500 hover:bg-amber-400 px-4 py-2.5 text-sm font-bold text-slate-950 cursor-pointer transition"
+                  className="w-full flex items-center justify-between gap-2 rounded-xl bg-amber-500 hover:bg-amber-400 px-3.5 py-2 text-sm font-bold text-slate-950 cursor-pointer transition"
                 >
                   <span className="flex items-center gap-2">
                     <Sparkles className="w-4 h-4" />
@@ -532,7 +574,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                 </button>
               )}
 
-              <div className="border-t border-white/10 pt-2.5 space-y-1.5">
+              <div className="border-t border-white/10 pt-2 space-y-1.5">
                 <label htmlFor="mqtt-join-code" className="block text-[11px] font-semibold text-stone-300">
                   Войти по коду комнаты (10–99)
                 </label>
@@ -549,7 +591,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                       setMqttError(null);
                     }}
                     placeholder="51"
-                    className="w-24 rounded-xl bg-[#071519] border border-white/15 px-3 py-2 font-mono-num text-center text-sm font-bold text-amber-300 focus:border-sky-400 focus:outline-none"
+                    className="w-20 rounded-xl bg-[#071519] border border-white/15 px-2.5 py-1.5 font-mono-num text-center text-sm font-bold text-amber-300 focus:border-sky-400 focus:outline-none"
                   />
                   <button
                     type="button"
@@ -566,7 +608,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                         preferHost: false,
                       });
                     }}
-                    className="flex-1 rounded-xl bg-sky-500 hover:bg-sky-400 px-4 py-2 text-xs font-bold text-slate-950 cursor-pointer transition"
+                    className="flex-1 rounded-xl bg-sky-500 hover:bg-sky-400 px-3.5 py-1.5 text-xs font-bold text-slate-950 cursor-pointer transition"
                   >
                     Войти в комнату
                   </button>
@@ -580,10 +622,11 @@ export const StartScreen: React.FC<StartScreenProps> = ({
               )}
             </div>
           )}
+          </div>
         </div>
 
         {/* Clean single-line borderless control hint in bottom safe margin */}
-        <footer className="text-xs sm:text-sm text-stone-100/90 [text-shadow:0_1px_4px_rgba(0,0,0,0.85)]">
+        <footer className="shrink-0 text-[11px] sm:text-xs text-stone-100/90 [text-shadow:0_1px_4px_rgba(0,0,0,0.85)]">
           WASD Движение · Мышь Обзор · Пробел Прыжок / Всплытие · Shift Рывок · Ctrl Нырнуть · E Действие · 1–4 Отряд
         </footer>
       </main>
@@ -596,7 +639,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
           aria-label="Импорт ДНК из spore-аналог"
           className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/75 p-4"
         >
-          <div className="w-full max-w-xl rounded-2xl bg-[#10262b] border border-teal-400/35 p-6 text-stone-100 shadow-2xl">
+          <div className="w-full max-w-xl max-h-[92dvh] overflow-y-auto rounded-2xl bg-[#10262b] border border-teal-400/35 p-5 sm:p-6 text-stone-100 shadow-2xl">
             <div className="flex items-center justify-between gap-4 mb-4">
               <div>
                 <h2 className="font-display text-xl font-bold text-amber-50">
