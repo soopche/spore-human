@@ -117,6 +117,7 @@ import { VehicleRig, buildVehicleRig } from '../three/vehicleMesh';
 import { buildWorldProps } from '../three/worldProps';
 import {
   CompassMarker,
+  CoopPlayerMarker,
   FloatingDamage,
   GATHER_FOCUS_OPTIONS,
   GameHUD,
@@ -125,10 +126,22 @@ import {
   WorldHudSnapshot,
 } from './GameHUD';
 import { MapMarkerEntity } from './WorldMapModal';
+import {
+  MQTT_MAX_PLAYERS,
+  MqttAnimMode,
+  MqttMoveMode,
+  MqttPlayerMeta,
+  MqttPlayerState,
+  MqttRoomClient,
+  MqttRoomStatusSnapshot,
+  MqttWorldSnapshot,
+} from '../net/mqttRoom';
 
 interface WorldSceneProps {
   save: CreatureSaveData;
   coopSession: CoopSessionConfig | null;
+  mqttClient?: MqttRoomClient | null;
+  mqttStatus?: MqttRoomStatusSnapshot | null;
   onSyncSave: (next: CreatureSaveData) => void;
   onOpenEditor: (currentSave: CreatureSaveData) => void;
   onBackToMenu: (currentSave: CreatureSaveData) => void;
@@ -209,6 +222,12 @@ interface RemotePlayerVisual {
   curPos: THREE.Vector3;
   targetPos: THREE.Vector3;
   walkPhase: number;
+  inEditor?: boolean;
+  targetYaw?: number;
+  curYaw?: number;
+  metaHash?: string;
+  attackAnim?: number;
+  isGhost?: boolean;
 }
 
 interface AllyActor {
@@ -246,7 +265,7 @@ interface Projectile {
   vel: THREE.Vector3;
   life: number;
   damage: number;
-  owner: 'player' | 'ally' | 'enemy';
+  owner: 'player' | 'ally' | 'enemy' | 'remote_ally';
   active: boolean;
 }
 
@@ -325,6 +344,8 @@ function factionRangedForStyle(
 export const WorldScene: React.FC<WorldSceneProps> = ({
   save,
   coopSession,
+  mqttClient = null,
+  mqttStatus = null,
   onSyncSave,
   onOpenEditor,
   onBackToMenu,
@@ -336,6 +357,8 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
   saveRef.current = save;
   const coopSessionRef = useRef<CoopSessionConfig | null>(coopSession);
   coopSessionRef.current = coopSession;
+  const mqttStatusRef = useRef<MqttRoomStatusSnapshot | null>(mqttStatus);
+  mqttStatusRef.current = mqttStatus;
 
   const [progressionState, setProgressionState] = useState(() => save.progression);
   const progressionRef = useRef(progressionState);
@@ -465,6 +488,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
     activeBoss: null,
     activeRaid: null,
     coopRoom: null,
+    coopMarkers: [],
   }));
 
   const actionsRef = useRef<{
@@ -913,12 +937,18 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       return { state: bState, rig };
     });
 
-    // Online Co-op State & Remote Player Rigs
+    // Online Co-op State & Remote Player Rigs (WebSocket or Serverless MQTT)
+    const activeMqtt = mqttClient ?? null;
     const remotePlayers = new Map<string, RemotePlayerVisual>();
     const coopChatMessages: { name: string; text: string; ts: number }[] = [];
+    const seenMqttKills = new Set<string>();
     let coopPlayerCount = 1;
     let coopStatusLabel = 'Подключение...';
     let mpClient: MultiplayerClient | null = null;
+    let mqttUnsub: (() => void) | null = null;
+    let mqttSnapshotTimer = 0;
+    let coopAutoReviveTimer: number | null = null;
+    let coopReviveHudTimer = 0;
     let activeRaidFactionName: string | null = null;
 
     // Build Allied Squad (supports own tribe AND unique mercenaries hired from neighboring tribes!)
@@ -1630,7 +1660,13 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       knockDir: THREE.Vector3,
       knockForce: number,
       fromSkill: 'melee' | 'ranged' | 'ally',
-      opts?: { isCrit?: boolean; appliesBleed?: boolean; hitstop?: number; sourceAlly?: AllyActor }
+      opts?: {
+        isCrit?: boolean;
+        appliesBleed?: boolean;
+        hitstop?: number;
+        sourceAlly?: AllyActor;
+        fromRemoteMqtt?: boolean;
+      }
     ) => {
       if (target.state === 'ko') return;
       target.hp -= dmg;
@@ -1652,7 +1688,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       spawnParticles(target.pos, opts?.isCrit ? 18 : 12, opts?.isCrit ? '#fbbf24' : '#fde047', 5.0, 1.1);
       soundEngine.play('hit');
 
-      if (fromSkill === 'melee' || fromSkill === 'ranged') {
+      if (!opts?.fromRemoteMqtt && (fromSkill === 'melee' || fromSkill === 'ranged')) {
         state.hitstop = opts?.hitstop ?? 0.035;
         state.hitmarkerTimer = 0.22;
         state.trauma = Math.min(1, state.trauma + (opts?.isCrit ? 0.34 : 0.22));
@@ -1667,30 +1703,38 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         grantAllyXp(opts.sourceAlly, target.hp <= 0 ? 22 : 6);
       }
 
-      if (target.hp <= 0) {
+      const wasKilled = target.hp <= 0;
+      if (wasKilled) {
         target.hp = 0;
         target.state = 'ko';
         target.bleedTimer = 0;
         target.koTimer = 0.45;
         target.respawnTimer = 32;
+        const killKey = `wild:${target.id}:${Math.floor(Date.now() / 4000)}`;
+        seenMqttKills.add(killKey);
+        if (seenMqttKills.size > 200) seenMqttKills.clear();
         state.killsCount += 1;
         state.dnaPoints += target.dnaReward;
         grantPlayerXp(target.xpReward);
-        const ate = applyFoodEffect(
-          state.needs,
-          target.isAquatic ? 'fish' : 'meat',
-          metricsRef.current.derived.diet,
-          metricsRef.current.derived.maxHp,
-          metricsRef.current.derived.harvestBonus
-        );
-        state.needs = ate.needs;
+        if (!opts?.fromRemoteMqtt) {
+          const ate = applyFoodEffect(
+            state.needs,
+            target.isAquatic ? 'fish' : 'meat',
+            metricsRef.current.derived.diet,
+            metricsRef.current.derived.maxHp,
+            metricsRef.current.derived.harvestBonus
+          );
+          state.needs = ate.needs;
+        }
         if (target.isAquatic) {
-          state.inventory.fish += 1;
-          state.inventory.pearls += target.pearlReward;
+          if (!opts?.fromRemoteMqtt) {
+            state.inventory.fish += 1;
+            state.inventory.pearls += target.pearlReward;
+          }
           spawnParticles(target.pos, 24, '#38bdf8', 5.8, 1.35);
           soundEngine.play('dna');
           showToast(
-            `Победа в воде: ${target.name} (+${target.dnaReward} ДНК, +${target.pearlReward} 🦪 Жемчуг, +1 🐟)`,
+            `Победа в воде: ${target.name} (+${target.dnaReward} ДНК${!opts?.fromRemoteMqtt ? `, +${target.pearlReward} 🦪 Жемчуг, +1 🐟` : ''})`,
             3.6
           );
         } else {
@@ -1703,6 +1747,24 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         target.state = isPassive ? 'flee' : 'chase';
         target.timer = 6.0;
       }
+
+      if (activeMqtt && !opts?.fromRemoteMqtt && (fromSkill === 'melee' || fromSkill === 'ranged')) {
+        const isHost = activeMqtt.isHost();
+        activeMqtt.publishEvent({
+          type: 'enemy_hit',
+          fromId: activeMqtt.playerId,
+          targetKind: 'wild',
+          targetId: target.id,
+          damage: dmg,
+          fromPosX: playerPos.x,
+          fromPosZ: playerPos.z,
+          confirmedByHost: isHost,
+          confirmedHp: Math.max(0, Math.round(target.hp)),
+          killed: wasKilled,
+          dnaReward: target.dnaReward,
+          xpReward: target.xpReward,
+        });
+      }
     };
 
     const damageFactionWarrior = (
@@ -1711,7 +1773,13 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       knockDir: THREE.Vector3,
       knockForce: number,
       fromSkill: 'melee' | 'ranged' | 'ally',
-      opts?: { isCrit?: boolean; appliesBleed?: boolean; hitstop?: number; sourceAlly?: AllyActor }
+      opts?: {
+        isCrit?: boolean;
+        appliesBleed?: boolean;
+        hitstop?: number;
+        sourceAlly?: AllyActor;
+        fromRemoteMqtt?: boolean;
+      }
     ) => {
       if (!target.alive) return;
       const faction = state.factions.find((f) => f.id === target.factionId);
@@ -1739,7 +1807,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       spawnParticles(target.pos, 14, '#fb7185', 5.0, 1.1);
       soundEngine.play('hit');
 
-      if (fromSkill === 'melee' || fromSkill === 'ranged') {
+      if (!opts?.fromRemoteMqtt && (fromSkill === 'melee' || fromSkill === 'ranged')) {
         state.hitstop = opts?.hitstop ?? 0.035;
         state.hitmarkerTimer = 0.22;
         state.trauma = Math.min(1, state.trauma + 0.26);
@@ -1749,11 +1817,13 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         grantAllyXp(opts.sourceAlly, target.hp <= 0 ? 28 : 8);
       }
 
-      if (target.hp <= 0) {
+      const wasKilled = target.hp <= 0;
+      if (wasKilled) {
         target.hp = 0;
         target.alive = false;
         target.rig.root.visible = false;
         target.respawnTimer = target.isRaider ? 9999 : 55;
+        seenMqttKills.add(`faction:${target.id}:${Math.floor(Date.now() / 4000)}`);
         state.killsCount += 1;
         state.dnaPoints += 28;
         grantPlayerXp(36);
@@ -1772,13 +1842,31 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           checkFactionCampCapture(target.factionId);
         }
       }
+
+      if (activeMqtt && !opts?.fromRemoteMqtt && (fromSkill === 'melee' || fromSkill === 'ranged')) {
+        const isHost = activeMqtt.isHost();
+        activeMqtt.publishEvent({
+          type: 'enemy_hit',
+          fromId: activeMqtt.playerId,
+          targetKind: 'faction',
+          targetId: target.id,
+          damage: dmg,
+          fromPosX: playerPos.x,
+          fromPosZ: playerPos.z,
+          confirmedByHost: isHost,
+          confirmedHp: Math.max(0, Math.round(target.hp)),
+          killed: wasKilled,
+          dnaReward: 28,
+          xpReward: 36,
+        });
+      }
     };
 
     const damageBoss = (
       entry: BossEntry,
       rawDmg: number,
       fromSkill: 'melee' | 'ranged' | 'ally' | 'remote',
-      opts?: { isCrit?: boolean; sourceAlly?: AllyActor }
+      opts?: { isCrit?: boolean; sourceAlly?: AllyActor; fromRemoteMqtt?: boolean }
     ) => {
       const boss = entry.state;
       if (boss.state === 'dead') return;
@@ -1810,7 +1898,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       spawnParticles(bPos, 14, boss.def.accentColor, 5.5, 1.2);
       soundEngine.play('hit');
 
-      if (fromSkill === 'melee' || fromSkill === 'ranged') {
+      if (!opts?.fromRemoteMqtt && (fromSkill === 'melee' || fromSkill === 'ranged')) {
         state.hitstop = 0.03;
         state.hitmarkerTimer = 0.22;
         state.trauma = Math.min(1, state.trauma + 0.24);
@@ -1821,11 +1909,13 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         grantAllyXp(opts.sourceAlly, boss.hp <= 0 ? 45 : 8);
       }
 
-      if (boss.hp <= 0) {
+      const wasKilled = boss.hp <= 0;
+      if (wasKilled) {
         boss.hp = 0;
         boss.state = 'dead';
         boss.provoked = false;
         boss.respawnTimer = 120;
+        seenMqttKills.add(`boss:${boss.def.id}:${Math.floor(Date.now() / 4000)}`);
         state.killsCount += 1;
         state.dnaPoints += boss.def.dnaReward;
         grantPlayerXp(boss.def.xpReward);
@@ -1841,6 +1931,24 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           `Босс повержен: ${boss.def.name}! (+${boss.def.dnaReward} ДНК, +${boss.def.xpReward} XP${extraLoot})`,
           5.2
         );
+      }
+
+      if (activeMqtt && !opts?.fromRemoteMqtt && (fromSkill === 'melee' || fromSkill === 'ranged')) {
+        const isHost = activeMqtt.isHost();
+        activeMqtt.publishEvent({
+          type: 'enemy_hit',
+          fromId: activeMqtt.playerId,
+          targetKind: 'boss',
+          targetId: boss.def.id,
+          damage: rawDmg,
+          fromPosX: playerPos.x,
+          fromPosZ: playerPos.z,
+          confirmedByHost: isHost,
+          confirmedHp: Math.max(0, Math.round(boss.hp)),
+          killed: wasKilled,
+          dnaReward: boss.def.dnaReward,
+          xpReward: boss.def.xpReward,
+        });
       }
     };
 
@@ -1961,11 +2069,275 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       client.connect();
     }
 
+    // Helpers for MQTT Remote 3D Creatures (no dynamic shadows for 60 FPS + translucent editor ghost mode)
+    const disableRigShadows = (rig: CreatureRig) => {
+      rig.root.traverse((obj) => {
+        obj.castShadow = false;
+        obj.receiveShadow = false;
+      });
+    };
+
+    const applyRigGhostMode = (rig: CreatureRig, ghost: boolean) => {
+      rig.root.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (!mesh.isMesh || !mesh.material) return;
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const mat of mats) {
+          if ('opacity' in mat && 'transparent' in mat) {
+            const mMat = mat as THREE.Material & { opacity: number; transparent: boolean };
+            mMat.transparent = ghost;
+            mMat.opacity = ghost ? 0.42 : 1.0;
+            mMat.needsUpdate = true;
+          }
+        }
+      });
+    };
+
+    const lerpAngle = (a: number, b: number, t: number): number => {
+      let diff = ((b - a + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+      if (diff < -Math.PI) diff += Math.PI * 2;
+      return a + diff * t;
+    };
+
+    const computeNestSpotForPeer = (playerId: string): THREE.Vector3 => {
+      let h = 0;
+      for (let i = 0; i < playerId.length; i++) h = (h * 31 + playerId.charCodeAt(i)) | 0;
+      const ang = ((Math.abs(h) % 360) * Math.PI) / 180;
+      const rx = NEST_POS.x + Math.cos(ang) * 4.2;
+      const rz = NEST_POS.z + Math.sin(ang) * 4.2;
+      return new THREE.Vector3(rx, groundHeightAt(rx, rz) + 0.12, rz);
+    };
+
+    const reviveLocalPlayerInCoop = (rx: number, ry: number, rz: number, notice: string) => {
+      const mNow = metricsRef.current;
+      const safeY = Math.max(groundHeightAt(rx, rz), ry);
+      playerPos.set(rx, safeY, rz);
+      playerVel.set(0, 0, 0);
+      state.needs = {
+        ...state.needs,
+        hp: Math.round(mNow.derived.maxHp * 0.65),
+        stamina: mNow.derived.maxStamina,
+        hunger: Math.max(55, state.needs.hunger),
+        thirst: Math.max(55, state.needs.thirst),
+        fatigue: Math.min(25, state.needs.fatigue),
+      };
+      coopAutoReviveTimer = null;
+      setGameState('playing');
+      spawnParticles(playerPos, 20, '#38bdf8', 5.2, 1.2);
+      soundEngine.play('dna');
+      showToast(notice, 3.6);
+    };
+
+    const sendMqttWorldSnapshot = () => {
+      if (!activeMqtt || !activeMqtt.isHost()) return;
+      activeMqtt.publishWorldSnapshot({
+        timeOfDay: Number(state.timeOfDay.toFixed(4)),
+        dayCount: state.dayCount,
+        eraIndex: state.eraIndex,
+        eraSubStage: state.eraSubStage,
+        campResources: { ...state.campResources },
+        wild: wildActors.map((w) => ({
+          id: w.id,
+          x: Math.round(w.pos.x * 10) / 10,
+          y: Math.round(w.pos.y * 10) / 10,
+          z: Math.round(w.pos.z * 10) / 10,
+          hp: Math.max(0, Math.round(w.hp)),
+          state: w.state,
+        })),
+        fishAliveMask: worldProps.fishAgents.map((f) => f.alive),
+        fruitsMask: worldProps.fruitNodes.map((n) => n.hasFruit),
+        stonesCollectedMask: worldProps.stoneNodes.map((s) => s.collected),
+        resourcesCollectedMask: worldProps.resourceNodes.map((r) => r.collected),
+      });
+    };
+
+    const applyMqttWorldSnapshot = (snap: MqttWorldSnapshot) => {
+      if (!activeMqtt || activeMqtt.isHost()) return;
+      if (typeof snap.timeOfDay === 'number' && Number.isFinite(snap.timeOfDay)) {
+        state.timeOfDay = Math.max(0, Math.min(1, snap.timeOfDay));
+      }
+      if (typeof snap.dayCount === 'number' && snap.dayCount >= 1) {
+        state.dayCount = Math.round(snap.dayCount);
+      }
+      if (snap.campResources && typeof snap.campResources === 'object') {
+        state.campResources = {
+          wood: Math.max(0, Math.round(Number(snap.campResources.wood) || 0)),
+          stone: Math.max(0, Math.round(Number(snap.campResources.stone) || 0)),
+          ore: Math.max(0, Math.round(Number(snap.campResources.ore) || 0)),
+        };
+      }
+      if (
+        typeof snap.eraIndex === 'number' &&
+        snap.eraIndex >= 0 &&
+        snap.eraIndex <= 5 &&
+        (snap.eraIndex !== state.eraIndex || (snap.eraSubStage ?? 0) !== state.eraSubStage)
+      ) {
+        state.eraIndex = snap.eraIndex as EraIndex;
+        state.eraSubStage = snap.eraSubStage === 1 ? 1 : 0;
+        rebuildPlayerSettlement(state.eraIndex, state.eraSubStage);
+        refreshAlliesEraGear();
+      }
+      if (Array.isArray(snap.wild)) {
+        const byId = new Map<string, WildActor>();
+        for (const w of wildActors) byId.set(w.id, w);
+        for (const item of snap.wild) {
+          const w = byId.get(item.id);
+          if (!w) continue;
+          if (item.state === 'ko' || item.hp <= 0) {
+            if (w.state !== 'ko') {
+              w.hp = 0;
+              w.state = 'ko';
+              w.koTimer = 0.25;
+              w.respawnTimer = 32;
+            }
+          } else {
+            if (w.state === 'ko') {
+              w.state = 'wander';
+              w.root.visible = true;
+            }
+            w.hp = Math.min(w.maxHp, Math.max(1, item.hp));
+            const distErr = Math.hypot(w.pos.x - item.x, w.pos.z - item.z);
+            if (distErr > 1.8) {
+              w.pos.lerp(_v1.set(item.x, item.y, item.z), distErr > 12 ? 0.8 : 0.38);
+            }
+          }
+        }
+      }
+      if (Array.isArray(snap.fishAliveMask)) {
+        for (let i = 0; i < Math.min(snap.fishAliveMask.length, worldProps.fishAgents.length); i++) {
+          if (!snap.fishAliveMask[i] && worldProps.fishAgents[i].alive) {
+            worldProps.fishAgents[i].alive = false;
+            worldProps.fishAgents[i].respawnTimer = 20;
+          }
+        }
+      }
+      if (Array.isArray(snap.fruitsMask)) {
+        for (let i = 0; i < Math.min(snap.fruitsMask.length, worldProps.fruitNodes.length); i++) {
+          if (!snap.fruitsMask[i] && worldProps.fruitNodes[i].hasFruit) {
+            worldProps.markFruitCollected(worldProps.fruitNodes[i]);
+          }
+        }
+      }
+      if (Array.isArray(snap.stonesCollectedMask)) {
+        for (let i = 0; i < Math.min(snap.stonesCollectedMask.length, worldProps.stoneNodes.length); i++) {
+          if (snap.stonesCollectedMask[i] && !worldProps.stoneNodes[i].collected) {
+            worldProps.markStoneCollected(worldProps.stoneNodes[i]);
+          }
+        }
+      }
+      if (Array.isArray(snap.resourcesCollectedMask)) {
+        for (let i = 0; i < Math.min(snap.resourcesCollectedMask.length, worldProps.resourceNodes.length); i++) {
+          if (snap.resourcesCollectedMask[i] && !worldProps.resourceNodes[i].collected) {
+            worldProps.markResourceCollected(worldProps.resourceNodes[i]);
+          }
+        }
+      }
+    };
+
+    const upsertMqttRemotePlayer = (meta: MqttPlayerMeta, liveState?: MqttPlayerState | null) => {
+      const metaHash = JSON.stringify([
+        meta.palette,
+        meta.parts,
+        meta.posture,
+        meta.bodyPose,
+        meta.meleeWeaponId,
+        meta.rangedWeaponId,
+        meta.eraIndex,
+      ]);
+      const existing = remotePlayers.get(meta.playerId);
+      const nestSpot = computeNestSpotForPeer(meta.playerId);
+      const targetPos = meta.inEditor
+        ? nestSpot
+        : liveState
+          ? new THREE.Vector3(liveState.x, liveState.y, liveState.z)
+          : existing
+            ? existing.targetPos.clone()
+            : nestSpot;
+
+      const nextRpState: RemotePlayerState = {
+        playerId: meta.playerId,
+        name: meta.name,
+        settlementId: meta.settlementId,
+        x: targetPos.x,
+        y: targetPos.y,
+        z: targetPos.z,
+        yaw: liveState?.rotY ?? existing?.state.yaw ?? 0,
+        hp: liveState?.hp ?? existing?.state.hp ?? 120,
+        maxHp: liveState?.maxHp ?? existing?.state.maxHp ?? 120,
+        eraIndex: liveState?.era ?? meta.eraIndex,
+        meleeWeaponId: meta.meleeWeaponId,
+        rangedWeaponId: meta.rangedWeaponId,
+        posture: meta.posture,
+        bodyPose: meta.bodyPose,
+        palette: meta.palette,
+        parts: meta.parts,
+        vehicleId: liveState?.vehicleId ?? null,
+        moveSpeed: liveState?.anim === 'move' ? 6.0 : 0,
+        isSwimming: liveState?.mode === 'swim',
+        isFlying: liveState?.mode === 'fly',
+        attackProgress: liveState?.anim === 'melee' ? 0.5 : 0,
+        isAimingRanged: liveState?.anim === 'range',
+        updatedAt: meta.updatedAt,
+      };
+
+      if (existing && existing.metaHash === metaHash) {
+        const wasInEditor = Boolean(existing.inEditor);
+        existing.state = nextRpState;
+        existing.inEditor = meta.inEditor;
+        if (meta.inEditor) existing.targetPos.copy(nestSpot);
+        if (existing.isGhost !== meta.inEditor) {
+          applyRigGhostMode(existing.rig, meta.inEditor);
+          existing.isGhost = meta.inEditor;
+        }
+        if (!wasInEditor && meta.inEditor) {
+          showToast(`${meta.name} настраивает существо в редакторе…`, 2.6);
+        } else if (wasInEditor && !meta.inEditor) {
+          showToast(`${meta.name} вернулся из редактора!`, 2.6);
+        }
+        return;
+      }
+
+      if (existing) {
+        scene.remove(existing.rig.root);
+        existing.rig.dispose();
+      }
+      const rig = buildCreatureRig(meta.palette, meta.parts, {
+        maxAnisotropy: 2,
+        meleeWeaponId: meta.meleeWeaponId,
+        rangedWeaponId: meta.rangedWeaponId,
+        eraGearIndex: meta.eraIndex,
+        posture: meta.posture,
+        bodyPose: meta.bodyPose,
+        factionBannerColor: '#38bdf8',
+      });
+      disableRigShadows(rig);
+      applyRigGhostMode(rig, meta.inEditor);
+      const startPos = existing ? existing.curPos.clone() : targetPos.clone();
+      rig.root.position.copy(startPos);
+      scene.add(rig.root);
+      remotePlayers.set(meta.playerId, {
+        state: nextRpState,
+        rig,
+        curPos: startPos,
+        targetPos: targetPos.clone(),
+        walkPhase: existing?.walkPhase ?? 0,
+        inEditor: meta.inEditor,
+        targetYaw: nextRpState.yaw,
+        curYaw: existing?.curYaw ?? nextRpState.yaw,
+        metaHash,
+        attackAnim: existing?.attackAnim ?? 0,
+        isGhost: meta.inEditor,
+      });
+      if (!existing) {
+        showToast(`${meta.name} присоединился к комнате #${activeMqtt?.roomCode ?? ''}!`, 3.0);
+      }
+    };
+
     const fireProjectile = (
       origin: THREE.Vector3,
       velocity: THREE.Vector3,
       damage: number,
-      owner: 'player' | 'ally' | 'enemy',
+      owner: 'player' | 'ally' | 'enemy' | 'remote_ally',
       eraIdx: EraIndex
     ) => {
       const proj = projectiles.find((p) => !p.active);
@@ -2004,6 +2376,314 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         proj.mesh.scale.set(1.0, 0.8, 1.0);
       }
     };
+
+    // Subscribe to Serverless MQTT Co-op Room (2-4 players over WebSockets)
+    if (activeMqtt) {
+      // Seed peers who joined while local player was in the 3D Editor
+      for (const existingPeerMeta of activeMqtt.getPeers()) {
+        upsertMqttRemotePlayer(existingPeerMeta, null);
+      }
+
+      mqttUnsub = activeMqtt.subscribe({
+        onPeerMeta: (meta) => {
+          upsertMqttRemotePlayer(meta, null);
+        },
+        onPeerState: (st) => {
+          const existing = remotePlayers.get(st.playerId);
+          if (existing) {
+            existing.state.x = st.x;
+            existing.state.y = st.y;
+            existing.state.z = st.z;
+            existing.state.yaw = st.rotY;
+            existing.state.hp = st.hp;
+            existing.state.maxHp = st.maxHp;
+            existing.state.eraIndex = st.era;
+            existing.state.vehicleId = st.vehicleId;
+            existing.state.isSwimming = st.mode === 'swim';
+            existing.state.isFlying = st.mode === 'fly';
+            existing.state.moveSpeed = st.anim === 'move' ? 6.2 : 0;
+            existing.state.isAimingRanged = st.anim === 'range';
+            existing.inEditor = st.inEditor;
+            existing.targetYaw = st.rotY;
+            if (st.inEditor) {
+              existing.targetPos.copy(computeNestSpotForPeer(st.playerId));
+            } else {
+              existing.targetPos.set(st.x, st.y, st.z);
+            }
+            if (existing.isGhost !== st.inEditor) {
+              applyRigGhostMode(existing.rig, st.inEditor);
+              existing.isGhost = st.inEditor;
+            }
+          } else {
+            // Peer state arrived before meta — build a temporary stand-in until meta arrives
+            upsertMqttRemotePlayer(
+              {
+                playerId: st.playerId,
+                name: 'Напарник',
+                joinedAt: Date.now(),
+                preferHost: false,
+                diet: 'omnivore',
+                palette: saveRef.current.palette,
+                posture: saveRef.current.posture ?? 'aquatic',
+                bodyPose: normalizeBodyPose(undefined),
+                parts: saveRef.current.parts,
+                meleeWeaponId: 'melee_claws',
+                rangedWeaponId: 'ranged_stone',
+                eraIndex: st.era,
+                inEditor: st.inEditor,
+                settlementId: 'player',
+                updatedAt: Date.now(),
+              },
+              st
+            );
+          }
+        },
+        onPeerLeft: (pid, name) => {
+          const existing = remotePlayers.get(pid);
+          if (existing) {
+            scene.remove(existing.rig.root);
+            existing.rig.dispose();
+            remotePlayers.delete(pid);
+          }
+          if (name) showToast(`${name} вышел из комнаты`, 2.6);
+        },
+        onHostChanged: (_hostId, isLocalHost) => {
+          if (isLocalHost) {
+            showToast(`Вы стали хостом комнаты #${activeMqtt.roomCode}`, 3.0);
+            sendMqttWorldSnapshot();
+          }
+        },
+        onWorldSnapshot: (snap) => {
+          applyMqttWorldSnapshot(snap);
+        },
+        onEvent: (ev) => {
+          if (ev.type === 'hello') {
+            if (activeMqtt.isHost()) {
+              sendMqttWorldSnapshot();
+            }
+            return;
+          }
+          if (ev.type === 'attack_melee') {
+            const rp = remotePlayers.get(ev.fromId);
+            if (rp) {
+              rp.attackAnim = 1.0;
+              rp.targetYaw = ev.rotY;
+            }
+            spawnParticles(new THREE.Vector3(ev.x, ev.y + 1.1, ev.z), 8, '#7dd3fc', 3.6, 0.85);
+            return;
+          }
+          if (ev.type === 'throw_projectile') {
+            const rp = remotePlayers.get(ev.fromId);
+            if (rp) rp.attackAnim = 0.7;
+            fireProjectile(
+              new THREE.Vector3(ev.ox, ev.oy, ev.oz),
+              new THREE.Vector3(ev.vx, ev.vy, ev.vz),
+              0,
+              'remote_ally',
+              ev.era
+            );
+            return;
+          }
+          if (ev.type === 'enemy_hit') {
+            const killKey = `${ev.targetKind}:${ev.targetId}:${Math.floor(Date.now() / 4000)}`;
+            if (ev.targetKind === 'wild') {
+              const w = wildActors.find((x) => x.id === ev.targetId);
+              if (!w) return;
+              if (ev.confirmedByHost) {
+                if (typeof ev.confirmedHp === 'number') w.hp = Math.max(0, Math.min(w.maxHp, ev.confirmedHp));
+                w.hitFlash = 1.0;
+                if (ev.killed || w.hp <= 0) {
+                  if (w.state !== 'ko') {
+                    w.hp = 0;
+                    w.state = 'ko';
+                    w.koTimer = 0.45;
+                    w.respawnTimer = 32;
+                    spawnParticles(w.pos, 20, '#38bdf8', 5.2, 1.2);
+                  }
+                  const near = Math.hypot(w.pos.x - playerPos.x, w.pos.z - playerPos.z) <= 44;
+                  if (near && !seenMqttKills.has(killKey)) {
+                    seenMqttKills.add(killKey);
+                    const dnaGain = Math.max(1, Math.round(ev.dnaReward ?? w.dnaReward));
+                    const xpGain = Math.max(1, Math.round(ev.xpReward ?? w.xpReward));
+                    state.dnaPoints += dnaGain;
+                    grantPlayerXp(xpGain);
+                    soundEngine.play('dna');
+                    showToast(`Совместная победа: ${w.name} (+${dnaGain} ДНК, +${xpGain} XP)`, 3.2);
+                  }
+                }
+              } else if (activeMqtt.isHost() && w.state !== 'ko') {
+                _v1.set(w.pos.x - ev.fromPosX, 0, w.pos.z - ev.fromPosZ).normalize();
+                damageWild(w, Math.max(1, Math.min(250, ev.damage)), _v1, 4.5, 'ally', {
+                  fromRemoteMqtt: true,
+                });
+                activeMqtt.publishEvent({
+                  type: 'enemy_hit',
+                  fromId: ev.fromId,
+                  targetKind: 'wild',
+                  targetId: w.id,
+                  damage: ev.damage,
+                  fromPosX: ev.fromPosX,
+                  fromPosZ: ev.fromPosZ,
+                  confirmedByHost: true,
+                  confirmedHp: Math.max(0, Math.round(w.hp)),
+                  killed: w.hp <= 0,
+                  dnaReward: w.dnaReward,
+                  xpReward: w.xpReward,
+                });
+              }
+            } else if (ev.targetKind === 'boss') {
+              const entry = bossEntries.find((b) => b.state.def.id === ev.targetId);
+              if (!entry) return;
+              if (ev.confirmedByHost) {
+                if (typeof ev.confirmedHp === 'number') {
+                  entry.state.hp = Math.max(0, Math.min(entry.state.maxHp, ev.confirmedHp));
+                }
+                entry.rig.hitFlash = 1.0;
+                if (ev.killed || entry.state.hp <= 0) {
+                  if (entry.state.state !== 'dead') {
+                    entry.state.hp = 0;
+                    entry.state.state = 'dead';
+                    entry.state.provoked = false;
+                    entry.state.respawnTimer = 120;
+                  }
+                  const near = Math.hypot(entry.state.x - playerPos.x, entry.state.z - playerPos.z) <= 65;
+                  if (near && !seenMqttKills.has(killKey)) {
+                    seenMqttKills.add(killKey);
+                    const dnaGain = Math.max(1, Math.round(ev.dnaReward ?? entry.state.def.dnaReward));
+                    const xpGain = Math.max(1, Math.round(ev.xpReward ?? entry.state.def.xpReward));
+                    state.dnaPoints += dnaGain;
+                    grantPlayerXp(xpGain);
+                    soundEngine.play('horn');
+                    showToast(`Босс повержен вместе: ${entry.state.def.name} (+${dnaGain} ДНК, +${xpGain} XP)`, 4.4);
+                  }
+                }
+              } else if (activeMqtt.isHost() && entry.state.state !== 'dead') {
+                damageBoss(entry, Math.max(1, Math.min(250, ev.damage)), 'remote', {
+                  fromRemoteMqtt: true,
+                });
+                activeMqtt.publishEvent({
+                  type: 'enemy_hit',
+                  fromId: ev.fromId,
+                  targetKind: 'boss',
+                  targetId: entry.state.def.id,
+                  damage: ev.damage,
+                  fromPosX: ev.fromPosX,
+                  fromPosZ: ev.fromPosZ,
+                  confirmedByHost: true,
+                  confirmedHp: Math.max(0, Math.round(entry.state.hp)),
+                  killed: entry.state.hp <= 0,
+                  dnaReward: entry.state.def.dnaReward,
+                  xpReward: entry.state.def.xpReward,
+                });
+              }
+            } else if (ev.targetKind === 'faction') {
+              const fw = factionWarriors.find((x) => x.id === ev.targetId);
+              if (!fw) return;
+              if (ev.confirmedByHost) {
+                if (typeof ev.confirmedHp === 'number') fw.hp = Math.max(0, Math.min(fw.maxHp, ev.confirmedHp));
+                fw.hitFlash = 1.0;
+                if (ev.killed || fw.hp <= 0) {
+                  if (fw.alive) {
+                    fw.hp = 0;
+                    fw.alive = false;
+                    fw.rig.root.visible = false;
+                    fw.respawnTimer = fw.isRaider ? 9999 : 55;
+                  }
+                  const near = Math.hypot(fw.pos.x - playerPos.x, fw.pos.z - playerPos.z) <= 44;
+                  if (near && !seenMqttKills.has(killKey)) {
+                    seenMqttKills.add(killKey);
+                    state.dnaPoints += 28;
+                    grantPlayerXp(36);
+                    soundEngine.play('dna');
+                    showToast(`Совместная победа: ${fw.name} (+28 ДНК, +36 XP)`, 3.0);
+                  }
+                }
+              } else if (activeMqtt.isHost() && fw.alive) {
+                _v1.set(fw.pos.x - ev.fromPosX, 0, fw.pos.z - ev.fromPosZ).normalize();
+                damageFactionWarrior(fw, Math.max(1, Math.min(250, ev.damage)), _v1, 4.5, 'ally', {
+                  fromRemoteMqtt: true,
+                });
+                activeMqtt.publishEvent({
+                  type: 'enemy_hit',
+                  fromId: ev.fromId,
+                  targetKind: 'faction',
+                  targetId: fw.id,
+                  damage: ev.damage,
+                  fromPosX: ev.fromPosX,
+                  fromPosZ: ev.fromPosZ,
+                  confirmedByHost: true,
+                  confirmedHp: Math.max(0, Math.round(fw.hp)),
+                  killed: !fw.alive || fw.hp <= 0,
+                  dnaReward: 28,
+                  xpReward: 36,
+                });
+              }
+            }
+            return;
+          }
+          if (ev.type === 'gather') {
+            if (ev.kind === 'fruit') {
+              const node = worldProps.fruitNodes[ev.index];
+              if (node && node.hasFruit) worldProps.markFruitCollected(node);
+            } else if (ev.kind === 'stone') {
+              const s = worldProps.stoneNodes[ev.index];
+              if (s && !s.collected) worldProps.markStoneCollected(s);
+            } else if (ev.kind === 'resource') {
+              const r = worldProps.resourceNodes[ev.index];
+              if (r && !r.collected) worldProps.markResourceCollected(r);
+            } else if (ev.kind === 'fish') {
+              const f = worldProps.fishAgents[ev.index];
+              if (f && f.alive) {
+                f.alive = false;
+                f.respawnTimer = f.isDeepSea ? 26 : 18;
+              }
+            }
+            return;
+          }
+          if (ev.type === 'camp_contribute') {
+            const wAdd = Math.max(0, Math.min(50, Math.round(ev.wood || 0)));
+            const sAdd = Math.max(0, Math.min(50, Math.round(ev.stone || 0)));
+            const oAdd = Math.max(0, Math.min(50, Math.round(ev.ore || 0)));
+            state.campResources.wood += wAdd;
+            state.campResources.stone += sAdd;
+            state.campResources.ore += oAdd;
+            return;
+          }
+          if (ev.type === 'era_up') {
+            const nextEra = Math.max(0, Math.min(5, Math.round(ev.eraIndex))) as EraIndex;
+            const nextSub: EraSubStage = ev.eraSubStage === 1 ? 1 : 0;
+            state.eraIndex = nextEra;
+            state.eraSubStage = nextSub;
+            if (ev.campResources) {
+              state.campResources = {
+                wood: Math.max(0, Math.round(ev.campResources.wood || 0)),
+                stone: Math.max(0, Math.round(ev.campResources.stone || 0)),
+                ore: Math.max(0, Math.round(ev.campResources.ore || 0)),
+              };
+            }
+            rebuildPlayerSettlement(nextEra, nextSub);
+            refreshAlliesEraGear();
+            soundEngine.play('horn');
+            showToast(
+              `${ev.byName} развил общую базу: ${getEraDefinition(nextEra).name}${nextSub === 1 ? ' (II)' : ''}!`,
+              4.0
+            );
+            return;
+          }
+          if (ev.type === 'revive') {
+            if (ev.targetId === activeMqtt.playerId && (gameStateRef.current === 'gameover' || state.needs.hp <= 0)) {
+              reviveLocalPlayerInCoop(ev.x, ev.y, ev.z, `${ev.byName} поднял вас!`);
+            }
+            return;
+          }
+          if (ev.type === 'chat') {
+            coopChatMessages.push({ name: ev.name, text: ev.text, ts: ev.ts });
+            if (coopChatMessages.length > 30) coopChatMessages.shift();
+            showToast(`${ev.name}: ${ev.text}`, 3.0);
+          }
+        },
+      });
+    }
 
     const getCurrentVision = () => {
       const nearCampLight = Math.hypot(playerPos.x - NEST_POS.x, playerPos.z - NEST_POS.z) < 26;
@@ -2104,6 +2784,17 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       attackAnim = 1.0;
       state.needs.stamina = Math.max(0, state.needs.stamina - cost);
       soundEngine.play('melee');
+      if (activeMqtt) {
+        activeMqtt.publishEvent({
+          type: 'attack_melee',
+          fromId: activeMqtt.playerId,
+          x: playerPos.x,
+          y: playerPos.y,
+          z: playerPos.z,
+          rotY: playerYaw,
+          weaponId: weapon.id,
+        });
+      }
 
       const hitCalc = computeMeleeComboHit({
         comboStep,
@@ -2184,12 +2875,19 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       comboResetTimer = stepDef.duration + 0.72;
 
       if (!hitAny && playerPos.y < WATER_LEVEL + 0.8) {
-        for (const f of worldProps.fishAgents) {
+        for (let fi = 0; fi < worldProps.fishAgents.length; fi++) {
+          const f = worldProps.fishAgents[fi];
           if (!f.alive) continue;
           const d = Math.hypot(f.x - playerPos.x, f.y - (playerPos.y + 0.4), f.z - playerPos.z);
           if (d < (f.isDeepSea ? 4.8 : 3.4)) {
             f.alive = false;
             f.respawnTimer = 22;
+            activeMqtt?.publishEvent({
+              type: 'gather',
+              fromId: activeMqtt.playerId,
+              kind: 'fish',
+              index: fi,
+            });
             state.gatheredCount += 1;
             const dnaG = f.isDeepSea ? 22 : 8;
             state.dnaPoints += dnaG;
@@ -2263,6 +2961,20 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         'player',
         state.eraIndex
       );
+      if (activeMqtt) {
+        activeMqtt.publishEvent({
+          type: 'throw_projectile',
+          fromId: activeMqtt.playerId,
+          ox: shoulderOrigin.x,
+          oy: shoulderOrigin.y,
+          oz: shoulderOrigin.z,
+          vx: launchVel.x,
+          vy: launchVel.y,
+          vz: launchVel.z,
+          weaponId: weapon.id,
+          era: state.eraIndex,
+        });
+      }
       syncHudQuick();
     };
 
@@ -2276,14 +2988,44 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       if (gameStateRef.current !== 'playing' || state.sleepTimer > 0) return;
       const cargoMult = getCargoMultiplier();
 
+      // 0. Revive a downed Co-op teammate within reach!
+      if (activeMqtt) {
+        for (const rp of remotePlayers.values()) {
+          if (rp.inEditor || rp.state.hp > 0) continue;
+          if (rp.curPos.distanceTo(playerPos) < 4.8) {
+            activeMqtt.publishEvent({
+              type: 'revive',
+              fromId: activeMqtt.playerId,
+              targetId: rp.state.playerId,
+              x: playerPos.x,
+              y: playerPos.y,
+              z: playerPos.z,
+              byName: activeMqtt.playerName,
+            });
+            rp.state.hp = Math.round(rp.state.maxHp * 0.65);
+            spawnParticles(rp.curPos, 18, '#38bdf8', 4.6, 1.1);
+            soundEngine.play('dna');
+            showToast(`Вы подняли напарника ${rp.state.name}!`, 3.0);
+            return;
+          }
+        }
+      }
+
       // 1. Catch nearby swimming fish (including giant deep-sea fish from boats!)
       const fishReach = state.activeVehicleId === 'raft_boat' || state.activeVehicleId === 'sail_boat' ? 6.5 : 3.6;
-      for (const f of worldProps.fishAgents) {
+      for (let fi = 0; fi < worldProps.fishAgents.length; fi++) {
+        const f = worldProps.fishAgents[fi];
         if (!f.alive) continue;
         const d = Math.hypot(f.x - playerPos.x, f.z - playerPos.z);
         if (d < fishReach && Math.abs(f.y - playerPos.y) < 4.5) {
           f.alive = false;
           f.respawnTimer = f.isDeepSea ? 26 : 18;
+          activeMqtt?.publishEvent({
+            type: 'gather',
+            fromId: activeMqtt.playerId,
+            kind: 'fish',
+            index: fi,
+          });
           state.gatheredCount += 1;
           const dnaG = f.isDeepSea ? 25 : 8;
           state.dnaPoints += dnaG;
@@ -2314,19 +3056,42 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       }
 
       // 2. Harvest wood or ore (using InstancedMesh markResourceCollected!)
-      for (const r of worldProps.resourceNodes) {
+      for (let ri = 0; ri < worldProps.resourceNodes.length; ri++) {
+        const r = worldProps.resourceNodes[ri];
         if (r.collected) continue;
         if (r.position.distanceTo(playerPos) < (state.activeVehicleId ? 5.2 : 3.8)) {
           worldProps.markResourceCollected(r);
+          activeMqtt?.publishEvent({
+            type: 'gather',
+            fromId: activeMqtt.playerId,
+            kind: 'resource',
+            index: ri,
+          });
           const bonus = Math.max(1, Math.round(r.yieldAmount * (1 + metricsRef.current.derived.harvestBonus) * cargoMult));
           if (r.kind === 'wood') {
             state.campResources.wood += bonus;
+            activeMqtt?.publishEvent({
+              type: 'camp_contribute',
+              fromId: activeMqtt.playerId,
+              wood: bonus,
+              stone: 0,
+              ore: 0,
+              byName: activeMqtt.playerName,
+            });
             spawnParticles(r.position, 9, '#b45309', 3.4, 0.9);
             showToast(`Древесина +${bonus}${cargoMult > 1 ? ' (повозка ×2)' : ''}`);
           } else {
             const quarriedStone = Math.max(1, Math.round(2 * cargoMult));
             state.campResources.ore += bonus;
             state.campResources.stone += quarriedStone;
+            activeMqtt?.publishEvent({
+              type: 'camp_contribute',
+              fromId: activeMqtt.playerId,
+              wood: 0,
+              stone: quarriedStone,
+              ore: bonus,
+              byName: activeMqtt.playerName,
+            });
             spawnParticles(r.position, 10, '#f59e0b', 3.8, 0.95);
             showToast(`Руда +${bonus}, Камень +${quarriedStone}${cargoMult > 1 ? ' (повозка ×2)' : ''}`);
           }
@@ -2339,15 +3104,30 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       }
 
       // 3. Pick up stones (abundant building stone + replenishes finite stone projectiles!)
-      for (const s of worldProps.stoneNodes) {
+      for (let si = 0; si < worldProps.stoneNodes.length; si++) {
+        const s = worldProps.stoneNodes[si];
         if (s.collected) continue;
         if (s.position.distanceTo(playerPos) < (state.activeVehicleId ? 5.0 : 3.9)) {
           worldProps.markStoneCollected(s);
+          activeMqtt?.publishEvent({
+            type: 'gather',
+            fromId: activeMqtt.playerId,
+            kind: 'stone',
+            index: si,
+          });
           const stoneGain = Math.max(3, Math.round(4 * (1 + metricsRef.current.derived.harvestBonus) * cargoMult));
           const picked = addWorldStoneAmmo(state.ammo, 3);
           state.ammo = picked.nextAmmo;
           state.inventory.stones = state.ammo.stones;
           state.campResources.stone += stoneGain;
+          activeMqtt?.publishEvent({
+            type: 'camp_contribute',
+            fromId: activeMqtt.playerId,
+            wood: 0,
+            stone: stoneGain,
+            ore: 0,
+            byName: activeMqtt.playerName,
+          });
           state.gatheredCount += 1;
           state.dnaPoints += 4;
           grantPlayerXp(7);
@@ -2359,10 +3139,17 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       }
 
       // 4. Gather fruit
-      for (const node of worldProps.fruitNodes) {
+      for (let ni = 0; ni < worldProps.fruitNodes.length; ni++) {
+        const node = worldProps.fruitNodes[ni];
         if (!node.hasFruit) continue;
         if (node.position.distanceTo(playerPos) < (state.activeVehicleId ? 5.5 : 4.4)) {
           worldProps.markFruitCollected(node);
+          activeMqtt?.publishEvent({
+            type: 'gather',
+            fromId: activeMqtt.playerId,
+            kind: 'fruit',
+            index: ni,
+          });
           state.gatheredCount += 1;
           state.dnaPoints += 6;
           grantPlayerXp(8);
@@ -2923,6 +3710,14 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         if (check.actionKind === 'substage') {
           state.eraSubStage = 1;
           rebuildPlayerSettlement(state.eraIndex, 1);
+          activeMqtt?.publishEvent({
+            type: 'era_up',
+            fromId: activeMqtt.playerId,
+            eraIndex: state.eraIndex,
+            eraSubStage: 1,
+            campResources: { ...state.campResources },
+            byName: activeMqtt.playerName,
+          });
           spawnParticles(
             new THREE.Vector3(NEST_POS.x, groundHeightAt(NEST_POS.x, NEST_POS.z) + 2, NEST_POS.z),
             26,
@@ -2940,6 +3735,14 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
             `${check.nextEra.name}: ${check.nextEra.settlementTitle}!`,
             0
           );
+          activeMqtt?.publishEvent({
+            type: 'era_up',
+            fromId: activeMqtt.playerId,
+            eraIndex: check.nextEra.index,
+            eraSubStage: 0,
+            campResources: { ...state.campResources },
+            byName: activeMqtt.playerName,
+          });
         }
       },
       factionTrade: (offerId) => {
@@ -3118,6 +3921,14 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       },
       devSetEra: (eraIdx) => {
         applyEraUpgrade(eraIdx, `Dev: ${getEraDefinition(eraIdx).name} (${getEraDefinition(eraIdx).settlementTitle})`);
+        activeMqtt?.publishEvent({
+          type: 'era_up',
+          fromId: activeMqtt.playerId,
+          eraIndex: eraIdx,
+          eraSubStage: 0,
+          campResources: { ...state.campResources },
+          byName: activeMqtt.playerName,
+        });
       },
       devToggleDayNight: () => {
         const currentlyNight = state.timeOfDay < 0.23 || state.timeOfDay > 0.78;
@@ -3130,10 +3941,29 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         showToast(state.showVisionRing ? 'Dev: Радиус обзора вкл.' : 'Dev: Радиус обзора выкл.');
       },
       sendCoopChat: (text: string) => {
+        if (activeMqtt) {
+          activeMqtt.sendChat(text);
+          coopChatMessages.push({ name: activeMqtt.playerName, text: text.trim().slice(0, 140), ts: Date.now() });
+          if (coopChatMessages.length > 30) coopChatMessages.shift();
+          return;
+        }
         if (!mpClient) return;
         mpClient.sendChat(text);
       },
       shareSaveToRoom: () => {
+        if (activeMqtt) {
+          activeMqtt.publishEvent({
+            type: 'era_up',
+            fromId: activeMqtt.playerId,
+            eraIndex: state.eraIndex,
+            eraSubStage: state.eraSubStage,
+            campResources: { ...state.campResources },
+            byName: activeMqtt.playerName,
+          });
+          sendMqttWorldSnapshot();
+          showToast('Состояние базы и мира отправлено в комнату!', 3.0);
+          return;
+        }
         if (!mpClient) return;
         const json = exportSaveAsJson(buildCurrentSave());
         mpClient.sendLoadSave(json);
@@ -3399,6 +4229,49 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       }
 
       if (gameStateRef.current !== 'playing') {
+        if (gameStateRef.current === 'gameover' && activeMqtt && coopAutoReviveTimer !== null) {
+          coopAutoReviveTimer -= dt;
+          coopReviveHudTimer += dt;
+          activeMqtt.publishState({
+            x: playerPos.x,
+            y: playerPos.y,
+            z: playerPos.z,
+            rotY: playerYaw,
+            hp: 0,
+            maxHp: m.derived.maxHp,
+            mode: 'sleep',
+            anim: 'idle',
+            era: state.eraIndex,
+            vehicleId: state.activeVehicleId,
+            inEditor: false,
+          });
+          if (coopAutoReviveTimer <= 0) {
+            // Auto-respawn next to an active teammate or at the nest!
+            let respawnX = NEST_POS.x + 2.5;
+            let respawnZ = NEST_POS.z + 2.5;
+            for (const rp of remotePlayers.values()) {
+              if (!rp.inEditor && rp.state.hp > 0) {
+                respawnX = rp.curPos.x + 2.0;
+                respawnZ = rp.curPos.z + 2.0;
+                break;
+              }
+            }
+            reviveLocalPlayerInCoop(
+              respawnX,
+              groundHeightAt(respawnX, respawnZ),
+              respawnZ,
+              'Возрождение рядом с командой!'
+            );
+          } else if (coopReviveHudTimer >= 0.25) {
+            coopReviveHudTimer = 0;
+            const rem = Math.max(0, coopAutoReviveTimer);
+            setHud((prev) =>
+              prev.coopRoom
+                ? { ...prev, coopRoom: { ...prev.coopRoom, autoReviveSec: rem } }
+                : prev
+            );
+          }
+        }
         water.update(elapsed, 0.85);
         renderer.render(scene, camera);
         return;
@@ -3907,8 +4780,45 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         rangedRecoil,
       });
 
-      // Emit co-op player state (~15Hz throttled) & smoothly interpolate remote players
-      if (mpClient) {
+      // Emit co-op player state (~12-15Hz throttled) & smoothly interpolate remote players
+      if (activeMqtt) {
+        const moveMode: MqttMoveMode =
+          state.sleepTimer > 0
+            ? 'sleep'
+            : isFlyingActive || isGlidingActive
+              ? 'fly'
+              : isSwimming
+                ? 'swim'
+                : 'walk';
+        const animMode: MqttAnimMode =
+          attackAnim > 0.1
+            ? 'melee'
+            : isAimingRanged || rangedRecoil > 0.15
+              ? 'range'
+              : horizSpeed > 0.4
+                ? 'move'
+                : 'idle';
+        activeMqtt.publishState({
+          x: Math.round(playerPos.x * 100) / 100,
+          y: Math.round(playerPos.y * 100) / 100,
+          z: Math.round(playerPos.z * 100) / 100,
+          rotY: Math.round(playerYaw * 1000) / 1000,
+          hp: Math.round(state.needs.hp),
+          maxHp: m.derived.maxHp,
+          mode: moveMode,
+          anim: animMode,
+          era: state.eraIndex,
+          vehicleId: state.activeVehicleId,
+          inEditor: false,
+        });
+        if (activeMqtt.isHost()) {
+          mqttSnapshotTimer += dt;
+          if (mqttSnapshotTimer >= 1.75) {
+            mqttSnapshotTimer = 0;
+            sendMqttWorldSnapshot();
+          }
+        }
+      } else if (mpClient) {
         mpClient.sendPlayerState({
           x: playerPos.x,
           y: playerPos.y,
@@ -3934,25 +4844,33 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       for (const rp of remotePlayers.values()) {
         const prevX = rp.curPos.x;
         const prevZ = rp.curPos.z;
-        rp.curPos.lerp(rp.targetPos, 1 - Math.exp(-10 * dt));
+        const lerpK = 1 - Math.exp(-12 * dt);
+        rp.curPos.lerp(rp.targetPos, lerpK);
         const stepDist = Math.hypot(rp.curPos.x - prevX, rp.curPos.z - prevZ);
         rp.walkPhase += stepDist * 2.1;
-        rp.rig.root.position.copy(rp.curPos);
-        rp.rig.root.rotation.y = rp.state.yaw;
+        if (rp.attackAnim && rp.attackAnim > 0) {
+          rp.attackAnim = Math.max(0, rp.attackAnim - dt * 2.6);
+        }
+        const goalYaw = rp.targetYaw ?? rp.state.yaw;
+        rp.curYaw = lerpAngle(rp.curYaw ?? goalYaw, goalYaw, lerpK);
+        const ghostBob = rp.inEditor ? Math.sin(elapsed * 2.2) * 0.16 : 0;
+        rp.rig.root.position.set(rp.curPos.x, rp.curPos.y + ghostBob, rp.curPos.z);
+        rp.rig.root.rotation.y = rp.curYaw;
+        const computedAtk = rp.attackAnim && rp.attackAnim > 0 ? 1 - rp.attackAnim : rp.state.attackProgress;
         rp.rig.update({
-          moveSpeed: rp.state.moveSpeed,
+          moveSpeed: rp.inEditor ? 0 : Math.max(rp.state.moveSpeed, stepDist / Math.max(0.016, dt)),
           walkPhase: rp.walkPhase,
-          isSwimming: rp.state.isSwimming,
-          isGrounded: !rp.state.isSwimming && !rp.state.isFlying,
+          isSwimming: !rp.inEditor && rp.state.isSwimming,
+          isGrounded: rp.inEditor || (!rp.state.isSwimming && !rp.state.isFlying),
           isGliding: false,
-          isFlying: rp.state.isFlying,
-          attackProgress: rp.state.attackProgress,
+          isFlying: !rp.inEditor && rp.state.isFlying,
+          attackProgress: rp.inEditor ? 0 : computedAtk,
           hitFlash: 0,
-          squashY: 1,
+          squashY: rp.state.hp <= 0 && !rp.inEditor ? 0.55 : 1,
           time: elapsed,
           equippedMeleeWeapon: rp.state.meleeWeaponId,
           equippedRangedWeapon: rp.state.rangedWeaponId,
-          isAimingRanged: rp.state.isAimingRanged,
+          isAimingRanged: !rp.inEditor && rp.state.isAimingRanged,
         });
       }
 
@@ -3966,12 +4884,32 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         });
         if (state.needs.hp <= 0) {
           state.needs.hp = 0;
+          if (activeMqtt) {
+            coopAutoReviveTimer = 5.0;
+            coopReviveHudTimer = 0;
+            activeMqtt.publishState(
+              {
+                x: playerPos.x,
+                y: playerPos.y,
+                z: playerPos.z,
+                rotY: playerYaw,
+                hp: 0,
+                maxHp: m.derived.maxHp,
+                mode: 'sleep',
+                anim: 'idle',
+                era: state.eraIndex,
+                vehicleId: state.activeVehicleId,
+                inEditor: false,
+              },
+              true
+            );
+          }
           setGameState('gameover');
           soundEngine.play('hurt');
         }
       }
 
-      // 3. UPDATE PROJECTILES (hits wild fauna, faction warriors, AND destructible walls/gates!)
+      // 3. UPDATE PROJECTILES (hits wild fauna, faction warriors, AND destructible walls/gates! Friendly fire OFF)
       for (const p of projectiles) {
         if (!p.active) continue;
         p.life -= dt;
@@ -3985,7 +4923,12 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         p.trailMesh.lookAt(p.pos);
 
         let hit = false;
-        if (p.owner === 'player' || p.owner === 'ally') {
+        if (p.owner === 'remote_ally') {
+          // Visual-only teammate projectile (friendly fire OFF; damage confirmed via enemy_hit!)
+          if (p.pos.y < groundHeightAt(p.pos.x, p.pos.z) + 0.1) {
+            hit = true;
+          }
+        } else if (p.owner === 'player' || p.owner === 'ally') {
           for (const w of wildActors) {
             if (w.state === 'ko') continue;
             if (p.pos.distanceTo(w.pos) < 1.35 * Math.max(0.8, w.baseScale)) {
@@ -5623,7 +6566,80 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           }
         }
 
-        if (nearFactionId) {
+        // Project Co-op Teammate Overhead Nameplates + Off-Screen Directional Edge Beacons
+        const coopMarkers: CoopPlayerMarker[] = [];
+        let downedTeammateNearbyName: string | null = null;
+        for (const rp of remotePlayers.values()) {
+          const dist = rp.curPos.distanceTo(playerPos);
+          const isDowned = !rp.inEditor && rp.state.hp <= 0;
+          if (isDowned && dist < 4.8 && !downedTeammateNearbyName) {
+            downedTeammateNearbyName = rp.state.name;
+          }
+          const headWorld = _v1.set(rp.curPos.x, rp.curPos.y + 2.35, rp.curPos.z);
+          _proj.copy(headWorld).project(camera);
+          const inFront = _proj.z >= -1 && _proj.z <= 1;
+          const sx = (_proj.x * 0.5 + 0.5) * wPx;
+          const sy = (-_proj.y * 0.5 + 0.5) * hPx;
+          const insideViewport = inFront && sx >= 40 && sx <= wPx - 40 && sy >= 54 && sy <= hPx - 54;
+          const withinFog = dist <= vision.effectiveRangeMeters + 14;
+
+          if (insideViewport && withinFog) {
+            coopMarkers.push({
+              playerId: rp.state.playerId,
+              name: rp.state.name,
+              hp: rp.state.hp,
+              maxHp: rp.state.maxHp,
+              inEditor: Boolean(rp.inEditor),
+              isDowned,
+              distance: dist,
+              onScreen: true,
+              x: sx,
+              y: sy,
+              angleDeg: 0,
+            });
+          } else {
+            // Edge-of-screen directional arrow beacon when teammate leaves screen or fog!
+            let dx = sx - wPx * 0.5;
+            let dy = sy - hPx * 0.5;
+            if (!inFront) {
+              dx = -dx;
+              dy = -dy;
+            }
+            if (Math.hypot(dx, dy) < 1) {
+              dx = 0;
+              dy = -1;
+            }
+            const angleRad = Math.atan2(dy, dx);
+            const padX = 76;
+            const padY = 68;
+            const halfW = Math.max(80, wPx * 0.5 - padX);
+            const halfH = Math.max(80, hPx * 0.5 - padY);
+            const cosA = Math.cos(angleRad);
+            const sinA = Math.sin(angleRad);
+            const tx = Math.abs(cosA) > 1e-4 ? halfW / Math.abs(cosA) : Infinity;
+            const ty = Math.abs(sinA) > 1e-4 ? halfH / Math.abs(sinA) : Infinity;
+            const scaleEdge = Math.min(tx, ty);
+            const bx = wPx * 0.5 + cosA * scaleEdge;
+            const by = hPx * 0.5 + sinA * scaleEdge;
+            coopMarkers.push({
+              playerId: rp.state.playerId,
+              name: rp.state.name,
+              hp: rp.state.hp,
+              maxHp: rp.state.maxHp,
+              inEditor: Boolean(rp.inEditor),
+              isDowned,
+              distance: dist,
+              onScreen: false,
+              x: Math.max(padX, Math.min(wPx - padX, bx)),
+              y: Math.max(padY, Math.min(hPx - padY, by)),
+              angleDeg: (angleRad * 180) / Math.PI,
+            });
+          }
+        }
+
+        if (downedTeammateNearbyName) {
+          contextHint = `E — Поднять напарника (${downedTeammateNearbyName})`;
+        } else if (nearFactionId) {
           const f = state.factions.find((x) => x.id === nearFactionId);
           contextHint = `E — ${f?.name}`;
         } else if (nearNest) {
@@ -5644,6 +6660,16 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         } else if (newGroundY < 0.75 || playerPos.y <= WATER_LEVEL + 0.5) {
           contextHint = 'E — Попить воды';
         }
+
+        const mqttSnap = activeMqtt ? mqttStatusRef.current ?? activeMqtt.getStatusSnapshot() : null;
+        const mqttStatusRu =
+          mqttSnap?.status === 'connected'
+            ? 'Онлайн'
+            : mqttSnap?.status === 'reconnecting'
+              ? 'Переподкл...'
+              : mqttSnap?.status === 'connecting'
+                ? 'Подключение...'
+                : 'Оффлайн';
 
         setHud({
           hp: state.needs.hp,
@@ -5728,15 +6754,36 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           sleeping: state.sleepTimer > 0,
           activeBoss: activeBossHud,
           activeRaid: activeRaidHud,
-          coopRoom: activeCoop
+          coopRoom: mqttSnap
             ? {
-                code: activeCoop.roomCode,
+                code: mqttSnap.roomCode,
                 settlementName: homeSlot.name,
-                playerCount: coopPlayerCount,
-                status: coopStatusLabel,
+                playerCount: mqttSnap.playerCount,
+                maxPlayers: mqttSnap.maxPlayers ?? MQTT_MAX_PLAYERS,
+                brokerLabel: mqttSnap.brokerLabel,
+                pingMs: mqttSnap.pingMs,
+                isHost: mqttSnap.isHost,
+                editingPeers: mqttSnap.editingPeers,
+                autoReviveSec: coopAutoReviveTimer,
+                status: mqttStatusRu,
                 chatMessages: [...coopChatMessages],
               }
-            : null,
+            : activeCoop
+              ? {
+                  code: activeCoop.roomCode,
+                  settlementName: homeSlot.name,
+                  playerCount: coopPlayerCount,
+                  maxPlayers: 4,
+                  brokerLabel: 'WS',
+                  pingMs: null,
+                  isHost: Boolean(activeCoop.isHost),
+                  editingPeers: [],
+                  autoReviveSec: null,
+                  status: coopStatusLabel,
+                  chatMessages: [...coopChatMessages],
+                }
+              : null,
+          coopMarkers,
         });
       }
 
@@ -5767,6 +6814,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       canvasEl.removeEventListener('contextmenu', onContextMenu);
       window.removeEventListener('resize', onResize);
 
+      mqttUnsub?.();
       mpClient?.disconnect();
       for (const rp of remotePlayers.values()) {
         scene.remove(rp.rig.root);
@@ -5806,7 +6854,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         container.removeChild(renderer.domElement);
       }
     };
-  }, [coopSession?.roomCode, coopSession?.settlementId]);
+  }, [coopSession?.roomCode, coopSession?.settlementId, mqttClient]);
 
   const handleOpenEditor = useCallback(() => {
     const snap = actionsRef.current.flushSave();

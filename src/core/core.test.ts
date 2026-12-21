@@ -83,6 +83,18 @@ import {
   spendStatPoint,
   tickNeeds,
 } from './stats';
+import {
+  MQTT_TOPIC_PREFIX,
+  buildMqttTopic,
+  electRoomHost,
+  generateMqttRoomCode,
+  getBrokerDisplayLabel,
+  isValidMqttRoomCode,
+  normalizeMqttRoomCode,
+  sanitizeIncomingMeta,
+  sanitizeIncomingState,
+  sanitizeMqttBrokerUrl,
+} from '../net/mqttRoom';
 
 test('parseSporeAnalogDna migrates legacy v1 save safely to v3 without crashing', () => {
   const v1Save = JSON.stringify({
@@ -1062,7 +1074,101 @@ test('extractStage1HandoffFromUrl validates external URLs strictly and buildClea
   );
   assert.equal(cleaned, '/?room=AB12');
   assert.equal(buildCleanUrlAfterHandoff('/', `?dna=${sampleDna}`, ''), '/');
+
+  // Supports ?host=1 alias alongside ?isHost=1 for Stage 1 MQTT co-op handoff
+  const mqttHandoff = extractStage1HandoffFromUrl('?room=51&host=1&name=%D0%9A%D0%B8%D1%80%D0%B8%D0%BB%D0%BB', '');
+  assert.equal(mqttHandoff.room, '51');
+  assert.equal(mqttHandoff.isHost, true);
+  assert.equal(mqttHandoff.name, 'Кирилл');
 });
+
+test('mqttRoom validates 2-digit room codes (10-99), topics, broker URLs, host election/failover, and payload sanitization', () => {
+  // 2-digit room codes 10..99
+  assert.equal(normalizeMqttRoomCode('#51'), '51');
+  assert.equal(isValidMqttRoomCode('51'), true);
+  assert.equal(isValidMqttRoomCode('10'), true);
+  assert.equal(isValidMqttRoomCode('99'), true);
+  assert.equal(isValidMqttRoomCode('09'), false);
+  assert.equal(isValidMqttRoomCode('5'), false);
+  assert.equal(isValidMqttRoomCode('abc'), false);
+  for (let i = 0; i < 20; i++) {
+    const code = generateMqttRoomCode();
+    assert.equal(isValidMqttRoomCode(code), true);
+  }
+
+  // Topic prefix isolation
+  assert.equal(
+    buildMqttTopic('51', 'world/snapshot'),
+    `${MQTT_TOPIC_PREFIX}/room/51/world/snapshot`
+  );
+  assert.equal(MQTT_TOPIC_PREFIX, 'artur-spore-world-coop-v1');
+
+  // Broker URL validation (wss/ws only)
+  assert.equal(sanitizeMqttBrokerUrl('wss://broker.emqx.io:8084/mqtt'), 'wss://broker.emqx.io:8084/mqtt');
+  assert.equal(sanitizeMqttBrokerUrl('http://evil.example/mqtt'), null);
+  assert.equal(sanitizeMqttBrokerUrl('javascript:alert(1)'), null);
+  assert.equal(getBrokerDisplayLabel('wss://broker.emqx.io:8084/mqtt'), 'EMQX');
+  assert.equal(getBrokerDisplayLabel('wss://broker.hivemq.com:8884/mqtt'), 'HiveMQ');
+
+  // Deterministic Host election & automatic failover when Host leaves
+  const initialHost = electRoomHost([
+    { playerId: 'p2', joinedAt: 2000, preferHost: false },
+    { playerId: 'p1', joinedAt: 1000, preferHost: false },
+    { playerId: 'p3', joinedAt: 3000, preferHost: true },
+  ]);
+  assert.equal(initialHost, 'p3'); // explicit host=1 wins
+
+  // Host leaves -> earliest remaining joiner becomes new Host automatically
+  const failoverHost = electRoomHost([
+    { playerId: 'p2', joinedAt: 2000, preferHost: false },
+    { playerId: 'p1', joinedAt: 1000, preferHost: false },
+  ]);
+  assert.equal(failoverHost, 'p1');
+
+  // Untrusted public broker payload sanitization (clamps coordinates, strips invalid parts/XSS controls)
+  const cleanMeta = sanitizeIncomingMeta({
+    playerId: 'peer_42',
+    name: '  Рыцарь\u0007 ',
+    joinedAt: 12345,
+    preferHost: true,
+    diet: 'carnivore',
+    palette: { primary: '#123456', secondary: 'invalid-color' },
+    parts: [
+      { slot: 'eyes', partId: 'eyes_predator_hawk', attachment: 'head', scale: 99 },
+      { slot: 'eyes', partId: 'nonexistent_part', attachment: 'head', scale: 1 },
+    ],
+    eraIndex: 99,
+    inEditor: true,
+  });
+  assert.ok(cleanMeta);
+  assert.equal(cleanMeta.playerId, 'peer_42');
+  assert.equal(cleanMeta.name, 'Рыцарь');
+  assert.equal(cleanMeta.eraIndex, 5);
+  assert.equal(cleanMeta.inEditor, true);
+  assert.equal(cleanMeta.parts.length, 1);
+  assert.ok(cleanMeta.parts[0].scale <= 1.8);
+
+  const cleanState = sanitizeIncomingState({
+    playerId: 'peer_42',
+    x: 99999,
+    y: -500,
+    z: -99999,
+    rotY: 1.5,
+    hp: 999999,
+    maxHp: 200,
+    mode: 'fly',
+    anim: 'melee',
+    era: 3,
+    inEditor: false,
+  });
+  assert.ok(cleanState);
+  assert.ok(cleanState.x <= 500 && cleanState.x >= -500);
+  assert.ok(cleanState.z <= 500 && cleanState.z >= -500);
+  assert.equal(cleanState.hp, 200);
+  assert.equal(cleanState.mode, 'fly');
+  assert.equal(cleanState.anim, 'melee');
+});
+
 
 
 

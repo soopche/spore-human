@@ -60,6 +60,7 @@ export interface CoopSessionConfig {
   playerName: string;
   settlementId: PlayableSettlementId;
   sharedSaveJson?: string | null;
+  isHost?: boolean;
 }
 
 export function sanitizeRoomCode(raw: unknown): string {
@@ -76,7 +77,7 @@ export function isValidRoomCode(code: string): boolean {
 
 export function sanitizePlayerName(raw: unknown): string {
   if (typeof raw !== 'string') return 'Игрок';
-  const cleaned = raw.replace(/[<>]/g, '').trim().slice(0, 26);
+  const cleaned = raw.replace(/[<>]/g, '').replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 26);
   return cleaned.length > 0 ? cleaned : 'Игрок';
 }
 

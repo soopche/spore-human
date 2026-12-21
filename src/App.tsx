@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CreatureSaveData,
   Stage1TransferSummary,
@@ -14,6 +14,17 @@ import {
   saveStage1Session,
 } from './core/dnaContract';
 import { CoopSessionConfig, isValidRoomCode, sanitizeRoomCode } from './core/multiplayerTypes';
+import {
+  MqttCoopSessionConfig,
+  MqttRoomClient,
+  MqttRoomStatusSnapshot,
+  buildMqttPlayerMeta,
+  clearMqttCoopSession,
+  isValidMqttRoomCode,
+  loadMqttCoopSession,
+  normalizeMqttRoomCode,
+  saveMqttCoopSession,
+} from './net/mqttRoom';
 import { CoopLobbyModal } from './components/CoopLobbyModal';
 import { CreatureBuilder } from './components/CreatureBuilder';
 import { StartScreen } from './components/StartScreen';
@@ -66,15 +77,54 @@ export default function App() {
     }
 
     const storedSession = loadStage1Session();
+    const restoredMqtt = loadMqttCoopSession();
+
+    // Check MQTT 2-digit room (10..99) in BOTH decoded #dna= JSON AND URL query params, then sessionStorage!
+    const roomFromUrl = isValidMqttRoomCode(handoff.room) ? normalizeMqttRoomCode(handoff.room) : null;
+    const roomFromDna = isValidMqttRoomCode(importedFromUrl?.stage1Session?.room)
+      ? normalizeMqttRoomCode(importedFromUrl?.stage1Session?.room)
+      : null;
+    const autoMqttRoomCode = roomFromUrl ?? roomFromDna ?? restoredMqtt?.roomCode ?? null;
+    const hadExplicitMqttUrl = Boolean(roomFromUrl || roomFromDna);
+
+    const preferredPlayerName =
+      handoff.name ??
+      importedFromUrl?.stage1Session?.playerName ??
+      restoredMqtt?.playerName ??
+      storedSession?.playerName ??
+      null;
+
+    const preferHostFlag = Boolean(
+      handoff.isHost ||
+        importedFromUrl?.stage1Session?.isHost ||
+        (!hadExplicitMqttUrl && restoredMqtt?.preferHost)
+    );
+
+    const initialMqttCoop: MqttCoopSessionConfig | null = autoMqttRoomCode
+      ? {
+          roomCode: autoMqttRoomCode,
+          playerName: preferredPlayerName ?? importedFromUrl?.species ?? 'Вожак',
+          preferHost: preferHostFlag,
+          playerId:
+            restoredMqtt && restoredMqtt.roomCode === autoMqttRoomCode
+              ? restoredMqtt.playerId
+              : undefined,
+        }
+      : null;
+
+    if (initialMqttCoop) {
+      saveMqttCoopSession(initialMqttCoop);
+    }
+
+    // Legacy 4-6 char room fallback (non-MQTT)
     const directRawRoom = sanitizeRoomCode(handoff.room ?? '');
-    const directUrlRoomCode = isValidRoomCode(directRawRoom) ? directRawRoom : null;
+    const directUrlRoomCode =
+      !autoMqttRoomCode && isValidRoomCode(directRawRoom) ? directRawRoom : null;
     const savedRawRoom = sanitizeRoomCode(handoff.room ?? storedSession?.room ?? '');
     const urlRoomCode = isValidRoomCode(savedRawRoom) ? savedRawRoom : null;
     const stage1BackUrl = resolveStage1BackUrl(
       handoff.fromUrl ?? importedFromUrl?.stage1Session?.fromUrl ?? storedSession?.fromUrl
     );
-    const preferredPlayerName =
-      handoff.name ?? importedFromUrl?.stage1Session?.playerName ?? storedSession?.playerName ?? null;
 
     return {
       autostart,
@@ -82,6 +132,9 @@ export default function App() {
       importedFromUrl,
       initialTransferBanner,
       urlImportErrorRaw,
+      initialMqttCoop,
+      hadExplicitMqttUrl,
+      restoredMqtt: Boolean(restoredMqtt && !hadExplicitMqttUrl),
       directUrlRoomCode,
       urlRoomCode,
       stage1BackUrl,
@@ -89,7 +142,7 @@ export default function App() {
     };
   }, []);
 
-  // Clean long #dna=... / ?dna=... from the address bar without breaking history
+  // Clean long #dna=... / ?dna=... from the address bar while keeping clean ?room=XX if in MQTT co-op
   useEffect(() => {
     if (boot.importedFromUrl || boot.handoff.fromUrl) {
       const cleanUrl = buildCleanUrlAfterHandoff(
@@ -115,9 +168,12 @@ export default function App() {
   const [activeSave, setActiveSave] = useState<CreatureSaveData>(() => {
     if (boot.importedFromUrl) return boot.importedFromUrl;
     const stored = loadCreatureFromStorage();
-    if (boot.autostart && stored) return stored;
+    if ((boot.autostart || boot.initialMqttCoop) && stored) return stored;
     return createPresetSave('amphibian');
   });
+
+  const activeSaveRef = useRef<CreatureSaveData>(activeSave);
+  activeSaveRef.current = activeSave;
 
   const [transferBanner, setTransferBanner] = useState<Stage1TransferSummary | null>(
     () => boot.initialTransferBanner
@@ -126,13 +182,87 @@ export default function App() {
   const [screen, setScreen] = useState<AppScreen>(() => {
     if (boot.autostart) return 'world';
     if (boot.importedFromUrl) return 'editor';
+    if (boot.initialMqttCoop) return 'world';
     return 'title';
   });
+
+  const screenRef = useRef<AppScreen>(screen);
+  screenRef.current = screen;
+
+  // Lazy MQTT Co-op Room Session (only active when player is in a 2-digit MQTT room!)
+  const [mqttCoopConfig, setMqttCoopConfig] = useState<MqttCoopSessionConfig | null>(
+    () => boot.initialMqttCoop
+  );
+  const [mqttClient, setMqttClient] = useState<MqttRoomClient | null>(null);
+  const [mqttStatus, setMqttStatus] = useState<MqttRoomStatusSnapshot | null>(null);
 
   const [coopSession, setCoopSession] = useState<CoopSessionConfig | null>(null);
   const [coopModalOpen, setCoopModalOpen] = useState<boolean>(() =>
     Boolean(boot.directUrlRoomCode && !boot.importedFromUrl)
   );
+
+  // Lazy lifecycle for MqttRoomClient: connects ONLY when mqttCoopConfig is set, cleans up cleanly on leave/unmount!
+  useEffect(() => {
+    if (!mqttCoopConfig) {
+      setMqttClient(null);
+      setMqttStatus(null);
+      return;
+    }
+
+    const client = new MqttRoomClient(mqttCoopConfig);
+    saveMqttCoopSession({
+      roomCode: client.roomCode,
+      playerName: client.playerName,
+      preferHost: client.preferHost,
+      playerId: client.playerId,
+    });
+    setMqttClient(client);
+
+    const unsub = client.subscribe({
+      onStatus: (snap) => {
+        setMqttStatus(snap);
+      },
+    });
+
+    const initialMeta = buildMqttPlayerMeta(
+      client.playerId,
+      client.playerName,
+      client.joinedAt,
+      client.preferHost,
+      activeSaveRef.current,
+      screenRef.current === 'editor'
+    );
+    void client.connect(initialMeta);
+
+    const onBeforeUnload = () => {
+      client.disconnect();
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      unsub();
+      client.disconnect();
+      setMqttClient(null);
+      setMqttStatus(null);
+    };
+  }, [mqttCoopConfig?.roomCode, mqttCoopConfig?.playerName, mqttCoopConfig?.preferHost]);
+
+  // Keep teammates updated when entering/exiting 3D Editor (inEditor: true/false + real 3D parts/colors!)
+  useEffect(() => {
+    if (!mqttClient) return;
+    if (screen === 'editor' || screen === 'world') {
+      const meta = buildMqttPlayerMeta(
+        mqttClient.playerId,
+        mqttClient.playerName,
+        mqttClient.joinedAt,
+        mqttClient.preferHost,
+        activeSave,
+        screen === 'editor'
+      );
+      mqttClient.publishMeta(meta);
+    }
+  }, [mqttClient, screen, activeSave.species, activeSave.palette, activeSave.parts, activeSave.posture, activeSave.eraIndex]);
 
   useEffect(() => {
     if (screen === 'title') {
@@ -146,6 +276,8 @@ export default function App() {
   const handleStartAmphibian = useCallback(() => {
     const preset = createPresetSave('amphibian');
     saveCreatureToStorage(preset);
+    clearMqttCoopSession();
+    setMqttCoopConfig(null);
     setCoopSession(null);
     setTransferBanner(null);
     setActiveSave(preset);
@@ -155,6 +287,8 @@ export default function App() {
   const handleStartScratch = useCallback(() => {
     const scratch = createPresetSave('scratch');
     saveCreatureToStorage(scratch);
+    clearMqttCoopSession();
+    setMqttCoopConfig(null);
     setCoopSession(null);
     setTransferBanner(null);
     setActiveSave(scratch);
@@ -167,6 +301,20 @@ export default function App() {
       if (imported.stage1Session) {
         saveStage1Session(imported.stage1Session);
       }
+      const importedRoom = isValidMqttRoomCode(imported.stage1Session?.room)
+        ? normalizeMqttRoomCode(imported.stage1Session?.room)
+        : null;
+      if (importedRoom) {
+        const cfg: MqttCoopSessionConfig = {
+          roomCode: importedRoom,
+          playerName: imported.stage1Session?.playerName ?? imported.species,
+          preferHost: Boolean(imported.stage1Session?.isHost),
+        };
+        saveMqttCoopSession(cfg);
+        setMqttCoopConfig(cfg);
+      } else {
+        setMqttCoopConfig(null);
+      }
       setCoopSession(null);
       setTransferBanner(summary ?? null);
       setActiveSave(imported);
@@ -178,6 +326,8 @@ export default function App() {
   const handleResumeSaved = useCallback(() => {
     const stored = loadCreatureFromStorage();
     if (stored) {
+      clearMqttCoopSession();
+      setMqttCoopConfig(null);
       setCoopSession(null);
       setTransferBanner(null);
       setActiveSave(stored);
@@ -185,24 +335,77 @@ export default function App() {
     }
   }, []);
 
-  const handleEnterWorld = useCallback((finalSave: CreatureSaveData) => {
-    saveCreatureToStorage(finalSave);
-    setTransferBanner(null);
-    setActiveSave(finalSave);
-    setScreen('world');
-  }, []);
+  const handleJoinMqttCoop = useCallback(
+    (config: MqttCoopSessionConfig, startInEditor = false) => {
+      const normalized: MqttCoopSessionConfig = {
+        roomCode: normalizeMqttRoomCode(config.roomCode),
+        playerName: config.playerName.trim() || activeSaveRef.current.species,
+        preferHost: Boolean(config.preferHost),
+      };
+      if (!isValidMqttRoomCode(normalized.roomCode)) return;
+      saveMqttCoopSession(normalized);
+      setCoopSession(null);
+      setCoopModalOpen(false);
+      setMqttCoopConfig(normalized);
+      if (screenRef.current === 'title') {
+        const baseSave = existingSave ?? createPresetSave('amphibian');
+        setActiveSave(baseSave);
+      }
+      setScreen(startInEditor ? 'editor' : 'world');
+    },
+    [existingSave]
+  );
 
-  const handleOpenEditorFromWorld = useCallback((currentSave: CreatureSaveData) => {
-    setTransferBanner(null);
-    setActiveSave(currentSave);
-    setScreen('editor');
-  }, []);
+  const handleEnterWorld = useCallback(
+    (finalSave: CreatureSaveData) => {
+      saveCreatureToStorage(finalSave);
+      setTransferBanner(null);
+      setActiveSave(finalSave);
+      if (mqttClient) {
+        mqttClient.publishMeta(
+          buildMqttPlayerMeta(
+            mqttClient.playerId,
+            mqttClient.playerName,
+            mqttClient.joinedAt,
+            mqttClient.preferHost,
+            finalSave,
+            false
+          )
+        );
+      }
+      setScreen('world');
+    },
+    [mqttClient]
+  );
+
+  const handleOpenEditorFromWorld = useCallback(
+    (currentSave: CreatureSaveData) => {
+      setTransferBanner(null);
+      setActiveSave(currentSave);
+      if (mqttClient) {
+        mqttClient.publishMeta(
+          buildMqttPlayerMeta(
+            mqttClient.playerId,
+            mqttClient.playerName,
+            mqttClient.joinedAt,
+            mqttClient.preferHost,
+            currentSave,
+            true
+          )
+        );
+      }
+      setScreen('editor');
+    },
+    [mqttClient]
+  );
 
   const handleBackToMenu = useCallback((currentSave?: CreatureSaveData) => {
     if (currentSave) {
       setActiveSave(currentSave);
     }
     setTransferBanner(null);
+    clearMqttCoopSession();
+    setMqttCoopConfig(null);
     setCoopSession(null);
     setScreen('title');
   }, []);
@@ -214,14 +417,24 @@ export default function App() {
       } else if (screen === 'title') {
         setActiveSave(existingSave ?? createPresetSave('amphibian'));
       }
+      if (isValidMqttRoomCode(config.roomCode)) {
+        handleJoinMqttCoop({
+          roomCode: config.roomCode,
+          playerName: config.playerName,
+          preferHost: Boolean(config.isHost),
+        });
+        return;
+      }
       setCoopSession(config);
       setCoopModalOpen(false);
       setScreen('world');
     },
-    [existingSave, screen]
+    [existingSave, screen, handleJoinMqttCoop]
   );
 
   const handleLeaveCoop = useCallback(() => {
+    clearMqttCoopSession();
+    setMqttCoopConfig(null);
     setCoopSession(null);
   }, []);
 
@@ -232,10 +445,12 @@ export default function App() {
           urlDnaRaw={boot.urlImportErrorRaw}
           stage1Url={boot.stage1BackUrl}
           existingSave={existingSave}
+          defaultPlayerName={boot.preferredPlayerName ?? existingSave?.species ?? 'Вожак'}
           onImportDna={handleImportDna}
           onStartAmphibian={handleStartAmphibian}
           onStartScratch={handleStartScratch}
           onResumeSaved={handleResumeSaved}
+          onJoinMqttCoop={(cfg) => handleJoinMqttCoop(cfg, false)}
           onOpenCoopModal={() => setCoopModalOpen(true)}
         />
       )}
@@ -255,6 +470,8 @@ export default function App() {
         <WorldScene
           save={activeSave}
           coopSession={coopSession}
+          mqttClient={mqttClient}
+          mqttStatus={mqttStatus}
           onSyncSave={setActiveSave}
           onOpenEditor={handleOpenEditorFromWorld}
           onBackToMenu={handleBackToMenu}
@@ -265,11 +482,12 @@ export default function App() {
 
       <CoopLobbyModal
         open={coopModalOpen}
-        initialRoomCode={boot.urlRoomCode}
+        initialRoomCode={mqttCoopConfig?.roomCode ?? boot.urlRoomCode}
         defaultPlayerName={boot.preferredPlayerName ?? activeSave.species}
         currentSave={activeSave}
         onClose={() => setCoopModalOpen(false)}
         onJoinSession={handleJoinCoopSession}
+        onJoinMqttCoop={(cfg) => handleJoinMqttCoop(cfg, false)}
       />
     </div>
   );

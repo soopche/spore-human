@@ -31,6 +31,12 @@ import {
   sanitizePlayerName,
   sanitizeRoomCode,
 } from '../core/multiplayerTypes';
+import {
+  MqttCoopSessionConfig,
+  generateMqttRoomCode,
+  isValidMqttRoomCode,
+  normalizeMqttRoomCode,
+} from '../net/mqttRoom';
 
 interface CoopLobbyModalProps {
   open: boolean;
@@ -39,6 +45,7 @@ interface CoopLobbyModalProps {
   currentSave: CreatureSaveData;
   onClose: () => void;
   onJoinSession: (config: CoopSessionConfig, loadedSave?: CreatureSaveData) => void;
+  onJoinMqttCoop?: (config: MqttCoopSessionConfig) => void;
 }
 
 export const CoopLobbyModal: React.FC<CoopLobbyModalProps> = ({
@@ -48,6 +55,7 @@ export const CoopLobbyModal: React.FC<CoopLobbyModalProps> = ({
   currentSave,
   onClose,
   onJoinSession,
+  onJoinMqttCoop,
 }) => {
   const [tab, setTab] = useState<'create' | 'join'>(initialRoomCode ? 'join' : 'create');
   const [playerName, setPlayerName] = useState(defaultPlayerName || 'Вожак');
@@ -121,8 +129,22 @@ export const CoopLobbyModal: React.FC<CoopLobbyModalProps> = ({
 
   const handleCreateRoom = async () => {
     setErrorMsg(null);
-    setLoading(true);
     const cleanName = sanitizePlayerName(playerName);
+    if (onJoinMqttCoop) {
+      const code = generateMqttRoomCode();
+      setCreatedRoom({
+        code,
+        hostName: cleanName,
+        createdAt: Date.now(),
+        hasSharedSave: false,
+        maxPlayers: 4,
+        players: [{ playerId: 'self', name: cleanName, settlementId: 'player' }],
+        takenSettlements: ['player'],
+      });
+      return;
+    }
+
+    setLoading(true);
     let sharedSaveJson: string | null = null;
     if (saveMode === 'current') {
       sharedSaveJson = exportSaveAsJson(currentSave);
@@ -148,6 +170,14 @@ export const CoopLobbyModal: React.FC<CoopLobbyModalProps> = ({
   const handleEnterCreatedRoom = () => {
     if (!createdRoom) return;
     const cleanName = sanitizePlayerName(playerName);
+    if (onJoinMqttCoop && isValidMqttRoomCode(createdRoom.code)) {
+      onJoinMqttCoop({
+        roomCode: createdRoom.code,
+        playerName: cleanName,
+        preferHost: true,
+      });
+      return;
+    }
     let loadedSave: CreatureSaveData | undefined;
     let sharedSaveJson: string | null = null;
 
@@ -166,6 +196,7 @@ export const CoopLobbyModal: React.FC<CoopLobbyModalProps> = ({
         playerName: cleanName,
         settlementId,
         sharedSaveJson,
+        isHost: true,
       },
       loadedSave
     );
@@ -195,9 +226,19 @@ export const CoopLobbyModal: React.FC<CoopLobbyModalProps> = ({
 
   const handleJoinExisting = async () => {
     setErrorMsg(null);
+    const mqttCode = normalizeMqttRoomCode(joinCode);
+    if (onJoinMqttCoop && isValidMqttRoomCode(mqttCode)) {
+      onJoinMqttCoop({
+        roomCode: mqttCode,
+        playerName: sanitizePlayerName(playerName),
+        preferHost: false,
+      });
+      return;
+    }
+
     const code = sanitizeRoomCode(joinCode);
     if (!isValidRoomCode(code)) {
-      setErrorMsg('Введите корректный код комнаты (4–6 букв/цифр).');
+      setErrorMsg('Введите двухзначный код комнаты MQTT (10–99).');
       return;
     }
 

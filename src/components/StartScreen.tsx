@@ -1,12 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { ArrowLeft, Upload, Dna, Sparkles, Plus, Play, X, Check, Users } from 'lucide-react';
+import { ArrowLeft, Copy, Upload, Dna, Sparkles, Plus, Play, X, Check, Users } from 'lucide-react';
 import {
   CreatureSaveData,
   Stage1TransferSummary,
   createPresetSave,
   parseSporeAnalogDna,
 } from '../core/dnaContract';
+import {
+  MqttCoopSessionConfig,
+  generateMqttRoomCode,
+  isValidMqttRoomCode,
+  normalizeMqttRoomCode,
+} from '../net/mqttRoom';
 import { buildCreatureRig } from '../three/creatureMesh';
 import {
   applyStudioEnvironment,
@@ -21,10 +27,12 @@ interface StartScreenProps {
   urlDnaRaw: string | null;
   stage1Url?: string | null;
   existingSave: CreatureSaveData | null;
+  defaultPlayerName?: string;
   onImportDna: (save: CreatureSaveData, summary?: Stage1TransferSummary) => void;
   onStartAmphibian: () => void;
   onStartScratch: () => void;
   onResumeSaved: () => void;
+  onJoinMqttCoop: (config: MqttCoopSessionConfig) => void;
   onOpenCoopModal: () => void;
 }
 
@@ -46,13 +54,20 @@ export const StartScreen: React.FC<StartScreenProps> = ({
   urlDnaRaw,
   stage1Url,
   existingSave,
+  defaultPlayerName,
   onImportDna,
   onStartAmphibian,
   onStartScratch,
   onResumeSaved,
-  onOpenCoopModal,
+  onJoinMqttCoop,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
+  const [menuMode, setMenuMode] = useState<'solo' | 'coop'>('solo');
+  const [mqttName, setMqttName] = useState(defaultPlayerName || existingSave?.species || 'Вожак');
+  const [mqttJoinCode, setMqttJoinCode] = useState('');
+  const [createdMqttRoom, setCreatedMqttRoom] = useState<string | null>(null);
+  const [copiedMqttLink, setCopiedMqttLink] = useState(false);
+  const [mqttError, setMqttError] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(Boolean(urlDnaRaw));
   const [rawText, setRawText] = useState(urlDnaRaw ?? '');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -60,10 +75,10 @@ export const StartScreen: React.FC<StartScreenProps> = ({
     urlDnaRaw ? 'Обнаружен код ДНК в адресной строке — можно сразу импортировать.' : null
   );
 
-  // Enter / Space shortcut to start primary path when modal is closed
+  // Enter / Space shortcut to start primary path when modal is closed and in Solo mode
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (importOpen) return;
+      if (importOpen || menuMode === 'coop') return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
       if (e.key === 'Enter' || e.key === ' ') {
@@ -73,7 +88,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [importOpen, onStartAmphibian]);
+  }, [importOpen, menuMode, onStartAmphibian]);
 
   // Live 3D Coastal Showcase matching the reference artwork
   useEffect(() => {
@@ -331,75 +346,240 @@ export const StartScreen: React.FC<StartScreenProps> = ({
             </div>
           )}
 
-          {/* Primary 3 requested entry buttons */}
-          <div className="flex flex-col gap-3 max-w-md">
+          {/* Solo | Co-op (MQTT) Mode Switch */}
+          <div
+            role="tablist"
+            aria-label="Режим игры"
+            className="mb-3 grid grid-cols-2 gap-1.5 rounded-xl bg-[#0c2126]/90 border border-white/15 p-1 max-w-md"
+          >
             <button
               type="button"
-              data-start="true"
-              onClick={onStartAmphibian}
-              className="group flex items-center justify-between gap-3 rounded-xl bg-amber-500 px-5 py-3.5 text-left text-base font-bold text-slate-950 shadow-lg hover:bg-amber-400 active:scale-[0.99] transition-transform cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-200"
+              role="tab"
+              aria-selected={menuMode === 'solo'}
+              data-testid="mode-solo-btn"
+              onClick={() => {
+                setMenuMode('solo');
+                setMqttError(null);
+              }}
+              className={`rounded-lg py-2 px-3 text-xs font-bold transition cursor-pointer ${
+                menuMode === 'solo'
+                  ? 'bg-amber-500 text-slate-950 shadow'
+                  : 'text-stone-200 hover:bg-white/10'
+              }`}
             >
-              <span className="flex items-center gap-3">
-                <Sparkles className="w-5 h-5 shrink-0" />
-                <span>Слегка доработать заготовку (амфибия)</span>
-              </span>
-              <span className="text-xs font-mono-num opacity-75 whitespace-nowrap">Enter</span>
+              Одиночная
             </button>
-
             <button
               type="button"
-              onClick={() => setImportOpen(true)}
-              className="flex items-center justify-between gap-3 rounded-xl bg-[#102e34]/95 border border-teal-300/35 px-5 py-3.5 text-left text-sm sm:text-base font-semibold text-teal-50 hover:bg-[#173f47] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-teal-300"
+              role="tab"
+              aria-selected={menuMode === 'coop'}
+              data-testid="mode-coop-mqtt-btn"
+              onClick={() => {
+                setMenuMode('coop');
+                setMqttError(null);
+              }}
+              className={`rounded-lg py-2 px-3 text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                menuMode === 'coop'
+                  ? 'bg-sky-400 text-slate-950 shadow'
+                  : 'text-sky-100 hover:bg-white/10'
+              }`}
             >
-              <span className="flex items-center gap-3">
-                <Dna className="w-5 h-5 text-teal-300 shrink-0" />
-                <span>Продолжить из spore-аналог</span>
-              </span>
-              <span className="text-xs text-teal-200/80 whitespace-nowrap">JSON / URL</span>
+              <Users className="w-3.5 h-3.5" />
+              <span>Кооператив (MQTT)</span>
             </button>
+          </div>
 
-            <button
-              type="button"
-              data-testid="start-coop-btn"
-              onClick={onOpenCoopModal}
-              className="flex items-center justify-between gap-3 rounded-xl bg-sky-950/90 border border-sky-400/40 px-5 py-3.5 text-left text-sm sm:text-base font-semibold text-sky-50 hover:bg-sky-900/90 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-sky-300"
-            >
-              <span className="flex items-center gap-3">
-                <Users className="w-5 h-5 text-sky-300 shrink-0" />
-                <span>Онлайн кооператив (Комната)</span>
-              </span>
-              <span className="text-xs text-sky-200/85 whitespace-nowrap">До 5 племён</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onStartScratch}
-              className="flex items-center justify-between gap-3 rounded-xl bg-[#142529]/90 border border-stone-400/25 px-5 py-3.5 text-left text-sm sm:text-base font-semibold text-stone-100 hover:bg-[#1d343a] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-200"
-            >
-              <span className="flex items-center gap-3">
-                <Plus className="w-5 h-5 text-amber-300 shrink-0" />
-                <span>Создать существо с нуля</span>
-              </span>
-            </button>
-
-            {existingSave && (
+          {menuMode === 'solo' ? (
+            <div className="flex flex-col gap-3 max-w-md">
               <button
                 type="button"
-                onClick={onResumeSaved}
-                className="mt-1 flex items-center justify-between gap-3 rounded-xl bg-emerald-800/90 border border-emerald-400/40 px-5 py-3 text-left text-sm font-semibold text-emerald-50 hover:bg-emerald-700 transition-colors cursor-pointer"
+                data-start="true"
+                onClick={onStartAmphibian}
+                className="group flex items-center justify-between gap-3 rounded-xl bg-amber-500 px-5 py-3.5 text-left text-base font-bold text-slate-950 shadow-lg hover:bg-amber-400 active:scale-[0.99] transition-transform cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-200"
               >
-                <span className="flex items-center gap-2.5 truncate">
-                  <Play className="w-4 h-4 shrink-0" />
-                  <span className="truncate">
-                    Продолжить сохранение: {existingSave.species}
-                  </span>
+                <span className="flex items-center gap-3">
+                  <Sparkles className="w-5 h-5 shrink-0" />
+                  <span>Слегка доработать заготовку (амфибия)</span>
                 </span>
-                <span className="font-mono-num text-xs text-emerald-200 whitespace-nowrap">
-                  {existingSave.dnaPoints} ДНК
+                <span className="text-xs font-mono-num opacity-75 whitespace-nowrap">Enter</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setImportOpen(true)}
+                className="flex items-center justify-between gap-3 rounded-xl bg-[#102e34]/95 border border-teal-300/35 px-5 py-3.5 text-left text-sm sm:text-base font-semibold text-teal-50 hover:bg-[#173f47] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-teal-300"
+              >
+                <span className="flex items-center gap-3">
+                  <Dna className="w-5 h-5 text-teal-300 shrink-0" />
+                  <span>Продолжить из spore-аналог</span>
+                </span>
+                <span className="text-xs text-teal-200/80 whitespace-nowrap">JSON / URL</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onStartScratch}
+                className="flex items-center justify-between gap-3 rounded-xl bg-[#142529]/90 border border-stone-400/25 px-5 py-3.5 text-left text-sm sm:text-base font-semibold text-stone-100 hover:bg-[#1d343a] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-200"
+              >
+                <span className="flex items-center gap-3">
+                  <Plus className="w-5 h-5 text-amber-300 shrink-0" />
+                  <span>Создать существо с нуля</span>
                 </span>
               </button>
-            )}
-          </div>
+
+              {existingSave && (
+                <button
+                  type="button"
+                  onClick={onResumeSaved}
+                  className="mt-1 flex items-center justify-between gap-3 rounded-xl bg-emerald-800/90 border border-emerald-400/40 px-5 py-3 text-left text-sm font-semibold text-emerald-50 hover:bg-emerald-700 transition-colors cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5 truncate">
+                    <Play className="w-4 h-4 shrink-0" />
+                    <span className="truncate">
+                      Продолжить сохранение: {existingSave.species}
+                    </span>
+                  </span>
+                  <span className="font-mono-num text-xs text-emerald-200 whitespace-nowrap">
+                    {existingSave.dnaPoints} ДНК
+                  </span>
+                </button>
+              )}
+            </div>
+          ) : (
+            <div
+              data-testid="mqtt-coop-panel"
+              className="max-w-md rounded-2xl bg-[#0c2329]/95 border border-sky-400/35 p-4 text-stone-100 shadow-2xl space-y-3"
+            >
+              <div>
+                <label htmlFor="mqtt-player-name" className="block text-[11px] font-semibold text-sky-200 mb-1">
+                  Ваше имя в комнате (2–4 игрока)
+                </label>
+                <input
+                  id="mqtt-player-name"
+                  data-testid="mqtt-name-input"
+                  type="text"
+                  maxLength={24}
+                  value={mqttName}
+                  onChange={(e) => setMqttName(e.target.value)}
+                  placeholder="Например: Рифовый Страж"
+                  className="w-full rounded-xl bg-[#071519] border border-white/15 px-3 py-2 text-sm text-white focus:border-sky-400 focus:outline-none"
+                />
+              </div>
+
+              {createdMqttRoom ? (
+                <div className="rounded-xl bg-emerald-950/60 border border-emerald-400/40 p-3 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs text-emerald-200 font-semibold">Комната создана:</span>
+                    <span
+                      data-testid="mqtt-created-room-code"
+                      className="font-mono-num text-2xl font-extrabold text-amber-300"
+                    >
+                      #{createdMqttRoom}
+                    </span>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      data-testid="mqtt-copy-link-btn"
+                      onClick={() => {
+                        const inviteUrl = `${window.location.origin}${window.location.pathname}?room=${createdMqttRoom}`;
+                        navigator.clipboard?.writeText(inviteUrl).catch(() => {});
+                        setCopiedMqttLink(true);
+                        window.setTimeout(() => setCopiedMqttLink(false), 2000);
+                      }}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 px-3 py-2 text-xs font-semibold text-sky-100 cursor-pointer"
+                    >
+                      {copiedMqttLink ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-300" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5 text-sky-300" />
+                      )}
+                      <span>{copiedMqttLink ? 'Скопировано' : 'Скопировать ссылку'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="mqtt-enter-created-btn"
+                      onClick={() =>
+                        onJoinMqttCoop({
+                          roomCode: createdMqttRoom,
+                          playerName: mqttName.trim() || 'Вожак',
+                          preferHost: true,
+                        })
+                      }
+                      className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 px-4 py-2 text-xs font-bold text-slate-950 cursor-pointer"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      <span>Войти</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="mqtt-create-room-btn"
+                  onClick={() => {
+                    setMqttError(null);
+                    setCreatedMqttRoom(generateMqttRoomCode());
+                    setCopiedMqttLink(false);
+                  }}
+                  className="w-full flex items-center justify-between gap-2 rounded-xl bg-amber-500 hover:bg-amber-400 px-4 py-2.5 text-sm font-bold text-slate-950 cursor-pointer transition"
+                >
+                  <span className="flex items-center gap-2">
+                    <Sparkles className="w-4 h-4" />
+                    <span>Создать комнату (10–99)</span>
+                  </span>
+                  <span className="text-[11px] font-mono-num opacity-80">Хост</span>
+                </button>
+              )}
+
+              <div className="border-t border-white/10 pt-2.5 space-y-1.5">
+                <label htmlFor="mqtt-join-code" className="block text-[11px] font-semibold text-stone-300">
+                  Войти по коду комнаты (10–99)
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    id="mqtt-join-code"
+                    data-testid="mqtt-join-code-input"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={3}
+                    value={mqttJoinCode}
+                    onChange={(e) => {
+                      setMqttJoinCode(normalizeMqttRoomCode(e.target.value));
+                      setMqttError(null);
+                    }}
+                    placeholder="51"
+                    className="w-24 rounded-xl bg-[#071519] border border-white/15 px-3 py-2 font-mono-num text-center text-sm font-bold text-amber-300 focus:border-sky-400 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    data-testid="mqtt-join-btn"
+                    onClick={() => {
+                      const clean = normalizeMqttRoomCode(mqttJoinCode);
+                      if (!isValidMqttRoomCode(clean)) {
+                        setMqttError('Введите двухзначный код комнаты от 10 до 99.');
+                        return;
+                      }
+                      onJoinMqttCoop({
+                        roomCode: clean,
+                        playerName: mqttName.trim() || 'Напарник',
+                        preferHost: false,
+                      });
+                    }}
+                    className="flex-1 rounded-xl bg-sky-500 hover:bg-sky-400 px-4 py-2 text-xs font-bold text-slate-950 cursor-pointer transition"
+                  >
+                    Войти в комнату
+                  </button>
+                </div>
+              </div>
+
+              {mqttError && (
+                <p role="alert" className="text-xs font-medium text-rose-300">
+                  {mqttError}
+                </p>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Clean single-line borderless control hint in bottom safe margin */}

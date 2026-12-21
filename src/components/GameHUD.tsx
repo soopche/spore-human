@@ -212,9 +212,30 @@ export interface WorldHudSnapshot {
     code: string;
     settlementName: string;
     playerCount: number;
+    maxPlayers?: number;
+    brokerLabel?: string;
+    pingMs?: number | null;
+    isHost?: boolean;
+    editingPeers?: string[];
+    autoReviveSec?: number | null;
     status: string;
     chatMessages: { name: string; text: string; ts: number }[];
   } | null;
+  coopMarkers?: CoopPlayerMarker[];
+}
+
+export interface CoopPlayerMarker {
+  playerId: string;
+  name: string;
+  hp: number;
+  maxHp: number;
+  inEditor: boolean;
+  isDowned: boolean;
+  distance: number;
+  onScreen: boolean;
+  x: number;
+  y: number;
+  angleDeg: number;
 }
 
 interface GameHUDProps {
@@ -477,6 +498,87 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               {fd.text}
             </div>
           ))}
+        </div>
+      )}
+
+      {/* CO-OP TEAMMATE OVERHEAD NAMEPLATES + MINI HP BARS + OFF-SCREEN DIRECTIONAL BEACONS */}
+      {gameState === 'playing' && !modalOpen && hud.coopMarkers && hud.coopMarkers.length > 0 && (
+        <div className="fixed inset-0 pointer-events-none z-15">
+          {hud.coopMarkers.map((m) => {
+            const hpPctAlly = Math.max(0, Math.min(100, Math.round((m.hp / Math.max(1, m.maxHp)) * 100)));
+            if (m.onScreen) {
+              return (
+                <div
+                  key={m.playerId}
+                  data-testid={`coop-ally-tag-${m.playerId}`}
+                  className="absolute -translate-x-1/2 -translate-y-full flex flex-col items-center"
+                  style={{ left: `${m.x}px`, top: `${m.y}px` }}
+                >
+                  <div
+                    className={`rounded-lg px-2 py-0.5 border shadow-md backdrop-blur-[2px] flex items-center gap-1.5 ${
+                      m.isDowned
+                        ? 'bg-rose-950/90 border-rose-400/75 text-rose-100'
+                        : m.inEditor
+                          ? 'bg-slate-900/75 border-amber-300/60 text-amber-100'
+                          : 'bg-[#071c23]/86 border-sky-400/55 text-sky-100'
+                    }`}
+                  >
+                    <span className="text-[10px] font-bold whitespace-nowrap">{m.name}</span>
+                    {m.inEditor && (
+                      <span className="rounded bg-amber-400/25 border border-amber-300/40 px-1 text-[8px] font-bold text-amber-200 whitespace-nowrap">
+                        В редакторе
+                      </span>
+                    )}
+                    {m.isDowned && !m.inEditor && (
+                      <span className="rounded bg-rose-500/35 px-1 text-[8px] font-bold text-rose-100 whitespace-nowrap">
+                        Поднять [E]
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-0.5 w-16 h-1.5 rounded-full bg-black/65 border border-white/15 overflow-hidden">
+                    <div
+                      className={`h-full transition-all ${
+                        m.isDowned ? 'bg-rose-500' : m.inEditor ? 'bg-amber-300/70' : 'bg-sky-400'
+                      }`}
+                      style={{ width: `${hpPctAlly}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            }
+            return (
+              <div
+                key={m.playerId}
+                data-testid="coop-ally-beacon"
+                className="absolute -translate-x-1/2 -translate-y-1/2 flex items-center gap-1 rounded-lg bg-[#071c23]/92 border border-sky-400/65 px-1.5 py-0.5 text-[10px] font-bold text-sky-100 shadow-lg"
+                style={{ left: `${m.x}px`, top: `${m.y}px` }}
+              >
+                <span
+                  className="inline-block text-sky-300 font-black leading-none"
+                  style={{ transform: `rotate(${m.angleDeg}deg)` }}
+                >
+                  ➤
+                </span>
+                <span className="max-w-[72px] truncate">{m.name}</span>
+                <span className="font-mono-num text-[9px] text-sky-300/90">{Math.round(m.distance)}м</span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* SUBTLE NOTICE WHEN TEAMMATE IS IN 3D EDITOR */}
+      {!focusMode && gameState === 'playing' && hud.coopRoom?.editingPeers && hud.coopRoom.editingPeers.length > 0 && (
+        <div
+          data-testid="coop-editing-notice"
+          className="fixed top-[58px] left-1/2 -translate-x-1/2 z-20 rounded-xl bg-amber-950/85 border border-amber-300/45 px-3 py-1 text-[10px] font-semibold text-amber-100 shadow-lg flex items-center gap-1.5"
+        >
+          <Sparkles className="w-3 h-3 text-amber-300" />
+          <span>
+            {hud.coopRoom.editingPeers.length === 1
+              ? `${hud.coopRoom.editingPeers[0]} настраивает существо…`
+              : `${hud.coopRoom.editingPeers.join(', ')} настраивают существ…`}
+          </span>
         </div>
       )}
 
@@ -793,32 +895,18 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           </button>
         )}
 
-        {/* Online Co-op Room Badge / Trigger */}
-        {!focusMode && (
-          hud.coopRoom ? (
-            <button
-              type="button"
-              data-testid="coop-hud-pill"
-              onClick={() => setCoopPanelOpen((o) => !o)}
-              title="Комната кооператива — чат и ссылка-приглашение"
-              className="flex items-center gap-1.5 rounded-xl bg-sky-950/92 border border-sky-400/50 hover:border-sky-300 px-2.5 py-1.5 text-[11px] font-bold text-sky-100 shadow-lg cursor-pointer"
-            >
-              <Users className="w-3.5 h-3.5 text-sky-300" />
-              <span className="font-mono-num text-amber-300">{hud.coopRoom.code}</span>
-              <span className="font-mono-num text-sky-200">({hud.coopRoom.playerCount})</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              data-testid="hud-open-coop-btn"
-              onClick={onOpenCoopModal}
-              title="Онлайн кооператив (создать или войти в комнату)"
-              className="rounded-xl bg-[#0a1e24]/88 border border-sky-400/35 hover:bg-sky-950/90 px-2 py-1.5 text-[10px] font-bold text-sky-200 shadow-lg cursor-pointer flex items-center gap-1"
-            >
-              <Users className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Кооп</span>
-            </button>
-          )
+        {/* Online Co-op Trigger (only shown in top row when NOT yet in a room; active room pill sits cleanly below to never overlap compass) */}
+        {!focusMode && !hud.coopRoom && (
+          <button
+            type="button"
+            data-testid="hud-open-coop-btn"
+            onClick={onOpenCoopModal}
+            title="Онлайн кооператив (создать или войти в комнату)"
+            className="rounded-xl bg-[#0a1e24]/88 border border-sky-400/35 hover:bg-sky-950/90 px-2 py-1.5 text-[10px] font-bold text-sky-200 shadow-lg cursor-pointer flex items-center gap-1"
+          >
+            <Users className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Кооп</span>
+          </button>
         )}
 
         {/* Mouse Cursor Toggle Button (Alt) */}
@@ -925,6 +1013,59 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </button>
       </div>
 
+      {/* COMPACT CO-OP STATUS PILL + COPY LINK SUB-ROW (Cleanly below top-right controls so it never collides with compass) */}
+      {!focusMode && hud.coopRoom && (
+        <div className="pointer-events-auto fixed top-12 right-3 z-20 flex items-center gap-1.5">
+          <button
+            type="button"
+            data-testid="coop-hud-pill"
+            onClick={() => setCoopPanelOpen((o) => !o)}
+            title="Комната кооператива — чат, статус и управление"
+            className="flex items-center gap-1.5 rounded-xl bg-sky-950/92 border border-sky-400/55 hover:border-sky-300 px-2.5 py-1 text-[11px] font-bold text-sky-100 shadow-lg cursor-pointer transition"
+          >
+            {hud.coopRoom.isHost ? (
+              <Crown className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+            ) : (
+              <Users className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+            )}
+            <span className="font-mono-num text-amber-300">#{hud.coopRoom.code}</span>
+            <span className="text-white/30">•</span>
+            <span className="font-mono-num text-sky-100">
+              {hud.coopRoom.playerCount}/{hud.coopRoom.maxPlayers ?? 4}
+            </span>
+            <span className="text-white/30">•</span>
+            <span className="text-emerald-300 font-semibold">
+              {hud.coopRoom.brokerLabel ?? 'MQTT'}
+            </span>
+            {hud.coopRoom.pingMs != null && (
+              <>
+                <span className="text-white/30">•</span>
+                <span className="font-mono-num text-sky-200">{hud.coopRoom.pingMs} мс</span>
+              </>
+            )}
+          </button>
+          <button
+            type="button"
+            data-testid="coop-copy-link-btn"
+            onClick={() => {
+              const url = `${window.location.origin}${window.location.pathname}?room=${hud.coopRoom?.code}`;
+              navigator.clipboard?.writeText(url).catch(() => {});
+              setCopiedRoomLink(true);
+              window.setTimeout(() => setCopiedRoomLink(false), 1800);
+            }}
+            title="Скопировать ссылку-приглашение в комнату"
+            className="rounded-xl bg-[#0a232e]/92 hover:bg-sky-900/90 border border-sky-400/50 px-2.5 py-1 text-[10px] font-bold text-sky-100 shadow-lg cursor-pointer flex items-center gap-1 transition"
+          >
+            {copiedRoomLink ? (
+              <Check className="w-3 h-3 text-emerald-300" />
+            ) : (
+              <Copy className="w-3 h-3 text-sky-200" />
+            )}
+            <span className="hidden sm:inline">{copiedRoomLink ? 'Скопировано' : 'Скопировать ссылку'}</span>
+          </button>
+        </div>
+      )}
+
       {/* EXPANDABLE DNA / TIME / RESOURCES DETAILS POPOVER (opens when clicking DNA/Time pill) */}
       {detailsOpen && !focusMode && gameState === 'playing' && (
         <div
@@ -985,16 +1126,24 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       {coopPanelOpen && hud.coopRoom && !focusMode && gameState === 'playing' && (
         <div
           data-testid="coop-room-popover"
-          className="pointer-events-auto fixed top-14 right-3 z-30 w-[280px] rounded-xl bg-[#0a1e24]/96 border border-sky-400/45 p-3 text-stone-100 shadow-2xl space-y-2 text-[11px]"
+          className="pointer-events-auto fixed top-[86px] right-3 z-30 w-[280px] rounded-xl bg-[#0a1e24]/96 border border-sky-400/45 p-3 text-stone-100 shadow-2xl space-y-2 text-[11px]"
         >
           <div className="flex items-center justify-between border-b border-white/10 pb-1.5">
             <div>
               <div className="font-bold text-sky-200 flex items-center gap-1.5">
-                <Users className="w-3.5 h-3.5 text-sky-300" />
-                Комната <span className="font-mono-num text-amber-300">{hud.coopRoom.code}</span>
+                {hud.coopRoom.isHost ? (
+                  <Crown className="w-3.5 h-3.5 text-amber-300" />
+                ) : (
+                  <Users className="w-3.5 h-3.5 text-sky-300" />
+                )}
+                Комната <span className="font-mono-num text-amber-300">#{hud.coopRoom.code}</span>
+                {hud.coopRoom.isHost && (
+                  <span className="rounded bg-amber-400/20 px-1 py-0.5 text-[9px] text-amber-200">Хост</span>
+                )}
               </div>
               <div className="text-[10px] text-stone-400">
-                {hud.coopRoom.settlementName} · Игроков: {hud.coopRoom.playerCount} · {hud.coopRoom.status}
+                {hud.coopRoom.playerCount}/{hud.coopRoom.maxPlayers ?? 4} · {hud.coopRoom.brokerLabel ?? 'MQTT'}
+                {hud.coopRoom.pingMs != null ? ` · ${hud.coopRoom.pingMs} мс` : ''} · {hud.coopRoom.status}
               </div>
             </div>
             <button type="button" onClick={() => setCoopPanelOpen(false)} className="text-stone-400 hover:text-white cursor-pointer">
@@ -2177,7 +2326,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           <div className="w-full max-w-sm rounded-2xl bg-[#1f1317] border border-rose-400/35 p-5 text-stone-100 shadow-2xl text-center">
             <h2 className="font-display text-2xl font-bold text-rose-300 mb-1">Вожак пал</h2>
             <p className="text-xs text-stone-300 mb-4">
-              Стая вытащила вас к гнезду. ДНК и эпоха сохранены.
+              {hud.coopRoom?.autoReviveSec && hud.coopRoom.autoReviveSec > 0
+                ? `Напарник может поднять вас [E], или автовозрождение через ${Math.ceil(hud.coopRoom.autoReviveSec)} сек…`
+                : 'Стая вытащила вас к гнезду. ДНК и эпоха сохранены.'}
             </p>
             <div className="flex flex-col gap-2">
               <button

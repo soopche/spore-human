@@ -1078,6 +1078,8 @@ export function parseSporeAnalogDna(
   const isHostResolved = Boolean(
     urlContext?.isHost ||
       obj.isHost ||
+      obj.host === true ||
+      obj.host === 1 ||
       nestedCoop.isHost ||
       storedSessionObj.isHost
   );
@@ -1181,7 +1183,13 @@ export function extractStage1HandoffFromUrl(search: string, hash: string): Stage
     const rawFrom = qParams.get('from') ?? hParams.get('from');
     result.fromUrl = sanitizeExternalHttpUrl(rawFrom);
 
-    const rawHost = (qParams.get('isHost') ?? hParams.get('isHost') ?? '').toLowerCase();
+    const rawHost = (
+      qParams.get('isHost') ??
+      qParams.get('host') ??
+      hParams.get('isHost') ??
+      hParams.get('host') ??
+      ''
+    ).toLowerCase();
     result.isHost = rawHost === '1' || rawHost === 'true' || rawHost === 'yes';
   } catch {
     // Fallback safely to empty handoff
