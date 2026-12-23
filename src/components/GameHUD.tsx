@@ -41,7 +41,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { isMobileOrTouchDevice } from '../three/glUtils';
+import { readTouchControlsEnabled, writeTouchControlsEnabled } from '../core/touchControlsPref';
 import { TouchControlsOverlay } from './TouchControlsOverlay';
 import {
   AMMO_RULES,
@@ -236,6 +236,9 @@ export interface WorldHudSnapshot {
   isAiming: boolean;
   hitmarkerActive: boolean;
   rearDanger: boolean;
+  isRespawning?: boolean;
+  respawnRemainingSec?: number;
+  respawnTotalSec?: number;
   vision: VisionProfile;
   showVisionRing: boolean;
   cameraYawDeg: number;
@@ -372,6 +375,8 @@ interface GameHUDProps {
   onDevToggleDayNight: () => void;
   onDevToggleVisionRing: () => void;
   onDevFinishQueues?: () => void;
+  onDevTriggerDeath?: () => void;
+  onJumpFreeCamToBase?: () => void;
   onDevAdvanceEscalation?: () => void;
   onOpenCoopModal: () => void;
   onLeaveCoop: () => void;
@@ -468,6 +473,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onDevToggleDayNight,
   onDevToggleVisionRing,
   onDevFinishQueues,
+  onDevTriggerDeath,
+  onJumpFreeCamToBase,
   onDevAdvanceEscalation,
   onOpenCoopModal,
   onLeaveCoop,
@@ -498,7 +505,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const [hireRole, setHireRole] = useState<SquadClass>('infantry');
   const [pendingConquestChoice, setPendingConquestChoice] = useState<ConquestChoice | null>(null);
   const [conquestClickShield, setConquestClickShield] = useState(false);
-  const [touchControlsEnabled, setTouchControlsEnabled] = useState(() => isMobileOrTouchDevice());
+  const [touchControlsEnabled, setTouchControlsEnabled] = useState<boolean>(() => readTouchControlsEnabled());
+  const toggleTouchControls = () => {
+    setTouchControlsEnabled((prev) => writeTouchControlsEnabled(!prev));
+  };
 
   useEffect(() => {
     setPendingConquestChoice(null);
@@ -937,8 +947,90 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       )}
 
+      {/* NON-BLOCKING 30s LIVE-WORLD RESPAWN BANNER (FREE CAMERA + ERA/CAMP + SQUAD ORDERS) */}
+      {hud.isRespawning && gameState === 'playing' && !modalOpen && (
+        <div
+          data-testid="respawn-countdown-banner"
+          className={`pointer-events-auto fixed ${
+            hud.cursorFree ? 'top-24' : 'top-14'
+          } left-1/2 -translate-x-1/2 z-30 w-[360px] sm:w-[456px] rounded-2xl bg-slate-950/86 backdrop-blur-md border border-rose-400/45 px-3.5 py-2.5 shadow-2xl space-y-2`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Skull className="w-4 h-4 text-rose-400 shrink-0" />
+              <span className="font-display font-bold text-xs sm:text-sm text-rose-100 truncate">
+                Воскрешение вожака
+              </span>
+            </div>
+            <span
+              data-testid="respawn-countdown-timer"
+              className="font-mono-num text-sm sm:text-base font-extrabold text-amber-300 shrink-0"
+            >
+              {formatDurationMMSS(Math.max(0, Math.ceil(hud.respawnRemainingSec ?? 0)))}
+            </span>
+          </div>
+
+          <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-rose-500 to-amber-400 transition-all duration-150"
+              style={{
+                width: `${Math.max(
+                  0,
+                  Math.min(
+                    100,
+                    (1 - (hud.respawnRemainingSec ?? 0) / Math.max(1, hud.respawnTotalSec ?? 30)) * 100
+                  )
+                )}%`,
+              }}
+            />
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {onJumpFreeCamToBase && (
+              <button
+                type="button"
+                data-testid="respawn-jump-base-btn"
+                onClick={onJumpFreeCamToBase}
+                className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-slate-800/90 hover:bg-slate-700 border border-white/15 px-2.5 py-1.5 text-[11px] font-bold text-stone-100 whitespace-nowrap cursor-pointer"
+              >
+                <MapPin className="w-3.5 h-3.5 text-teal-300 shrink-0" />
+                К базе [H]
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="respawn-open-camp-btn"
+              onClick={() => onOpenCampModal(true)}
+              className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-amber-500/25 hover:bg-amber-500/40 border border-amber-400/50 px-2.5 py-1.5 text-[11px] font-bold text-amber-100 whitespace-nowrap cursor-pointer"
+            >
+              <Flame className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              Эпоха и лагерь
+            </button>
+            <button
+              type="button"
+              data-testid="respawn-open-editor-btn"
+              onClick={onOpenEditor}
+              className="inline-flex items-center justify-center gap-1 rounded-lg bg-teal-500/20 hover:bg-teal-500/35 border border-teal-400/40 px-2.5 py-1.5 text-[11px] font-bold text-teal-100 whitespace-nowrap cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-teal-300 shrink-0" />
+              Редактор
+            </button>
+          </div>
+
+          <div className="text-[10px] text-stone-300/90 leading-snug text-center whitespace-nowrap">
+            WASD полёт · Мышь обзор · Space/Shift высота · 1–8 / F1–F3 приказы
+          </div>
+
+          {hud.coopRoom && (
+            <div className="text-[10px] font-semibold text-sky-300 text-center">
+              Напарник может поднять вас раньше рядом с местом гибели [E]
+            </div>
+          )}
+        </div>
+      )}
+
       {/* ACTIVE BOSS HEALTH BAR & DODGEABLE TELEGRAPH WARNING */}
-      {hud.activeBoss && gameState === 'playing' && !modalOpen && (
+      {hud.activeBoss && !hud.isRespawning && gameState === 'playing' && !modalOpen && (
         <div
           data-testid="boss-health-bar"
           className="fixed top-14 left-1/2 -translate-x-1/2 z-20 w-[330px] sm:w-[400px] space-y-1.5"
@@ -1724,7 +1816,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             <button
               type="button"
               data-testid="touch-controls-toggle-btn"
-              onClick={() => setTouchControlsEnabled((v) => !v)}
+              onClick={toggleTouchControls}
               className={`col-span-2 rounded-lg border py-1.5 px-2 text-[10px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition ${
                 touchControlsEnabled
                   ? 'bg-amber-400/20 border-amber-400/50 text-amber-200'
@@ -1808,7 +1900,17 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                       onClick={onDevFinishQueues}
                       className="col-span-2 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/35 py-1 text-[10px] font-bold text-emerald-200 cursor-pointer"
                     >
-                      Завершить очереди (обуч. / таран / эпоха)
+                      Завершить очереди (обуч. / таран / эпоха / воскр.)
+                    </button>
+                  )}
+                  {onDevTriggerDeath && (
+                    <button
+                      type="button"
+                      data-testid="dev-trigger-death-btn"
+                      onClick={onDevTriggerDeath}
+                      className="col-span-2 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/40 py-1 text-[10px] font-bold text-amber-200 cursor-pointer"
+                    >
+                      Тест гибели (30с свободная камера)
                     </button>
                   )}
                   {onDevAdvanceEscalation && (
@@ -3500,6 +3602,19 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   {autoAimEnabled ? 'Автонаведение стрельбы: ВКЛ' : 'Ручной прицел (без автонаведения)'}
                 </button>
               )}
+              <button
+                type="button"
+                data-testid="pause-touch-controls-toggle-btn"
+                onClick={toggleTouchControls}
+                className={`flex items-center justify-center gap-2 rounded-xl border py-2 text-xs font-semibold cursor-pointer transition ${
+                  touchControlsEnabled
+                    ? 'bg-amber-400/20 border-amber-400/50 text-amber-200 hover:bg-amber-400/30'
+                    : 'bg-white/8 border-white/15 text-stone-200 hover:bg-white/15'
+                }`}
+              >
+                <Smartphone className="w-4 h-4 text-amber-300" />
+                Сенсорное управление: {touchControlsEnabled ? 'ВКЛ' : 'ВЫКЛ'}
+              </button>
               <button
                 type="button"
                 onClick={onExportJson}

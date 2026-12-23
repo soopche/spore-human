@@ -474,3 +474,94 @@ export function formatAllyCarrySummary(satchel: AllyCarrySatchel): string {
   if (satchel.fruit > 0) parts.push(`+${satchel.fruit} плодов`);
   return parts.join(', ');
 }
+
+export interface WildHitboxVolume {
+  minY: number;
+  maxY: number;
+  centerY: number;
+  radiusXZ: number;
+}
+
+/**
+ * Generous full-body vertical & horizontal hitbox for any wild neutral creature
+ * (land, flying, or aquatic) so shots visually striking torso, wings, head, or flanks always register.
+ */
+export function computeWildHitbox(opts: {
+  posY: number;
+  baseScale: number;
+  isFlying?: boolean;
+  isAquatic?: boolean;
+}): WildHitboxVolume {
+  const s = Math.max(0.42, opts.baseScale);
+  const radiusXZ = opts.isFlying
+    ? Math.max(1.45, 1.85 * s)
+    : opts.isAquatic
+      ? Math.max(1.35, 1.72 * s)
+      : Math.max(1.12, 1.55 * s);
+  const minY = opts.isFlying ? opts.posY - 0.35 * s : opts.posY - 0.15;
+  const maxY = opts.isFlying
+    ? opts.posY + 1.85 * s
+    : opts.isAquatic
+      ? opts.posY + 1.65 * s
+      : opts.posY + 2.35 * s;
+  return {
+    minY,
+    maxY,
+    centerY: minY + (maxY - minY) * 0.52,
+    radiusXZ,
+  };
+}
+
+export function hitTestWildBody(
+  wildPos: Vec3Like,
+  baseScale: number,
+  px: number,
+  py: number,
+  pz: number,
+  opts?: { isFlying?: boolean; isAquatic?: boolean; extraRadius?: number }
+): boolean {
+  const extra = opts?.extraRadius ?? 0.38;
+  const box = computeWildHitbox({
+    posY: wildPos.y,
+    baseScale,
+    isFlying: opts?.isFlying,
+    isAquatic: opts?.isAquatic,
+  });
+  if (py < box.minY - extra || py > box.maxY + extra) return false;
+  const dx = px - wildPos.x;
+  const dz = pz - wildPos.z;
+  const r = box.radiusXZ + extra;
+  return dx * dx + dz * dz <= r * r;
+}
+
+/**
+ * Synchronized ballistic launch solver for allied squad archers & faction archers:
+ * guarantees the EXACT SAME projectile gravity is used to compute the launch vector AND to simulate
+ * the projectile in flight so ally arrows land dead-on across ALL 6 eras (including straight Era 5 plasma!).
+ */
+export function computeNpcProjectileShot(opts: {
+  origin: Vec3Like;
+  target: Vec3Like;
+  eraIndex: number;
+  weaponId?: string | null;
+  speedOverride?: number;
+  spreadRad?: number;
+  randA?: number;
+  randB?: number;
+}): { velocity: Vec3Like; gravity: number; speed: number } {
+  const gravity = getProjectileGravityForWeapon(opts.weaponId, opts.eraIndex);
+  const eraDefaultSpeeds = [18.6, 22.2, 27.6, 34.8, 46.8, 60.0];
+  const clampedEra = Math.max(0, Math.min(5, Math.round(opts.eraIndex)));
+  const speed = Math.max(16, opts.speedOverride ?? eraDefaultSpeeds[clampedEra]);
+  const velocity = computeAimLaunchVelocity(
+    opts.origin,
+    opts.target,
+    speed,
+    gravity,
+    opts.spreadRad ?? 0.022,
+    opts.randA ?? 0.5,
+    opts.randB ?? 0.5
+  );
+  return { velocity, gravity, speed };
+}
+

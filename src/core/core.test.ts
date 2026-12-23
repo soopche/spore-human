@@ -116,17 +116,33 @@ import {
   computeGuardedIncomingDamage,
   computeManualBallisticVelocity,
   computeMeleeComboHit,
+  computeNpcProjectileShot,
+  computeWildHitbox,
   computeWildKillFoodDrop,
   createEmptyAllyCarrySatchel,
   formatAllyCarrySummary,
   getAllyOverheadAlert,
   getProjectileGravityForWeapon,
+  hitTestWildBody,
   isAllyCarrySatchelFull,
   isTargetInMeleeCone,
   nextGatherFocus,
   sampleBallisticArc,
   stepAllyHungerNeed,
 } from './combatSystem';
+import {
+  FREE_CAM_MAX_HEIGHT,
+  FREE_CAM_MAX_SPEED,
+  FREE_CAM_MIN_SPEED,
+  PLAYER_RESPAWN_DURATION_SEC,
+  adjustSpectatorCameraSpeed,
+  computeFreeCameraLookPoint,
+  computeRestoredFollowCamera,
+  enterPlayerRespawnMode,
+  jumpFreeCameraToTarget,
+  stepSpectatorFreeCamera,
+  tickPlayerRespawn,
+} from './respawnSystem';
 import { computeVisionProfile } from './visionSystem';
 import {
   VEHICLES_BY_ID,
@@ -186,6 +202,7 @@ import {
 } from './stats';
 import {
   DEFAULT_MQTT_COOP_SETTINGS,
+  MAX_MQTT_PAYLOAD_BYTES,
   MQTT_TOPIC_PREFIX,
   applySettlementClaim,
   buildMqttPlayerMeta,
@@ -203,6 +220,11 @@ import {
   sanitizeMqttBrokerUrl,
   sanitizeWorldSnapshotPayload,
 } from '../net/mqttRoom';
+import {
+  TOUCH_CONTROLS_STORAGE_KEY,
+  readTouchControlsEnabled,
+  writeTouchControlsEnabled,
+} from './touchControlsPref';
 
 test('parseSporeAnalogDna migrates legacy v1 save safely to v3 without crashing', () => {
   const v1Save = JSON.stringify({
@@ -3218,6 +3240,269 @@ test('Era 1-5 walls are +25% taller and Era 3-5 cities have +25% larger circumfe
   assert.ok(e5.wallRadius >= 20.9, `Era 5 wallRadius expected >= 20.9, got ${e5.wallRadius}`);
 });
 
+test('30s live-world respawn mode supports free-roam camera flight, bounds clamping, base jump, and exact pre-death camera restoration', () => {
+  assert.equal(PLAYER_RESPAWN_DURATION_SEC, 30);
 
+  const flatGround = () => 2.0;
+  const resp = enterPlayerRespawnMode({
+    deathPos: { x: 40, y: 2, z: -25 },
+    camPos: { x: 46, y: 7, z: -18 },
+    camYaw: 0.72,
+    camPitch: 0.31,
+    camDist: 10.4,
+    reconCamActive: true,
+    groundYAtCam: 2.0,
+    waterLevel: 0,
+  });
 
+  assert.equal(resp.active, true);
+  assert.equal(resp.remainingSec, 30);
+  assert.equal(resp.totalSec, 30);
+  assert.equal(resp.savedCamera.camYaw, 0.72);
+  assert.equal(resp.savedCamera.camPitch, 0.31);
+  assert.equal(resp.savedCamera.camDist, 10.4);
+  assert.equal(resp.savedCamera.reconCamActive, true);
+  assert.ok(resp.freeCam.y >= 10.0);
 
+  // Flying forward + ascending moves the free camera cleanly and respects altitude & world radius clamps
+  const moved = stepSpectatorFreeCamera(resp.freeCam, {
+    moveForward: 1,
+    moveRight: 0.5,
+    moveUp: 1,
+    dt: 0.1,
+    worldRadius: 240,
+    sampleGroundY: flatGround,
+    waterLevel: 0,
+  });
+  assert.ok(Math.hypot(moved.x - resp.freeCam.x, moved.z - resp.freeCam.z) > 1.0);
+  assert.ok(moved.y <= FREE_CAM_MAX_HEIGHT);
+
+  // Trying to fly deep underground clamps safely above ground + 2.2m
+  const lowCam = stepSpectatorFreeCamera(
+    { ...resp.freeCam, y: 2.5 },
+    { moveForward: 0, moveRight: 0, moveUp: -1, dt: 0.15, sampleGroundY: flatGround, waterLevel: 0 }
+  );
+  assert.ok(lowCam.y >= 4.2 - 0.01);
+
+  // Wheel speed scaling clamps between min and max
+  assert.ok(adjustSpectatorCameraSpeed(resp.freeCam.speed, -120) > resp.freeCam.speed);
+  assert.equal(adjustSpectatorCameraSpeed(FREE_CAM_MIN_SPEED, 120), FREE_CAM_MIN_SPEED);
+  assert.equal(adjustSpectatorCameraSpeed(FREE_CAM_MAX_SPEED, -120), FREE_CAM_MAX_SPEED);
+
+  // Jump to base aims directly toward home camp
+  const atBase = jumpFreeCameraToTarget(moved, -12, 18, flatGround, 0);
+  const lookPt = computeFreeCameraLookPoint(atBase, 25);
+  assert.ok(lookPt.x > atBase.x && lookPt.z < atBase.z, 'Base jump camera should look toward home camp');
+
+  // Countdown ticks down accurately to 0 and signals readyToRespawn
+  const mid = tickPlayerRespawn(resp, 18);
+  assert.equal(mid.readyToRespawn, false);
+  assert.equal(mid.next.remainingSec, 12);
+  const done = tickPlayerRespawn(mid.next, 12.1);
+  assert.equal(done.readyToRespawn, true);
+  assert.equal(done.next.remainingSec, 0);
+
+  // Instant follow-camera restoration matches pre-death yaw, pitch, dist, and top-down mode exactly
+  const restored = computeRestoredFollowCamera({ x: -16, y: 2, z: 22 }, resp.savedCamera, flatGround);
+  assert.equal(restored.camYaw, 0.72);
+  assert.equal(restored.camPitch, 0.31);
+  assert.equal(restored.camDist, 10.4);
+  assert.equal(restored.reconCamActive, true);
+  assert.equal(restored.lookTarget.x, -16);
+  assert.equal(restored.lookTarget.z, 22);
+  assert.ok(restored.cameraPos.y > 10);
+});
+
+test('ally and faction archer synchronized ballistic solver hits targets accurately across all 6 eras (0..5)', () => {
+  const origin = { x: 0, y: 1.25, z: 0 };
+  const target = { x: 18, y: 2.1, z: 9 };
+  const weapons = ['ranged_stone', 'ranged_javelin', 'ranged_bow', 'ranged_crossbow', 'ranged_musket', 'ranged_plasma'];
+
+  for (let era = 0; era <= 5; era++) {
+    const shot = computeNpcProjectileShot({
+      origin,
+      target,
+      eraIndex: era,
+      weaponId: weapons[era],
+      spreadRad: 0,
+      randA: 0.5,
+      randB: 0.5,
+    });
+
+    // Simulate projectile with EXACT same Euler integration used in WorldScene loop (dt = 0.01)
+    let px = origin.x;
+    let py = origin.y;
+    let pz = origin.z;
+    let vx = shot.velocity.x;
+    let vy = shot.velocity.y;
+    let vz = shot.velocity.z;
+    let minMiss = Infinity;
+    for (let step = 0; step < 300; step++) {
+      const dt = 0.01;
+      if (shot.gravity > 0.001) vy -= shot.gravity * dt;
+      px += vx * dt;
+      py += vy * dt;
+      pz += vz * dt;
+      const d = Math.hypot(px - target.x, py - target.y, pz - target.z);
+      if (d < minMiss) minMiss = d;
+    }
+    assert.ok(
+      minMiss < 0.35,
+      `Era ${era} (${weapons[era]}) synchronized ally shot missed by ${minMiss.toFixed(2)}m (gravity=${shot.gravity})`
+    );
+  }
+});
+
+test('wild neutral full-body hitboxes cover torso, head, and flying wingspan while rejecting far misses', () => {
+  const landPos = { x: 10, y: 2.0, z: -6 };
+  const landBox = computeWildHitbox({ posY: landPos.y, baseScale: 1.65 });
+  assert.ok(landBox.radiusXZ >= 2.4 && landBox.maxY - landBox.minY >= 3.5);
+  // Head/upper torso hit registers (previously missed when distance was checked to feet!)
+  assert.equal(hitTestWildBody(landPos, 1.65, 10.6, landPos.y + 3.2, -5.5), true);
+  // Far miss rejected
+  assert.equal(hitTestWildBody(landPos, 1.65, 16.0, landPos.y + 1.5, -6.0), false);
+
+  // Flying neutral wingspan hit registers cleanly
+  const flyPos = { x: -20, y: 8.5, z: 12 };
+  assert.equal(hitTestWildBody(flyPos, 1.55, -17.8, 9.4, 12.2, { isFlying: true }), true);
+  assert.equal(hitTestWildBody(flyPos, 1.55, -20, 2.0, 12, { isFlying: true }), false);
+});
+
+test('3-player co-op MQTT sync sanitizes player squads, host-authoritative faction warriors, and fits comfortably within payload ceiling', () => {
+  // 1. Incoming player state preserves recruited squad + city guard (capped at 16) and clamps malicious fields
+  const rawSquad = Array.from({ length: 20 }, (_, i) => ({
+    id: i === 0 ? 'city_guard' : `ally_${i}`,
+    role: i % 4 === 0 ? 'guardian' : i % 4 === 1 ? 'archer' : i % 4 === 2 ? 'infantry' : 'invalid_role',
+    x: i === 1 ? 9999 : 12.5 + i,
+    z: i === 1 ? -9999 : -8.2 - i,
+    yaw: 1.25,
+    hp: 450,
+    maxHp: 300,
+    alive: true,
+    isGuard: i === 0,
+    isCmd: i === 2,
+    color: i === 3 ? 'javascript:bad' : '#38bdf8',
+    tier: 9,
+  }));
+  const cleanState = sanitizeIncomingState({
+    playerId: 'daughter_p2',
+    x: 24,
+    y: 2,
+    z: -14,
+    rotY: 0.5,
+    hp: 180,
+    maxHp: 220,
+    mode: 'walk',
+    anim: 'move',
+    era: 2,
+    inEditor: false,
+    squad: rawSquad,
+  });
+  assert.ok(cleanState);
+  assert.ok(Array.isArray(cleanState.squad));
+  assert.equal(cleanState.squad.length, 16);
+  assert.equal(cleanState.squad[0].id, 'city_guard');
+  assert.equal(cleanState.squad[0].isGuard, true);
+  assert.equal(cleanState.squad[0].tier, 3);
+  assert.ok(cleanState.squad[1].x <= 500 && cleanState.squad[1].z >= -500);
+  assert.equal(cleanState.squad[1].hp, 300); // clamped to maxHp
+  assert.equal(cleanState.squad[2].isCmd, true);
+  assert.equal(cleanState.squad[3].role, 'infantry'); // invalid role falls back safely
+  assert.equal(cleanState.squad[3].color, undefined); // unsafe color stripped
+
+  // 2. Host world snapshot sanitizes factionWarriors (up to 64) and strips broken items
+  const rawWarriors = Array.from({ length: 70 }, (_, i) => ({
+    id: i === 0 ? '' : `forest_w${i}`,
+    fid: 'forest_hunters',
+    role: i % 3 === 0 ? 'archer' : 'guardian',
+    x: 80 + i,
+    z: -40 - i,
+    yaw: 2.1,
+    hp: 250,
+    maxHp: 200,
+    alive: i % 5 !== 0,
+    raider: i % 4 === 0,
+    vassal: i % 7 === 0,
+    cmd: i === 1,
+    lvl: 25,
+  }));
+  const fullSnapInput = {
+    hostId: 'host_p1',
+    ts: Date.now(),
+    timeOfDay: 0.42,
+    dayCount: 4,
+    eraIndex: 3,
+    eraSubStage: 1,
+    campResources: { wood: 85, stone: 44, ore: 28 },
+    settlements: createDefaultMqttSettlements(),
+    factions: createDefaultFactions().map((f) => ({
+      id: f.id,
+      eraIndex: f.eraIndex,
+      eraSubStage: f.eraSubStage ?? 0,
+      relation: f.relation,
+      lootCount: 0,
+      conquestShieldTimer: 0,
+      tributeRemainingTimer: 0,
+      vassalTimer: 0,
+      damagedWalls: [],
+    })),
+    factionWarriors: rawWarriors,
+    bosses: BOSS_DEFINITIONS.map((b) => ({ id: b.id, x: b.homeX, z: b.homeZ, hp: b.maxHp, state: 'idle' })),
+    wild: Array.from({ length: 38 }, (_, i) => ({
+      id: `wild_${i}`,
+      x: i * 4 - 70,
+      y: 2,
+      z: i * 3 - 50,
+      hp: 140,
+      state: 'wander',
+    })),
+    fishAliveMask: Array.from({ length: 48 }, () => true),
+    fruitsMask: Array.from({ length: 48 }, () => true),
+    stonesCollectedMask: Array.from({ length: 32 }, () => false),
+    resourcesCollectedMask: Array.from({ length: 40 }, () => false),
+  };
+  const cleanSnap = sanitizeWorldSnapshotPayload(fullSnapInput);
+  assert.ok(cleanSnap);
+  assert.ok(Array.isArray(cleanSnap.factionWarriors));
+  // 64 slice minus 1 empty-id item at index 0 => 63 valid warriors
+  assert.equal(cleanSnap.factionWarriors.length, 63);
+  assert.equal(cleanSnap.factionWarriors[0].id, 'forest_w1');
+  assert.equal(cleanSnap.factionWarriors[0].cmd, true);
+  assert.equal(cleanSnap.factionWarriors[0].hp, 200);
+  assert.equal(cleanSnap.factionWarriors[0].lvl, 10); // clamped to 1..10
+
+  // 3. Full 3-player world snapshot JSON size fits comfortably under MAX_MQTT_PAYLOAD_BYTES (never silently dropped!)
+  const serializedBytes = new TextEncoder().encode(JSON.stringify(cleanSnap)).byteLength;
+  assert.ok(
+    serializedBytes < MAX_MQTT_PAYLOAD_BYTES * 0.5,
+    `World snapshot (${serializedBytes} B) should stay well below MAX_MQTT_PAYLOAD_BYTES (${MAX_MQTT_PAYLOAD_BYTES} B)`
+  );
+});
+
+test('touch controls default strictly to OFF and persist across editor roundtrips only when toggled in Settings', () => {
+  const backing = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => (backing.has(k) ? backing.get(k)! : null),
+    setItem: (k: string, v: string) => {
+      backing.set(k, v);
+    },
+  };
+
+  // Fresh install / no saved setting: MUST stay OFF (never auto-enable!)
+  assert.equal(readTouchControlsEnabled(mockStorage), false);
+  assert.equal(readTouchControlsEnabled(null), false);
+
+  // Explicit enable in Settings persists across remounts (e.g. Creature Editor -> World)
+  assert.equal(writeTouchControlsEnabled(true, mockStorage), true);
+  assert.equal(backing.get(TOUCH_CONTROLS_STORAGE_KEY), '1');
+  assert.equal(readTouchControlsEnabled(mockStorage), true);
+
+  // Explicit disable in Settings persists and stays OFF after returning from Creature Editor
+  assert.equal(writeTouchControlsEnabled(false, mockStorage), false);
+  assert.equal(backing.get(TOUCH_CONTROLS_STORAGE_KEY), '0');
+  assert.equal(readTouchControlsEnabled(mockStorage), false);
+
+  // Corrupted/unexpected values safely fall back to OFF
+  backing.set(TOUCH_CONTROLS_STORAGE_KEY, 'true');
+  assert.equal(readTouchControlsEnabled(mockStorage), false);
+});

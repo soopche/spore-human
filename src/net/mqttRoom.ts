@@ -30,7 +30,7 @@ export const MQTT_STATE_SEND_INTERVAL_MS = 90; // ~11.1 Hz (smooth interpolation
 export const MQTT_PEER_STALE_MS = 8500;
 export const MQTT_COOP_SESSION_KEY = 'evo_shore_mqtt_coop_session_v1';
 
-const MAX_MQTT_PAYLOAD_BYTES = 32_768;
+export const MAX_MQTT_PAYLOAD_BYTES = 96_000;
 
 export type MqttConnectionStatus =
   | 'idle'
@@ -68,6 +68,21 @@ export interface MqttCommanderState {
   z: number;
   yaw: number;
   alive: boolean;
+}
+
+export interface MqttSquadUnitState {
+  id: string;
+  role: SquadClass;
+  x: number;
+  z: number;
+  yaw: number;
+  hp: number;
+  maxHp: number;
+  alive: boolean;
+  isCmd?: boolean;
+  isGuard?: boolean;
+  color?: string;
+  tier?: number;
 }
 
 export interface MqttPlayerMeta {
@@ -131,6 +146,7 @@ export interface MqttPlayerState {
   vehicleId: string | null;
   inEditor: boolean;
   commander?: MqttCommanderState | null;
+  squad?: MqttSquadUnitState[];
   ts: number;
 }
 
@@ -169,6 +185,22 @@ export interface MqttFactionSnapshotItem {
   damagedWalls: MqttFactionWallDelta[];
 }
 
+export interface MqttFactionWarriorSnapshotItem {
+  id: string;
+  fid: string;
+  role: SquadClass;
+  x: number;
+  z: number;
+  yaw: number;
+  hp: number;
+  maxHp: number;
+  alive: boolean;
+  raider?: boolean;
+  vassal?: boolean;
+  cmd?: boolean;
+  lvl?: number;
+}
+
 export interface MqttWorldSnapshot {
   hostId: string;
   ts: number;
@@ -182,6 +214,7 @@ export interface MqttWorldSnapshot {
   settlements?: MqttSettlementRecord[];
   coopSettings?: MqttCoopSettings;
   factions?: MqttFactionSnapshotItem[];
+  factionWarriors?: MqttFactionWarriorSnapshotItem[];
   bosses?: MqttBossSnapshotItem[];
   wild: MqttWildSnapshotItem[];
   fishAliveMask: boolean[];
@@ -824,6 +857,34 @@ export function sanitizeIncomingState(raw: unknown): MqttPlayerState | null {
     };
   }
 
+  const validRoles: SquadClass[] = ['guardian', 'infantry', 'archer', 'gatherer'];
+  let squad: MqttSquadUnitState[] | undefined;
+  if (Array.isArray(r.squad)) {
+    squad = r.squad
+      .filter((u): u is Record<string, unknown> => Boolean(u && typeof u === 'object' && !Array.isArray(u)))
+      .slice(0, 16)
+      .map((u) => {
+        const uMaxHp = num(u.maxHp, 100, 1, 99999);
+        const role = validRoles.includes(u.role as SquadClass) ? (u.role as SquadClass) : 'infantry';
+        const color = typeof u.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(u.color) ? u.color : undefined;
+        return {
+          id: typeof u.id === 'string' ? u.id.slice(0, 48) : '',
+          role,
+          x: clampWorldCoord(u.x, 0),
+          z: clampWorldCoord(u.z, 0),
+          yaw: num(u.yaw, 0, -Math.PI * 8, Math.PI * 8),
+          hp: num(u.hp, uMaxHp, 0, uMaxHp),
+          maxHp: uMaxHp,
+          alive: Boolean(u.alive),
+          isCmd: Boolean(u.isCmd) || undefined,
+          isGuard: Boolean(u.isGuard) || undefined,
+          color,
+          tier: typeof u.tier === 'number' ? Math.floor(num(u.tier, 0, 0, 3)) : undefined,
+        };
+      })
+      .filter((u) => u.id.length > 0);
+  }
+
   const maxHp = num(r.maxHp, 100, 1, 9999);
   return {
     playerId,
@@ -839,6 +900,7 @@ export function sanitizeIncomingState(raw: unknown): MqttPlayerState | null {
     vehicleId: typeof r.vehicleId === 'string' && r.vehicleId.length <= 32 ? r.vehicleId : null,
     inEditor: Boolean(r.inEditor),
     commander,
+    squad,
     ts: typeof r.ts === 'number' && Number.isFinite(r.ts) ? r.ts : Date.now(),
   };
 }
@@ -850,6 +912,8 @@ export function sanitizeWorldSnapshotPayload(raw: unknown): MqttWorldSnapshot | 
 
   const num = (v: unknown, fb: number, min: number, max: number) =>
     typeof v === 'number' && Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fb;
+
+  const validRoles: SquadClass[] = ['guardian', 'infantry', 'archer', 'gatherer'];
 
   const factions: MqttFactionSnapshotItem[] | undefined = Array.isArray(r.factions)
     ? r.factions
@@ -879,6 +943,31 @@ export function sanitizeWorldSnapshotPayload(raw: unknown): MqttWorldSnapshot | 
         .filter((f) => f.id.length > 0)
     : undefined;
 
+  const factionWarriors: MqttFactionWarriorSnapshotItem[] | undefined = Array.isArray(r.factionWarriors)
+    ? r.factionWarriors
+        .filter((fw): fw is Record<string, unknown> => Boolean(fw && typeof fw === 'object' && !Array.isArray(fw)))
+        .slice(0, 64)
+        .map((fw) => {
+          const fwMaxHp = Math.floor(num(fw.maxHp, 140, 1, 99999));
+          return {
+            id: typeof fw.id === 'string' ? fw.id.slice(0, 48) : '',
+            fid: typeof fw.fid === 'string' ? fw.fid.slice(0, 32) : '',
+            role: validRoles.includes(fw.role as SquadClass) ? (fw.role as SquadClass) : 'infantry',
+            x: clampWorldCoord(fw.x, 0),
+            z: clampWorldCoord(fw.z, 0),
+            yaw: num(fw.yaw, 0, -Math.PI * 8, Math.PI * 8),
+            hp: Math.floor(num(fw.hp, fwMaxHp, 0, fwMaxHp)),
+            maxHp: fwMaxHp,
+            alive: Boolean(fw.alive),
+            raider: Boolean(fw.raider) || undefined,
+            vassal: Boolean(fw.vassal) || undefined,
+            cmd: Boolean(fw.cmd) || undefined,
+            lvl: typeof fw.lvl === 'number' ? Math.floor(num(fw.lvl, 1, 1, 10)) : undefined,
+          };
+        })
+        .filter((fw) => fw.id.length > 0 && fw.fid.length > 0)
+    : undefined;
+
   return {
     ...(r as unknown as MqttWorldSnapshot),
     hostId: r.hostId,
@@ -892,6 +981,7 @@ export function sanitizeWorldSnapshotPayload(raw: unknown): MqttWorldSnapshot | 
     eraIndex: Math.floor(num(r.eraIndex, 0, 0, 5)) as EraIndex,
     eraSubStage: r.eraSubStage === 1 ? 1 : 0,
     factions,
+    factionWarriors,
   };
 }
 
@@ -1536,7 +1626,12 @@ export class MqttRoomClient {
     const cmdSig = state.commander
       ? `${Math.round(state.commander.x * 10)},${Math.round(state.commander.z * 10)},${state.commander.alive ? 1 : 0}`
       : '0';
-    const sig = `${Math.round(state.x * 10)},${Math.round(state.y * 10)},${Math.round(state.z * 10)},${Math.round(state.rotY * 20)},${state.mode},${state.anim},${Math.round(state.hp)},${state.era},${state.vehicleId ?? ''},${state.inEditor ? 1 : 0},${cmdSig}`;
+    const squadSig = Array.isArray(state.squad) && state.squad.length > 0
+      ? state.squad
+          .map((u) => `${u.id}:${Math.round(u.x * 5)},${Math.round(u.z * 5)},${u.alive ? 1 : 0}`)
+          .join(';')
+      : '';
+    const sig = `${Math.round(state.x * 10)},${Math.round(state.y * 10)},${Math.round(state.z * 10)},${Math.round(state.rotY * 20)},${state.mode},${state.anim},${Math.round(state.hp)},${state.era},${state.vehicleId ?? ''},${state.inEditor ? 1 : 0},${cmdSig}|${squadSig}`;
     if (!force && sig === this.lastSentStateSig && dt < 450) return;
     this.lastSentStateSig = sig;
     this.lastStateSentAt = now;
