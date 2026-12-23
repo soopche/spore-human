@@ -29,6 +29,7 @@ const MAX_ROOM_PLAYERS = 5;
 const MAX_ACTIVE_ROOMS = 64;
 const MAX_SHARED_SAVE_BYTES = 262_144;
 const ROOM_IDLE_TTL_MS = 3 * 60 * 60 * 1000;
+const RECONNECT_GRACE_MS = 10 * 60 * 1000;
 
 interface ConnectedClient {
   ws: WebSocket;
@@ -38,6 +39,15 @@ interface ConnectedClient {
   lastState: Record<string, unknown> | null;
 }
 
+interface ReservedSlot {
+  playerId: string;
+  name: string;
+  settlementId: string;
+  lastState: Record<string, unknown> | null;
+  disconnectedAt: number;
+  reservedUntil: number;
+}
+
 interface SessionRoom {
   code: string;
   hostName: string;
@@ -45,6 +55,7 @@ interface SessionRoom {
   lastActivityAt: number;
   sharedSaveJson: string | null;
   clients: Map<string, ConnectedClient>;
+  reservedSlots: Map<string, ReservedSlot>;
 }
 
 const rooms = new Map<string, SessionRoom>();
@@ -78,12 +89,22 @@ function clampNum(val: unknown, min: number, max: number, fallback: number): num
   return Math.max(min, Math.min(max, val));
 }
 
+function pruneExpiredReservations(room: SessionRoom, now = Date.now()) {
+  for (const [pid, slot] of room.reservedSlots.entries()) {
+    if (slot.reservedUntil <= now) {
+      room.reservedSlots.delete(pid);
+    }
+  }
+}
+
 function getRoomSummary(room: SessionRoom) {
+  pruneExpiredReservations(room);
   const players = Array.from(room.clients.values()).map((c) => ({
     playerId: c.playerId,
     name: c.name,
     settlementId: c.settlementId,
   }));
+  const reservedSettlements = Array.from(room.reservedSlots.values()).map((s) => s.settlementId);
   return {
     code: room.code,
     hostName: room.hostName,
@@ -91,7 +112,7 @@ function getRoomSummary(room: SessionRoom) {
     hasSharedSave: Boolean(room.sharedSaveJson),
     maxPlayers: MAX_ROOM_PLAYERS,
     players,
-    takenSettlements: players.map((p) => p.settlementId),
+    takenSettlements: Array.from(new Set([...players.map((p) => p.settlementId), ...reservedSettlements])),
   };
 }
 
@@ -175,6 +196,7 @@ async function startServer() {
       lastActivityAt: now,
       sharedSaveJson,
       clients: new Map(),
+      reservedSlots: new Map(),
     };
     rooms.set(code, room);
 
@@ -239,14 +261,40 @@ async function startServer() {
           sendSelf({ type: 'error', message: 'Комната не найдена. Проверьте код или создайте новую.' });
           return;
         }
+        pruneExpiredReservations(room);
+        const name = sanitizeName(msg.playerName);
+        const requestedPlayerId =
+          typeof msg.playerId === 'string' && /^[a-zA-Z0-9_-]{4,40}$/.test(msg.playerId)
+            ? msg.playerId
+            : null;
+        let restoredSlot: ReservedSlot | null = null;
+        if (requestedPlayerId && room.reservedSlots.has(requestedPlayerId)) {
+          restoredSlot = room.reservedSlots.get(requestedPlayerId) ?? null;
+        } else {
+          const lowerName = name.toLowerCase();
+          for (const slot of room.reservedSlots.values()) {
+            if (slot.name.toLowerCase() === lowerName) {
+              restoredSlot = slot;
+              break;
+            }
+          }
+        }
+        if (restoredSlot) {
+          room.reservedSlots.delete(restoredSlot.playerId);
+        }
+
         if (room.clients.size >= MAX_ROOM_PLAYERS) {
           sendSelf({ type: 'error', message: 'Комната заполнена (максимум 5 поселений).' });
           return;
         }
 
-        const taken = new Set(Array.from(room.clients.values()).map((c) => c.settlementId));
-        let requestedSettlement =
-          typeof msg.settlementId === 'string' && VALID_SETTLEMENTS.has(msg.settlementId)
+        const taken = new Set<string>([
+          ...Array.from(room.clients.values()).map((c) => c.settlementId),
+          ...Array.from(room.reservedSlots.values()).map((s) => s.settlementId),
+        ]);
+        let requestedSettlement = restoredSlot
+          ? restoredSlot.settlementId
+          : typeof msg.settlementId === 'string' && VALID_SETTLEMENTS.has(msg.settlementId)
             ? msg.settlementId
             : 'player';
 
@@ -259,8 +307,7 @@ async function startServer() {
           requestedSettlement = fallback;
         }
 
-        const playerId = crypto.randomBytes(6).toString('hex');
-        const name = sanitizeName(msg.playerName);
+        const playerId = restoredSlot?.playerId ?? requestedPlayerId ?? crypto.randomBytes(6).toString('hex');
 
         // Leave previous room if re-joining on same socket
         if (activeRoom && activeClient) {
@@ -274,7 +321,7 @@ async function startServer() {
           playerId,
           name,
           settlementId: requestedSettlement,
-          lastState: null,
+          lastState: restoredSlot?.lastState ?? null,
         };
         room.clients.set(playerId, client);
         room.lastActivityAt = Date.now();
@@ -293,6 +340,7 @@ async function startServer() {
           room: getRoomSummary(room),
           sharedSaveJson: room.sharedSaveJson,
           playersStates: existingStates,
+          restoredState: restoredSlot?.lastState ?? null,
         });
 
         broadcastRoom(
@@ -412,8 +460,17 @@ async function startServer() {
 
     ws.on('close', () => {
       if (activeRoom && activeClient) {
+        const now = Date.now();
         activeRoom.clients.delete(activeClient.playerId);
-        activeRoom.lastActivityAt = Date.now();
+        activeRoom.reservedSlots.set(activeClient.playerId, {
+          playerId: activeClient.playerId,
+          name: activeClient.name,
+          settlementId: activeClient.settlementId,
+          lastState: activeClient.lastState,
+          disconnectedAt: now,
+          reservedUntil: now + RECONNECT_GRACE_MS,
+        });
+        activeRoom.lastActivityAt = now;
         broadcastRoom(activeRoom, {
           type: 'player_left',
           playerId: activeClient.playerId,

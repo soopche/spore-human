@@ -16,6 +16,7 @@ import {
 import { CoopSessionConfig, isValidRoomCode, sanitizeRoomCode } from './core/multiplayerTypes';
 import { PlayableSettlementId } from './core/factionsSystem';
 import {
+  CoopReconnectCheckpoint,
   DEFAULT_MQTT_COOP_SETTINGS,
   MqttCoopSessionConfig,
   MqttCoopSettings,
@@ -23,9 +24,11 @@ import {
   MqttRoomStatusSnapshot,
   MqttSettlementRecord,
   buildMqttPlayerMeta,
+  clearCoopReconnectCheckpoint,
   clearMqttCoopSession,
   createDefaultMqttSettlements,
   isValidMqttRoomCode,
+  loadCoopReconnectCheckpoint,
   loadMqttCoopSession,
   normalizeMqttRoomCode,
   saveMqttCoopSession,
@@ -34,7 +37,7 @@ import { CoopLobbyModal } from './components/CoopLobbyModal';
 import { CreatureBuilder } from './components/CreatureBuilder';
 import { SettlementPickerModal } from './components/SettlementPickerModal';
 import { StartScreen } from './components/StartScreen';
-import { WorldScene } from './components/WorldScene';
+import { CoopReconnectRestoreTarget, WorldScene } from './components/WorldScene';
 
 type AppScreen = 'title' | 'editor' | 'world';
 
@@ -92,10 +95,12 @@ export default function App() {
       : null;
     const autoMqttRoomCode = roomFromUrl ?? roomFromDna ?? restoredMqtt?.roomCode ?? null;
     const hadExplicitMqttUrl = Boolean(roomFromUrl || roomFromDna);
+    const bootReconnectCp = autoMqttRoomCode ? loadCoopReconnectCheckpoint(autoMqttRoomCode) : null;
 
     const preferredPlayerName =
       handoff.name ??
       importedFromUrl?.stage1Session?.playerName ??
+      bootReconnectCp?.playerName ??
       restoredMqtt?.playerName ??
       storedSession?.playerName ??
       null;
@@ -103,7 +108,7 @@ export default function App() {
     const preferHostFlag = Boolean(
       handoff.isHost ||
         importedFromUrl?.stage1Session?.isHost ||
-        (!hadExplicitMqttUrl && restoredMqtt?.preferHost)
+        (!hadExplicitMqttUrl && (bootReconnectCp?.preferHost || restoredMqtt?.preferHost))
     );
 
     const initialMqttCoop: MqttCoopSessionConfig | null = autoMqttRoomCode
@@ -112,9 +117,10 @@ export default function App() {
           playerName: preferredPlayerName ?? importedFromUrl?.species ?? 'Вожак',
           preferHost: preferHostFlag,
           playerId:
-            restoredMqtt && restoredMqtt.roomCode === autoMqttRoomCode
+            bootReconnectCp?.playerId ??
+            (restoredMqtt && restoredMqtt.roomCode === autoMqttRoomCode
               ? restoredMqtt.playerId
-              : undefined,
+              : undefined),
         }
       : null;
 
@@ -139,6 +145,7 @@ export default function App() {
       initialTransferBanner,
       urlImportErrorRaw,
       initialMqttCoop,
+      bootReconnectCp,
       hadExplicitMqttUrl,
       restoredMqtt: Boolean(restoredMqtt && !hadExplicitMqttUrl),
       directUrlRoomCode,
@@ -257,6 +264,7 @@ export default function App() {
 
   const [activeSave, setActiveSave] = useState<CreatureSaveData>(() => {
     if (boot.importedFromUrl) return boot.importedFromUrl;
+    if (boot.bootReconnectCp) return boot.bootReconnectCp.save;
     const stored = loadCreatureFromStorage();
     if ((boot.autostart || boot.initialMqttCoop) && stored) return stored;
     return createPresetSave('amphibian');
@@ -285,11 +293,26 @@ export default function App() {
   );
   const [mqttClient, setMqttClient] = useState<MqttRoomClient | null>(null);
   const [mqttStatus, setMqttStatus] = useState<MqttRoomStatusSnapshot | null>(null);
-  const [claimedSettlementId, setClaimedSettlementId] = useState<PlayableSettlementId | null>(null);
+  const [claimedSettlementId, setClaimedSettlementId] = useState<PlayableSettlementId | null>(
+    () => boot.bootReconnectCp?.settlementId ?? null
+  );
   const claimedSettlementRef = useRef<PlayableSettlementId | null>(null);
   claimedSettlementRef.current = claimedSettlementId;
+  const [reconnectRestore, setReconnectRestore] = useState<CoopReconnectRestoreTarget | null>(() =>
+    boot.bootReconnectCp
+      ? {
+          roomCode: boot.bootReconnectCp.roomCode,
+          settlementId: boot.bootReconnectCp.settlementId,
+          playerPos: boot.bootReconnectCp.playerPos,
+          activeVehicleId: boot.bootReconnectCp.activeVehicleId,
+        }
+      : null
+  );
+  const [reconnectCheckpoint, setReconnectCheckpoint] = useState<CoopReconnectCheckpoint | null>(
+    () => loadCoopReconnectCheckpoint()
+  );
   const [settlementPickerOpen, setSettlementPickerOpen] = useState<boolean>(() =>
-    Boolean(boot.initialMqttCoop && !boot.importedFromUrl)
+    Boolean(boot.initialMqttCoop && !boot.importedFromUrl && !boot.bootReconnectCp)
   );
   const [roomSettlements, setRoomSettlements] = useState<MqttSettlementRecord[]>(() =>
     createDefaultMqttSettlements()
@@ -323,9 +346,37 @@ export default function App() {
       playerId: client.playerId,
     });
     setMqttClient(client);
-    setClaimedSettlementId(null);
-    if (screenRef.current === 'world') {
-      setSettlementPickerOpen(true);
+
+    // Check 10-minute reconnect checkpoint for this room: restore city, era, position & full progress automatically!
+    const reconnectCp = loadCoopReconnectCheckpoint(client.roomCode);
+    let pendingReclaimPublished = false;
+
+    if (reconnectCp) {
+      claimedSettlementRef.current = reconnectCp.settlementId;
+      setClaimedSettlementId(reconnectCp.settlementId);
+      setSettlementPickerOpen(false);
+      setReconnectRestore({
+        roomCode: reconnectCp.roomCode,
+        settlementId: reconnectCp.settlementId,
+        playerPos: reconnectCp.playerPos,
+        activeVehicleId: reconnectCp.activeVehicleId,
+      });
+      // Immediately reserve locally (no resetToEra0!) so local scene & HUD know our city right away
+      client.claimSettlement({
+        settlementId: reconnectCp.settlementId,
+        primaryColor: reconnectCp.save.palette.primary,
+        secondaryColor: reconnectCp.save.palette.secondary,
+        eraIndex: reconnectCp.save.eraIndex,
+        eraSubStage: reconnectCp.save.eraSubStage ?? 0,
+        resetToEra0: false,
+      });
+    } else {
+      claimedSettlementRef.current = null;
+      setClaimedSettlementId(null);
+      setReconnectRestore(null);
+      if (screenRef.current === 'world') {
+        setSettlementPickerOpen(true);
+      }
     }
 
     const unsub = client.subscribe({
@@ -333,6 +384,25 @@ export default function App() {
         setMqttStatus(snap);
         setRoomSettlements(snap.settlements);
         setCoopSettings(snap.coopSettings);
+        // Once MQTT finishes connecting, broadcast our restored settlement claim + progress to all peers!
+        if (snap.status === 'connected' && reconnectCp && !pendingReclaimPublished) {
+          pendingReclaimPublished = true;
+          const liveSave = activeSaveRef.current;
+          const ok = client.claimSettlement({
+            settlementId: reconnectCp.settlementId,
+            primaryColor: liveSave.palette.primary,
+            secondaryColor: liveSave.palette.secondary,
+            eraIndex: liveSave.eraIndex,
+            eraSubStage: liveSave.eraSubStage ?? 0,
+            resetToEra0: false,
+          });
+          if (!ok) {
+            // Only if someone else took the slot after 10 minutes expired, open picker as fallback
+            claimedSettlementRef.current = null;
+            setClaimedSettlementId(null);
+            setSettlementPickerOpen(true);
+          }
+        }
       },
       onSettlementsChanged: (list) => {
         setRoomSettlements(list);
@@ -347,7 +417,7 @@ export default function App() {
       client.playerName,
       client.joinedAt,
       client.preferHost,
-      activeSaveRef.current,
+      reconnectCp ? reconnectCp.save : activeSaveRef.current,
       screenRef.current === 'editor',
       claimedSettlementRef.current ?? 'player',
       Boolean(claimedSettlementRef.current)
@@ -355,14 +425,14 @@ export default function App() {
     void client.connect(initialMeta);
 
     const onBeforeUnload = () => {
-      client.disconnect();
+      client.disconnect({ permanent: false });
     };
     window.addEventListener('beforeunload', onBeforeUnload);
 
     return () => {
       window.removeEventListener('beforeunload', onBeforeUnload);
       unsub();
-      client.disconnect();
+      client.disconnect({ permanent: false });
       setMqttClient(null);
       setMqttStatus(null);
     };
@@ -395,12 +465,14 @@ export default function App() {
     activeSave.internalOrgans,
     activeSave.posture,
     activeSave.eraIndex,
+    activeSave.eraSubStage,
   ]);
 
   useEffect(() => {
     if (screen === 'title') {
       document.body.dataset.state = 'title';
       setExistingSave(loadCreatureFromStorage());
+      setReconnectCheckpoint(loadCoopReconnectCheckpoint());
     } else if (screen === 'editor') {
       document.body.dataset.state = 'editor';
     }
@@ -470,26 +542,64 @@ export default function App() {
 
   const handleJoinMqttCoop = useCallback(
     (config: MqttCoopSessionConfig, startInEditor = false) => {
+      const cleanRoom = normalizeMqttRoomCode(config.roomCode);
+      if (!isValidMqttRoomCode(cleanRoom)) return;
+      const cp = loadCoopReconnectCheckpoint(cleanRoom);
       const normalized: MqttCoopSessionConfig = {
-        roomCode: normalizeMqttRoomCode(config.roomCode),
-        playerName: config.playerName.trim() || activeSaveRef.current.species,
-        preferHost: Boolean(config.preferHost),
+        roomCode: cleanRoom,
+        playerName: config.playerName.trim() || cp?.playerName || activeSaveRef.current.species,
+        preferHost: Boolean(config.preferHost || cp?.preferHost),
+        playerId: config.playerId ?? cp?.playerId,
       };
-      if (!isValidMqttRoomCode(normalized.roomCode)) return;
       saveMqttCoopSession(normalized);
       setCoopSession(null);
       setCoopModalOpen(false);
-      setClaimedSettlementId(null);
-      setSettlementPickerOpen(!startInEditor);
-      setMqttCoopConfig(normalized);
-      if (screenRef.current === 'title') {
-        const baseSave = existingSave ?? createPresetSave('amphibian');
-        setActiveSave(baseSave);
+      if (cp) {
+        setActiveSave(cp.save);
+        saveCreatureToStorage(cp.save);
+        setClaimedSettlementId(cp.settlementId);
+        setReconnectRestore({
+          roomCode: cp.roomCode,
+          settlementId: cp.settlementId,
+          playerPos: cp.playerPos,
+          activeVehicleId: cp.activeVehicleId,
+        });
+        setSettlementPickerOpen(false);
+      } else {
+        setClaimedSettlementId(null);
+        setReconnectRestore(null);
+        setSettlementPickerOpen(!startInEditor);
+        if (screenRef.current === 'title') {
+          const baseSave = existingSave ?? createPresetSave('amphibian');
+          setActiveSave(baseSave);
+        }
       }
+      setMqttCoopConfig(normalized);
       setScreen(startInEditor ? 'editor' : 'world');
     },
     [existingSave]
   );
+
+  const handleRejoinCoopCheckpoint = useCallback(
+    (cp: CoopReconnectCheckpoint) => {
+      handleJoinMqttCoop(
+        {
+          roomCode: cp.roomCode,
+          playerName: cp.playerName,
+          preferHost: cp.preferHost,
+          playerId: cp.playerId,
+        },
+        false
+      );
+    },
+    [handleJoinMqttCoop]
+  );
+
+  const handleDismissCoopCheckpoint = useCallback(() => {
+    clearCoopReconnectCheckpoint();
+    setReconnectCheckpoint(null);
+    setReconnectRestore(null);
+  }, []);
 
   const handleEnterWorld = useCallback(
     (finalSave: CreatureSaveData) => {
@@ -584,9 +694,11 @@ export default function App() {
       setActiveSave(currentSave);
     }
     setTransferBanner(null);
+    // Keep CoopReconnectCheckpoint intact so the player can return to their city within 10 minutes from StartScreen!
     clearMqttCoopSession();
     setMqttCoopConfig(null);
     setCoopSession(null);
+    setReconnectCheckpoint(loadCoopReconnectCheckpoint());
     setScreen('title');
   }, []);
 
@@ -613,10 +725,14 @@ export default function App() {
   );
 
   const handleLeaveCoop = useCallback(() => {
+    mqttClient?.disconnect({ permanent: true });
+    clearCoopReconnectCheckpoint();
+    setReconnectCheckpoint(null);
+    setReconnectRestore(null);
     clearMqttCoopSession();
     setMqttCoopConfig(null);
     setCoopSession(null);
-  }, []);
+  }, [mqttClient]);
 
   return (
     <div className="w-screen h-dvh overflow-hidden bg-[#0e2629]">
@@ -626,6 +742,9 @@ export default function App() {
           stage1Url={boot.stage1BackUrl}
           existingSave={existingSave}
           defaultPlayerName={boot.preferredPlayerName ?? existingSave?.species ?? 'Вожак'}
+          reconnectCheckpoint={reconnectCheckpoint}
+          onRejoinCoopCheckpoint={handleRejoinCoopCheckpoint}
+          onDismissCoopCheckpoint={handleDismissCoopCheckpoint}
           onImportDna={handleImportDna}
           onStartAmphibian={handleStartAmphibian}
           onStartScratch={handleStartScratch}
@@ -653,6 +772,8 @@ export default function App() {
           mqttClient={mqttClient}
           mqttStatus={mqttStatus}
           mqttSettlementId={claimedSettlementId}
+          reconnectRestore={reconnectRestore}
+          onReconnectRestored={() => setReconnectRestore(null)}
           settlementPickerOpen={settlementPickerOpen}
           roomSettlements={roomSettlements}
           coopSettings={coopSettings}

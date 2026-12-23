@@ -8,6 +8,7 @@ import {
   Sparkles,
   Plus,
   Play,
+  RotateCcw,
   X,
   Check,
   Users,
@@ -20,9 +21,13 @@ import {
   createPresetSave,
   parseSporeAnalogDna,
 } from '../core/dnaContract';
+import { PLAYABLE_SETTLEMENTS } from '../core/factionsSystem';
 import {
+  CoopReconnectCheckpoint,
   MqttCoopSessionConfig,
+  formatCountdownMmSs,
   generateMqttRoomCode,
+  getRemainingReconnectMs,
   isValidMqttRoomCode,
   normalizeMqttRoomCode,
 } from '../net/mqttRoom';
@@ -41,6 +46,9 @@ interface StartScreenProps {
   stage1Url?: string | null;
   existingSave: CreatureSaveData | null;
   defaultPlayerName?: string;
+  reconnectCheckpoint?: CoopReconnectCheckpoint | null;
+  onRejoinCoopCheckpoint?: (cp: CoopReconnectCheckpoint) => void;
+  onDismissCoopCheckpoint?: () => void;
   onImportDna: (save: CreatureSaveData, summary?: Stage1TransferSummary) => void;
   onStartAmphibian: () => void;
   onStartScratch: () => void;
@@ -68,6 +76,9 @@ export const StartScreen: React.FC<StartScreenProps> = ({
   stage1Url,
   existingSave,
   defaultPlayerName,
+  reconnectCheckpoint,
+  onRejoinCoopCheckpoint,
+  onDismissCoopCheckpoint,
   onImportDna,
   onStartAmphibian,
   onStartScratch,
@@ -82,6 +93,22 @@ export const StartScreen: React.FC<StartScreenProps> = ({
   const [copiedMqttLink, setCopiedMqttLink] = useState(false);
   const [mqttError, setMqttError] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(() => Boolean(document.fullscreenElement));
+  const [reconnectRemainingMs, setReconnectRemainingMs] = useState<number>(() =>
+    getRemainingReconnectMs(reconnectCheckpoint ?? null)
+  );
+
+  useEffect(() => {
+    setReconnectRemainingMs(getRemainingReconnectMs(reconnectCheckpoint ?? null));
+    if (!reconnectCheckpoint) return;
+    const timer = window.setInterval(() => {
+      const rem = getRemainingReconnectMs(reconnectCheckpoint);
+      setReconnectRemainingMs(rem);
+      if (rem <= 0) {
+        onDismissCoopCheckpoint?.();
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [reconnectCheckpoint, onDismissCoopCheckpoint]);
 
   useEffect(() => {
     const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
@@ -387,6 +414,55 @@ export const StartScreen: React.FC<StartScreenProps> = ({
               </button>
             </div>
           )}
+
+          {/* 10-minute Co-op Reconnect Grace Card */}
+          {reconnectCheckpoint && reconnectRemainingMs > 0 && onRejoinCoopCheckpoint && (() => {
+            const settlementMeta = PLAYABLE_SETTLEMENTS.find((s) => s.id === reconnectCheckpoint.settlementId);
+            const settlementName = settlementMeta?.name ?? reconnectCheckpoint.settlementId;
+            return (
+              <div
+                data-testid="coop-reconnect-banner"
+                className="mb-2.5 max-w-md rounded-xl bg-emerald-950/92 border border-emerald-400/55 px-3 py-2.5 shadow-xl"
+              >
+                <div className="flex items-start justify-between gap-2 mb-2">
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-bold text-emerald-200 flex items-center gap-1.5 flex-wrap">
+                      <span>Бронь города в кооперативе #{reconnectCheckpoint.roomCode}</span>
+                      <span
+                        data-testid="coop-reconnect-countdown"
+                        className="rounded bg-emerald-500/25 border border-emerald-300/40 px-1.5 py-0.5 font-mono-num text-[10px] text-amber-200"
+                      >
+                        {formatCountdownMmSs(reconnectRemainingMs)}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-stone-200 truncate mt-0.5">
+                      «{settlementName}» · Эп.{reconnectCheckpoint.save.eraIndex}
+                      {reconnectCheckpoint.save.eraSubStage === 1 ? '★' : ''} · {reconnectCheckpoint.save.dnaPoints} ДНК · прогресс сохранён
+                    </div>
+                  </div>
+                  {onDismissCoopCheckpoint && (
+                    <button
+                      type="button"
+                      aria-label="Сбросить возврат в комнату"
+                      onClick={onDismissCoopCheckpoint}
+                      className="rounded-md p-1 text-stone-400 hover:bg-white/10 hover:text-white cursor-pointer shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  data-testid="rejoin-coop-checkpoint-btn"
+                  onClick={() => onRejoinCoopCheckpoint(reconnectCheckpoint)}
+                  className="w-full flex items-center justify-center gap-2 rounded-lg bg-emerald-400 hover:bg-emerald-300 px-3 py-2 text-xs font-extrabold text-slate-950 shadow cursor-pointer transition"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Вернуться в комнату #{reconnectCheckpoint.roomCode} прямо в свой город</span>
+                </button>
+              </div>
+            );
+          })()}
 
           {/* Solo | Co-op (MQTT) Mode Switch */}
           <div

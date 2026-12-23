@@ -108,8 +108,10 @@ import {
   computeCommanderAttackDamage,
   computeCompassDetectionRange,
   computeEffectiveAllyXpGain,
+  computeEffectiveMaxSquadSize,
   computeEraSquadProgression,
   computeFormationOffset,
+  computeVassalBonusSquadSlots,
   createInitialBatteringRamState,
   getAllyLevelUpgradeCost,
   getAllyMaxLevel,
@@ -227,7 +229,15 @@ import {
   MqttSettlementRecord,
   MqttWorldSnapshot,
   buildMqttPlayerMeta,
+  saveCoopReconnectCheckpoint,
 } from '../net/mqttRoom';
+
+export interface CoopReconnectRestoreTarget {
+  roomCode: string;
+  settlementId: PlayableSettlementId;
+  playerPos: { x: number; y: number; z: number; yaw: number };
+  activeVehicleId: string | null;
+}
 
 interface WorldSceneProps {
   save: CreatureSaveData;
@@ -235,6 +245,8 @@ interface WorldSceneProps {
   mqttClient?: MqttRoomClient | null;
   mqttStatus?: MqttRoomStatusSnapshot | null;
   mqttSettlementId?: PlayableSettlementId | null;
+  reconnectRestore?: CoopReconnectRestoreTarget | null;
+  onReconnectRestored?: () => void;
   settlementPickerOpen?: boolean;
   roomSettlements?: MqttSettlementRecord[];
   coopSettings?: MqttCoopSettings;
@@ -329,6 +341,9 @@ interface FactionWarrior {
 interface BossEntry {
   state: BossRuntimeState;
   rig: BossRig;
+  syncTargetX?: number;
+  syncTargetZ?: number;
+  syncTargetYaw?: number;
 }
 
 interface RemoteSquadUnitVisual {
@@ -355,6 +370,8 @@ interface RemotePlayerVisual {
   metaHash?: string;
   attackAnim?: number;
   isGhost?: boolean;
+  vehicleRig?: VehicleRig | null;
+  vehicleRigId?: VehicleId | null;
   commanderRig?: CreatureRig | null;
   commanderHash?: string;
   commanderPos?: THREE.Vector3;
@@ -494,6 +511,8 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
   mqttClient = null,
   mqttStatus = null,
   mqttSettlementId = null,
+  reconnectRestore = null,
+  onReconnectRestored,
   settlementPickerOpen = false,
   roomSettlements = [],
   coopSettings = DEFAULT_MQTT_COOP_SETTINGS,
@@ -514,6 +533,12 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
   mqttStatusRef.current = mqttStatus;
   const mqttSettlementIdRef = useRef<PlayableSettlementId | null>(mqttSettlementId);
   mqttSettlementIdRef.current = mqttSettlementId;
+  const reconnectRestoreRef = useRef<CoopReconnectRestoreTarget | null>(reconnectRestore);
+  reconnectRestoreRef.current = reconnectRestore;
+  const onReconnectRestoredRef = useRef(onReconnectRestored);
+  onReconnectRestoredRef.current = onReconnectRestored;
+  const onSyncSaveRef = useRef(onSyncSave);
+  onSyncSaveRef.current = onSyncSave;
   const settlementPickerOpenRef = useRef<boolean>(settlementPickerOpen);
   settlementPickerOpenRef.current = settlementPickerOpen;
   const coopSettingsRef = useRef<MqttCoopSettings>(coopSettings);
@@ -652,7 +677,10 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
     eraResearch: save.eraResearch ?? null,
     squadMembers: save.squad.members,
     recruitedCount: save.squad.members.filter((m) => m.recruited).length,
-    maxSquadSize: computeEraSquadProgression(save.eraIndex, save.eraSubStage ?? 0, metrics.core.leadership).maxSquadSize,
+    maxSquadSize: computeEffectiveMaxSquadSize(
+      computeEraSquadProgression(save.eraIndex, save.eraSubStage ?? 0, metrics.core.leadership).maxSquadSize,
+      save.factions
+    ),
     hasCityGuard: computeEraSquadProgression(save.eraIndex, save.eraSubStage ?? 0, metrics.core.leadership).hasCityGuard,
     cityGuardLevel: save.cityGuardLevel ?? 1,
     cityGuardHp: computeCityGuardMaxHp(save.cityGuardLevel ?? 1, save.eraIndex),
@@ -749,7 +777,11 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
     openPendingConquest: (factionId: FactionId) => void;
     sendCoopChat: (text: string) => void;
     shareSaveToRoom: () => void;
-    applyClaimedSettlement: (slotId: PlayableSettlementId, resetToEra0: boolean) => void;
+    applyClaimedSettlement: (
+      slotId: PlayableSettlementId,
+      resetToEra0: boolean,
+      restoreOpts?: { playerPos?: { x: number; y: number; z: number; yaw: number }; activeVehicleId?: string | null }
+    ) => void;
     touchLookDelta: (dx: number, dy: number) => void;
     touchAttack: () => void;
     touchToggleAim: () => void;
@@ -813,16 +845,27 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
     flushSave: () => saveRef.current,
   });
 
-  // React to 1-click Settlement Picker selection without tearing down WebGL!
+  // Track which settlement has already been applied in the active 3D scene
   const prevClaimedRef = useRef<PlayableSettlementId | null>(null);
+  const sceneReadyRef = useRef<boolean>(false);
   useEffect(() => {
     if (!mqttClient || !mqttSettlementId) {
       prevClaimedRef.current = null;
       return;
     }
+    if (!sceneReadyRef.current) return;
     if (prevClaimedRef.current !== mqttSettlementId) {
       prevClaimedRef.current = mqttSettlementId;
-      actionsRef.current.applyClaimedSettlement(mqttSettlementId, true);
+      const pending = reconnectRestoreRef.current;
+      if (pending && pending.roomCode === mqttClient.roomCode && pending.settlementId === mqttSettlementId) {
+        actionsRef.current.applyClaimedSettlement(mqttSettlementId, false, {
+          playerPos: pending.playerPos,
+          activeVehicleId: pending.activeVehicleId,
+        });
+        onReconnectRestoredRef.current?.();
+      } else {
+        actionsRef.current.applyClaimedSettlement(mqttSettlementId, true);
+      }
     }
   }, [mqttClient, mqttSettlementId]);
 
@@ -969,8 +1012,16 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
     let activeVehicleRig: VehicleRig | null = null;
     let vehicleRamCd = 0;
 
-    const getSquadProg = () =>
-      computeEraSquadProgression(state.eraIndex, state.eraSubStage, metricsRef.current.core.leadership);
+    const getSquadProg = () => {
+      const base = computeEraSquadProgression(state.eraIndex, state.eraSubStage, metricsRef.current.core.leadership);
+      const vassalBonus = computeVassalBonusSquadSlots(state.factions);
+      return {
+        ...base,
+        baseMaxSquadSize: base.maxSquadSize,
+        vassalBonusSlots: vassalBonus,
+        maxSquadSize: base.maxSquadSize + vassalBonus,
+      };
+    };
 
     let hudSyncTimer = 1;
     const syncHudQuick = () => {
@@ -2852,6 +2903,85 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       };
     };
 
+    const persistCoopCheckpoint = () => {
+      if (!activeMqtt || !mqttSettlementIdRef.current) return;
+      const snap = buildCurrentSave();
+      saveCoopReconnectCheckpoint({
+        roomCode: activeMqtt.roomCode,
+        playerId: activeMqtt.playerId,
+        playerName: activeMqtt.playerName,
+        preferHost: activeMqtt.preferHost,
+        settlementId: homeSettlementId,
+        playerPos: {
+          x: playerPos.x,
+          y: playerPos.y,
+          z: playerPos.z,
+          yaw: playerYaw,
+        },
+        activeVehicleId: state.activeVehicleId,
+        save: snap,
+      });
+    };
+
+    const broadcastLocalSettlementStage = () => {
+      const snap = buildCurrentSave();
+      saveRef.current = snap;
+      onSyncSaveRef.current(snap);
+      if (activeMqtt) {
+        activeMqtt.updateSettlementProgress({
+          settlementId: homeSettlementId,
+          eraIndex: state.eraIndex,
+          eraSubStage: state.eraSubStage,
+          primaryColor: snap.palette.primary,
+          secondaryColor: snap.palette.secondary,
+        });
+        activeMqtt.publishMeta(
+          buildMqttPlayerMeta(
+            activeMqtt.playerId,
+            activeMqtt.playerName,
+            activeMqtt.joinedAt,
+            activeMqtt.preferHost,
+            snap,
+            false,
+            homeSettlementId,
+            Boolean(mqttSettlementIdRef.current)
+          )
+        );
+        persistCoopCheckpoint();
+      }
+    };
+
+    const applyWorldEscalationToEntities = (
+      esc: ReturnType<typeof computeWorldEscalation>,
+      showNotice: boolean
+    ) => {
+      state.worldEscalationTier = esc.tier;
+      for (const w of wildActors) {
+        const hpFrac = w.maxHp > 0 ? w.hp / w.maxHp : 1;
+        w.escalationTier = esc.tier;
+        w.baseScale = Number((w.origScale * esc.sizeMult).toFixed(3));
+        w.maxHp = Math.round(w.origMaxHp * esc.statMult);
+        w.attackDmg = Math.round(w.origAttackDmg * esc.statMult);
+        w.dnaReward = Math.round(w.origDnaReward * esc.rewardMult);
+        w.xpReward = Math.round(w.origXpReward * esc.rewardMult);
+        if (w.state !== 'ko') {
+          w.hp = Math.max(1, Math.round(w.maxHp * hpFrac));
+          w.root.scale.setScalar(w.baseScale);
+        }
+      }
+      for (const b of bossEntries) {
+        applyBossEscalation(b.state, esc);
+      }
+      if (showNotice && esc.tier > 0) {
+        soundEngine.play('horn');
+        showToast(
+          `Остров стал опаснее (${esc.tier}/8): дикие существа и боссы выросли и усилились на +${esc.tier * 20}% (больше опыта и ДНК)!`,
+          5.0
+        );
+        syncHudQuick();
+      }
+    };
+
     const applyEraUpgrade = (newEra: EraIndex, toastText: string, subStage: EraSubStage = 0) => {
       state.eraIndex = newEra;
       state.eraSubStage = subStage;
@@ -2877,6 +3007,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           rebuildFactionSettlement(f);
         }
       }
+      broadcastLocalSettlementStage();
       spawnParticles(
         new THREE.Vector3(homeCampPos.x, groundHeightAt(homeCampPos.x, homeCampPos.z) + 2, homeCampPos.z),
         30,
@@ -3016,7 +3147,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         target.timer = 6.0;
       }
 
-      if (activeMqtt && !opts?.fromRemoteMqtt && (fromSkill === 'melee' || fromSkill === 'ranged')) {
+      if (activeMqtt && !opts?.fromRemoteMqtt) {
         const isHost = activeMqtt.isHost();
         activeMqtt.publishEvent({
           type: 'enemy_hit',
@@ -3032,6 +3163,9 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           dnaReward: target.dnaReward,
           xpReward: target.xpReward,
         });
+        if (isHost && wasKilled) {
+          scheduleImmediateMqttSnapshot();
+        }
       }
     };
 
@@ -3120,7 +3254,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         }
       }
 
-      if (activeMqtt && !opts?.fromRemoteMqtt && (fromSkill === 'melee' || fromSkill === 'ranged')) {
+      if (activeMqtt && !opts?.fromRemoteMqtt) {
         const isHost = activeMqtt.isHost();
         activeMqtt.publishEvent({
           type: 'enemy_hit',
@@ -3136,6 +3270,9 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           dnaReward: 28,
           xpReward: 36,
         });
+        if (isHost && wasKilled) {
+          scheduleImmediateMqttSnapshot();
+        }
       }
     };
 
@@ -3213,7 +3350,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         );
       }
 
-      if (activeMqtt && !opts?.fromRemoteMqtt && (fromSkill === 'melee' || fromSkill === 'ranged')) {
+      if (activeMqtt && !opts?.fromRemoteMqtt && fromSkill !== 'remote') {
         const isHost = activeMqtt.isHost();
         activeMqtt.publishEvent({
           type: 'enemy_hit',
@@ -3229,6 +3366,9 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           dnaReward: bossDnaReward,
           xpReward: bossXpReward,
         });
+        if (isHost && wasKilled) {
+          scheduleImmediateMqttSnapshot();
+        }
       }
     };
 
@@ -3266,13 +3406,15 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
               const p = new THREE.Vector3(rpState.x, rpState.y, rpState.z);
               rig.root.position.copy(p);
               scene.add(rig.root);
-              remotePlayers.set(rpState.playerId, {
+              const newWsRp: RemotePlayerVisual = {
                 state: rpState,
                 rig,
                 curPos: p.clone(),
                 targetPos: p.clone(),
                 walkPhase: 0,
-              });
+              };
+              syncRemoteVehicleRig(newWsRp);
+              remotePlayers.set(rpState.playerId, newWsRp);
             }
           },
           onRoomState: (room, notice) => {
@@ -3285,6 +3427,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
             if (existing) {
               existing.state = rpState;
               existing.targetPos.set(rpState.x, rpState.y, rpState.z);
+              syncRemoteVehicleRig(existing);
             } else {
               const rig = buildCreatureRig(rpState.palette, rpState.parts, {
                 maxAnisotropy: 2,
@@ -3298,13 +3441,15 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
               const p = new THREE.Vector3(rpState.x, rpState.y, rpState.z);
               rig.root.position.copy(p);
               scene.add(rig.root);
-              remotePlayers.set(rpState.playerId, {
+              const newWsRp: RemotePlayerVisual = {
                 state: rpState,
                 rig,
                 curPos: p.clone(),
                 targetPos: p.clone(),
                 walkPhase: 0,
-              });
+              };
+              syncRemoteVehicleRig(newWsRp);
+              remotePlayers.set(rpState.playerId, newWsRp);
             }
           },
           onPlayerLeft: (pid, name) => {
@@ -3312,6 +3457,11 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
             if (existing) {
               scene.remove(existing.rig.root);
               existing.rig.dispose();
+              if (existing.vehicleRig) {
+                scene.remove(existing.vehicleRig.root);
+                existing.vehicleRig.dispose();
+                existing.vehicleRig = null;
+              }
               remotePlayers.delete(pid);
             }
             if (name) showToast(`${name} вышел из комнаты`, 2.6);
@@ -3349,12 +3499,45 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       client.connect();
     }
 
-    // Helpers for MQTT Remote 3D Creatures (no dynamic shadows for 60 FPS + translucent editor ghost mode)
-    const disableRigShadows = (rig: CreatureRig) => {
-      rig.root.traverse((obj) => {
+    // Helpers for MQTT Remote 3D Creatures & Vehicles (no dynamic shadows for 60 FPS + translucent editor ghost mode)
+    const disableObjectShadows = (root: THREE.Object3D) => {
+      root.traverse((obj) => {
         obj.castShadow = false;
         obj.receiveShadow = false;
       });
+    };
+    const disableRigShadows = (rig: CreatureRig) => {
+      disableObjectShadows(rig.root);
+    };
+    const disposeRemoteVehicleRig = (rp: RemotePlayerVisual) => {
+      if (rp.vehicleRig) {
+        scene.remove(rp.vehicleRig.root);
+        rp.vehicleRig.dispose();
+        rp.vehicleRig = null;
+        rp.vehicleRigId = null;
+      }
+    };
+    const syncRemoteVehicleRig = (rp: RemotePlayerVisual) => {
+      const rawId = rp.state.vehicleId;
+      const validId =
+        !rp.inEditor && rawId && VEHICLES_BY_ID[rawId as VehicleId] ? (rawId as VehicleId) : null;
+      if (!validId) {
+        disposeRemoteVehicleRig(rp);
+        return;
+      }
+      if (rp.vehicleRig && rp.vehicleRigId === validId) return;
+      disposeRemoteVehicleRig(rp);
+      const vRig = buildVehicleRig(validId, rp.state.palette.primary, rp.state.palette.secondary);
+      disableObjectShadows(vRig.root);
+      vRig.root.position.copy(rp.curPos);
+      vRig.root.rotation.y = rp.curYaw ?? rp.state.yaw;
+      scene.add(vRig.root);
+      rp.vehicleRig = vRig;
+      rp.vehicleRigId = validId;
+    };
+    let mqttImmediateSnapPending = false;
+    const scheduleImmediateMqttSnapshot = () => {
+      mqttImmediateSnapPending = true;
     };
 
     const applyRigGhostMode = (rig: CreatureRig, ghost: boolean) => {
@@ -3531,14 +3714,20 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         if (!rec.ownerId) continue;
         // Skip overwriting local player's own settlement from stale snapshots
         if (activeMqtt && rec.ownerId === activeMqtt.playerId && rec.id === homeSettlementId) continue;
-        const sig = `${rec.ownerId}|${rec.eraIndex}|${rec.eraSubStage ?? 0}|${rec.primaryColor}|${rec.secondaryColor}`;
+        const subStage: EraSubStage = rec.eraSubStage === 1 ? 1 : 0;
+        const fac = state.factions.find((f) => f.id === rec.id);
+        if (fac) {
+          fac.eraIndex = rec.eraIndex;
+          fac.eraSubStage = subStage;
+        }
+        const sig = `${rec.ownerId}|${rec.eraIndex}|${subStage}|${rec.primaryColor}|${rec.secondaryColor}`;
         if (syncedSettlementSig.get(rec.id) === sig) continue;
         syncedSettlementSig.set(rec.id, sig);
         despawnBotWarriorsForSettlement(rec.id);
         rebuildSettlementVisualById(
           rec.id,
           rec.eraIndex,
-          rec.eraSubStage ?? 0,
+          subStage,
           rec.primaryColor,
           rec.secondaryColor
         );
@@ -3605,8 +3794,21 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           id: b.state.def.id,
           x: Math.round(b.state.x * 10) / 10,
           z: Math.round(b.state.z * 10) / 10,
+          yaw: Math.round(b.state.yaw * 100) / 100,
           hp: Math.max(0, Math.round(b.state.hp)),
+          maxHp: Math.max(1, Math.round(b.state.maxHp)),
           state: b.state.state,
+          provoked: b.state.provoked,
+          respawnTimer: Math.round(b.state.respawnTimer * 10) / 10,
+          stateTimer: Math.round(b.state.stateTimer * 100) / 100,
+          stateDuration: Math.round(b.state.stateDuration * 100) / 100,
+          telegraphX: Math.round(b.state.telegraphX * 10) / 10,
+          telegraphZ: Math.round(b.state.telegraphZ * 10) / 10,
+          chargeDirX: Math.round(b.state.chargeDirX * 100) / 100,
+          chargeDirZ: Math.round(b.state.chargeDirZ * 100) / 100,
+          chargeStartX: Math.round(b.state.chargeStartX * 10) / 10,
+          chargeStartZ: Math.round(b.state.chargeStartZ * 10) / 10,
+          tier: b.state.escalationTier,
         })),
         wild: wildActors.map((w) => ({
           id: w.id,
@@ -3639,13 +3841,20 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         state.worldEscalationSec = Math.max(state.worldEscalationSec, snap.worldEscalationSec);
         const esc = computeWorldEscalation(state.worldEscalationSec);
         if (esc.tier > state.worldEscalationTier) {
-          state.worldEscalationTier = esc.tier;
+          applyWorldEscalationToEntities(esc, false);
+        }
+      }
+      // Build complete human-claimed set BEFORE syncing bot factions so we NEVER revert a friend's city!
+      const humanClaimed = getAllHumanClaimedSettlementIds();
+      if (Array.isArray(snap.settlements)) {
+        for (const rec of snap.settlements) {
+          if (rec.ownerId) humanClaimed.add(rec.id);
         }
       }
       if (Array.isArray(snap.factions)) {
         for (const sf of snap.factions) {
           const fac = state.factions.find((f) => f.id === sf.id);
-          if (!fac || fac.id === homeSettlementId) continue;
+          if (!fac || fac.id === homeSettlementId || humanClaimed.has(fac.id)) continue;
           const eraChanged = fac.eraIndex !== sf.eraIndex || (fac.eraSubStage ?? 0) !== sf.eraSubStage;
           const relChangedToDestroyed = fac.relation !== 'destroyed' && sf.relation === 'destroyed';
           fac.eraIndex = sf.eraIndex;
@@ -3656,6 +3865,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
             sf.relation === 'hostile' ||
             sf.relation === 'vassal' ||
             sf.relation === 'tributary' ||
+            sf.relation === 'captured' ||
             sf.relation === 'destroyed'
           ) {
             fac.relation = sf.relation;
@@ -3800,15 +4010,88 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         for (const bs of snap.bosses) {
           const entry = bossEntries.find((b) => b.state.def.id === bs.id);
           if (!entry) continue;
+          const prevState = entry.state.state;
+          const prevTelegraphX = entry.state.telegraphX;
+          const prevTelegraphZ = entry.state.telegraphZ;
+          if (typeof bs.tier === 'number' && bs.tier !== entry.state.escalationTier) {
+            applyBossEscalation(entry.state, computeWorldEscalation(bs.tier * 600));
+          }
+          if (typeof bs.maxHp === 'number' && bs.maxHp > 0) {
+            entry.state.maxHp = bs.maxHp;
+          }
           if (bs.state === 'dead' || bs.hp <= 0) {
             entry.state.hp = 0;
             entry.state.state = 'dead';
             entry.state.provoked = false;
+            entry.state.respawnTimer = Math.max(1, bs.respawnTimer ?? 120);
+            entry.rig.root.visible = false;
+            entry.rig.telegraphGroup.visible = false;
           } else {
+            const nextState = bs.state as BossRuntimeState['state'];
+            entry.state.state = nextState;
             entry.state.hp = Math.min(entry.state.maxHp, Math.max(1, bs.hp));
-            if (Math.hypot(entry.state.x - bs.x, entry.state.z - bs.z) > 3.5) {
+            if (typeof bs.provoked === 'boolean') entry.state.provoked = bs.provoked;
+            entry.state.respawnTimer = 0;
+            if (typeof bs.stateTimer === 'number') entry.state.stateTimer = bs.stateTimer;
+            if (typeof bs.stateDuration === 'number') entry.state.stateDuration = bs.stateDuration;
+            if (typeof bs.telegraphX === 'number') entry.state.telegraphX = bs.telegraphX;
+            if (typeof bs.telegraphZ === 'number') entry.state.telegraphZ = bs.telegraphZ;
+            if (typeof bs.chargeDirX === 'number') entry.state.chargeDirX = bs.chargeDirX;
+            if (typeof bs.chargeDirZ === 'number') entry.state.chargeDirZ = bs.chargeDirZ;
+            if (typeof bs.chargeStartX === 'number') entry.state.chargeStartX = bs.chargeStartX;
+            if (typeof bs.chargeStartZ === 'number') entry.state.chargeStartZ = bs.chargeStartZ;
+            entry.syncTargetX = bs.x;
+            entry.syncTargetZ = bs.z;
+            entry.syncTargetYaw = typeof bs.yaw === 'number' ? bs.yaw : entry.state.yaw;
+            const distErr = Math.hypot(entry.state.x - bs.x, entry.state.z - bs.z);
+            if (prevState === 'dead' || distErr > 12) {
               entry.state.x = bs.x;
               entry.state.z = bs.z;
+              if (typeof bs.yaw === 'number') entry.state.yaw = bs.yaw;
+            }
+            if (nextState !== 'charging') {
+              entry.state.chargeHitDone = false;
+            }
+            // Local telegraph alerts & impact checks on Non-host when Host transitions boss attack phases
+            if (prevState !== 'telegraph_boulder' && nextState === 'telegraph_boulder') {
+              if (Math.hypot(playerPos.x - entry.state.x, playerPos.z - entry.state.z) < 55) {
+                soundEngine.playAt('horn', entry.state.x, entry.state.z, playerPos.x, playerPos.z, 44);
+                showToast(`${entry.state.def.name}: валун! Выбегите из красного круга!`, 2.2);
+              }
+            } else if (prevState !== 'telegraph_charge' && nextState === 'telegraph_charge') {
+              if (Math.hypot(playerPos.x - entry.state.x, playerPos.z - entry.state.z) < 55) {
+                soundEngine.playAt('horn', entry.state.x, entry.state.z, playerPos.x, playerPos.z, 44);
+                showToast(`${entry.state.def.name}: таран! Шагните в сторону из полосы!`, 2.2);
+              }
+            } else if (prevState === 'telegraph_boulder' && nextState !== 'telegraph_boulder') {
+              const impY = entry.state.def.isAquatic
+                ? Math.max(groundHeightAt(prevTelegraphX, prevTelegraphZ), WATER_LEVEL) + 0.45
+                : groundHeightAt(prevTelegraphX, prevTelegraphZ) + 0.5;
+              spawnParticles(
+                new THREE.Vector3(prevTelegraphX, impY, prevTelegraphZ),
+                24,
+                entry.state.def.isAquatic ? '#38bdf8' : '#f97316',
+                7.0,
+                1.5
+              );
+              soundEngine.playAt('hit', prevTelegraphX, prevTelegraphZ, playerPos.x, playerPos.z, 44);
+              const distP = Math.hypot(playerPos.x - prevTelegraphX, playerPos.z - prevTelegraphZ);
+              if (distP <= entry.state.def.boulderRadius) {
+                applyPlayerOrVehicleDamage(Math.round(entry.state.def.boulderDamage * (entry.state.damageMult ?? 1)), {
+                  prefix: 'ВАЛУН ',
+                  trauma: 0.48,
+                  color: '#ef4444',
+                  attackKind: 'boss',
+                });
+              }
+            } else if (prevState === 'melee_windup' && nextState !== 'melee_windup') {
+              const distP = Math.hypot(playerPos.x - entry.state.x, playerPos.z - entry.state.z);
+              if (distP <= 5.4 * (entry.state.sizeMult ?? 1)) {
+                applyPlayerOrVehicleDamage(Math.round(entry.state.def.meleeDamage * (entry.state.damageMult ?? 1)), {
+                  trauma: 0.4,
+                  attackKind: 'boss',
+                });
+              }
             }
           }
         }
@@ -3828,15 +4111,14 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
             }
           } else {
             const wasKo = w.state === 'ko';
+            w.koTimer = 0;
+            w.respawnTimer = 0;
+            w.root.scale.setScalar(w.baseScale);
+            w.root.rotation.z = 0;
             if (wasKo) {
               w.state = 'wander';
-              w.koTimer = 0;
-              w.respawnTimer = 0;
-              w.root.scale.setScalar(w.baseScale);
-              w.root.rotation.z = 0;
-              w.root.visible = true;
               w.pos.set(item.x, item.y, item.z);
-            } else if (item.state === 'wander' || item.state === 'chase' || item.state === 'flee') {
+            } else if (item.state === 'wander' || item.state === 'chase' || item.state === 'flee' || item.state === 'windup' || item.state === 'lunge') {
               w.state = item.state;
             }
             w.hp = Math.min(w.maxHp, Math.max(1, item.hp));
@@ -3852,6 +4134,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
               w.pos.lerp(_v1.set(item.x, item.y, item.z), 0.5);
             }
             w.root.position.copy(w.pos);
+            w.root.visible = true;
           }
         }
       }
@@ -4081,13 +4364,15 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
 
       if (existing && existing.metaHash === metaHash) {
         const wasInEditor = Boolean(existing.inEditor);
-        existing.state = nextRpState;
+        const preservedVehicle = liveState ? liveState.vehicleId : existing.state.vehicleId;
+        existing.state = { ...nextRpState, vehicleId: preservedVehicle };
         existing.inEditor = meta.inEditor;
         if (meta.inEditor) existing.targetPos.copy(nestSpot);
         if (existing.isGhost !== meta.inEditor) {
           applyRigGhostMode(existing.rig, meta.inEditor);
           existing.isGhost = meta.inEditor;
         }
+        syncRemoteVehicleRig(existing);
         syncRemoteCommanderRig(existing, meta.commander);
         if (liveState?.squad) syncRemoteSquadFromState(existing, liveState.squad);
         if (!wasInEditor && meta.inEditor) {
@@ -4098,9 +4383,11 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         return;
       }
 
+      const prevVehicleId = liveState ? liveState.vehicleId : existing?.state.vehicleId ?? null;
       if (existing) {
         scene.remove(existing.rig.root);
         existing.rig.dispose();
+        disposeRemoteVehicleRig(existing);
         if (existing.commanderRig) {
           scene.remove(existing.commanderRig.root);
           existing.commanderRig.dispose();
@@ -4122,7 +4409,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       rig.root.position.copy(startPos);
       scene.add(rig.root);
       const nextRp: RemotePlayerVisual = {
-        state: nextRpState,
+        state: { ...nextRpState, vehicleId: prevVehicleId },
         rig,
         curPos: startPos,
         targetPos: targetPos.clone(),
@@ -4135,6 +4422,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         isGhost: meta.inEditor,
         squadRigs: new Map<string, RemoteSquadUnitVisual>(),
       };
+      syncRemoteVehicleRig(nextRp);
       syncRemoteCommanderRig(nextRp, meta.commander);
       if (liveState?.squad) syncRemoteSquadFromState(nextRp, liveState.squad);
       remotePlayers.set(meta.playerId, nextRp);
@@ -4281,6 +4569,9 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       }
 
       mqttUnsub = activeMqtt.subscribe({
+        onSettlementsChanged: (records) => {
+          syncAllRoomSettlementsToScene(records);
+        },
         onPeerMeta: (meta) => {
           upsertMqttRemotePlayer(meta, null);
         },
@@ -4310,6 +4601,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
               applyRigGhostMode(existing.rig, st.inEditor);
               existing.isGhost = st.inEditor;
             }
+            syncRemoteVehicleRig(existing);
             if (st.commander) {
               existing.commanderAlive = st.commander.alive;
               const cy = Math.max(WATER_LEVEL - 0.3, groundHeightAt(st.commander.x, st.commander.z));
@@ -4340,8 +4632,9 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
                 meleeWeaponId: 'melee_claws',
                 rangedWeaponId: 'ranged_stone',
                 eraIndex: st.era,
+                eraSubStage: st.eraSubStage ?? 0,
                 inEditor: st.inEditor,
-                settlementId: 'player',
+                settlementId: st.settlementId ?? 'player',
                 updatedAt: Date.now(),
               },
               st
@@ -4353,6 +4646,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           if (existing) {
             scene.remove(existing.rig.root);
             existing.rig.dispose();
+            disposeRemoteVehicleRig(existing);
             if (existing.commanderRig) {
               scene.remove(existing.commanderRig.root);
               existing.commanderRig.dispose();
@@ -4366,7 +4660,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
             }
             remotePlayers.delete(pid);
           }
-          if (name) showToast(`${name} вышел из комнаты`, 2.6);
+          if (name) showToast(`${name} вышел из комнаты (город сохранён на 10 мин)`, 3.2);
         },
         onHostChanged: (_hostId, isLocalHost) => {
           if (isLocalHost) {
@@ -5667,6 +5961,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       soundEngine.play(craftRes.action === 'crafted' || craftRes.action === 'repaired' ? 'dna' : 'horn');
       spawnParticles(playerPos, 16, '#38bdf8', 5.0, 1.1);
       showToast(craftRes.message, 3.2);
+      persistCoopCheckpoint();
       syncHudQuick();
     };
 
@@ -6411,7 +6706,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         const fac = state.factions.find((f) => f.id === factionId);
         if (!fac) return;
         const sqProg = getSquadProg();
-        const check = canSummonVassalLevy(fac, allies, sqProg.maxSquadSize);
+        const check = canSummonVassalLevy(fac, allies, sqProg.baseMaxSquadSize, state.factions);
         if (!check.ok) {
           showToast(check.reason ?? 'Невозможно призвать бойца сейчас', 3.4);
           return;
@@ -6682,7 +6977,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         mpClient.sendLoadSave(json);
         showToast('Сохранение мира отправлено всем в комнате!', 3.0);
       },
-      applyClaimedSettlement: (slotId, resetToEra0) => {
+      applyClaimedSettlement: (slotId, resetToEra0, restoreOpts) => {
         homeSettlementId = slotId;
         homeSlot = getSettlementSlot(slotId);
         const cx = slotId === 'player' ? NEST_POS.x : homeSlot.posX;
@@ -6707,28 +7002,86 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           syncAllRoomSettlementsToScene(activeMqtt.getSettlements());
         }
 
-        // Spawn player & their squad right outside their own newly claimed settlement!
-        const nextSpawnX = slotId === 'player' ? PLAYER_SPAWN_POS.x : cx - 11.5;
-        const nextSpawnZ = slotId === 'player' ? PLAYER_SPAWN_POS.z : cz + 11.5;
-        playerPos.set(nextSpawnX, groundHeightAt(nextSpawnX, nextSpawnZ), nextSpawnZ);
-        playerVel.set(0, 0, 0);
-        playerRig.root.position.copy(playerPos);
-        for (const a of allies) {
-          const ax = homeCampPos.x + a.homeOffset.x;
-          const az = homeCampPos.z + a.homeOffset.z;
-          a.pos.set(ax, groundHeightAt(ax, az), az);
-          a.rig.root.position.copy(a.pos);
+        if (restoreOpts?.playerPos) {
+          const rx = restoreOpts.playerPos.x;
+          const rz = restoreOpts.playerPos.z;
+          const gy = groundHeightAt(rx, rz);
+          const ry = Number.isFinite(restoreOpts.playerPos.y)
+            ? Math.max(gy, restoreOpts.playerPos.y)
+            : gy;
+          playerPos.set(rx, ry, rz);
+          playerVel.set(0, 0, 0);
+          playerYaw = Number.isFinite(restoreOpts.playerPos.yaw) ? restoreOpts.playerPos.yaw : 0;
+          camYaw = playerYaw - Math.PI;
+          playerRig.root.position.copy(playerPos);
+          playerRig.root.rotation.y = playerYaw;
+          for (const a of allies) {
+            const ax = playerPos.x + a.homeOffset.x * 0.45;
+            const az = playerPos.z + a.homeOffset.z * 0.45;
+            a.pos.set(ax, groundHeightAt(ax, az), az);
+            a.rig.root.position.copy(a.pos);
+          }
+          if (restoreOpts.activeVehicleId && VEHICLES_BY_ID[restoreOpts.activeVehicleId as VehicleId]) {
+            const vId = restoreOpts.activeVehicleId as VehicleId;
+            const vehInst = state.vehicles[vId];
+            if (vehInst?.crafted && vehInst.hp > 0) {
+              mountOrDismountVehicle(vId);
+            }
+          }
+          broadcastLocalSettlementStage();
+          spawnParticles(playerPos.clone().add(new THREE.Vector3(0, 1.5, 0)), 22, '#38bdf8', 5.2, 1.2);
+          soundEngine.play('horn');
+          showToast(
+            `Вы вернулись в «${homeSlot.name}» (Эпоха ${state.eraIndex}${state.eraSubStage === 1 ? ' II' : ''}) — весь прогресс сохранён!`,
+            4.2
+          );
+        } else {
+          // Spawn player & their squad right outside their own newly claimed settlement!
+          const nextSpawnX = slotId === 'player' ? PLAYER_SPAWN_POS.x : cx - 11.5;
+          const nextSpawnZ = slotId === 'player' ? PLAYER_SPAWN_POS.z : cz + 11.5;
+          playerPos.set(nextSpawnX, groundHeightAt(nextSpawnX, nextSpawnZ), nextSpawnZ);
+          playerVel.set(0, 0, 0);
+          playerRig.root.position.copy(playerPos);
+          for (const a of allies) {
+            const ax = homeCampPos.x + a.homeOffset.x;
+            const az = homeCampPos.z + a.homeOffset.z;
+            a.pos.set(ax, groundHeightAt(ax, az), az);
+            a.rig.root.position.copy(a.pos);
+          }
+          camYaw = Math.atan2(playerPos.x - homeCampPos.x, playerPos.z - homeCampPos.z);
+          playerYaw = camYaw + Math.PI;
+          playerRig.root.rotation.y = playerYaw;
+          broadcastLocalSettlementStage();
+          spawnParticles(homeCampPos.clone().add(new THREE.Vector3(0, 1.8, 0)), 22, '#2dd4bf', 5.4, 1.2);
+          soundEngine.play('horn');
+          showToast(
+            resetToEra0
+              ? `Вы заняли «${homeSlot.name}» (Эпоха 0)!`
+              : `Вы вернулись в «${homeSlot.name}» (Эпоха ${state.eraIndex})!`,
+            3.6
+          );
         }
-        camYaw = Math.atan2(playerPos.x - homeCampPos.x, playerPos.z - homeCampPos.z);
-        playerYaw = camYaw + Math.PI;
-        playerRig.root.rotation.y = playerYaw;
-        spawnParticles(homeCampPos.clone().add(new THREE.Vector3(0, 1.8, 0)), 22, '#2dd4bf', 5.4, 1.2);
-        soundEngine.play('horn');
-        showToast(`Вы заняли «${homeSlot.name}» (Эпоха 0)!`, 3.6);
         syncHudQuick();
       },
       flushSave: buildCurrentSave,
     };
+
+    // Scene is ready — immediately apply claimed settlement or 10-min reconnect restore if already present!
+    sceneReadyRef.current = true;
+    if (activeMqtt && mqttSettlementIdRef.current) {
+      const sid = mqttSettlementIdRef.current;
+      prevClaimedRef.current = sid;
+      const pending = reconnectRestoreRef.current;
+      if (pending && pending.roomCode === activeMqtt.roomCode && pending.settlementId === sid) {
+        actionsRef.current.applyClaimedSettlement(sid, false, {
+          playerPos: pending.playerPos,
+          activeVehicleId: pending.activeVehicleId,
+        });
+        onReconnectRestoredRef.current?.();
+      } else {
+        actionsRef.current.applyClaimedSettlement(sid, false);
+      }
+    }
 
     // Input Handling: Natural Free-Look Mouse + Direct LMB Melee / RMB Ranged + M Map / H Focus / V Vehicle
     const keys = new Set<string>();
@@ -6979,10 +7332,22 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
 
     const onContextMenu = (e: MouseEvent) => e.preventDefault();
 
+    const onSaveCheckpointOnLeave = () => {
+      persistCoopCheckpoint();
+    };
+    const onVisibilityCheckpoint = () => {
+      clearInputs();
+      if (document.visibilityState === 'hidden') {
+        persistCoopCheckpoint();
+      }
+    };
+
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', clearInputs);
-    document.addEventListener('visibilitychange', clearInputs);
+    window.addEventListener('beforeunload', onSaveCheckpointOnLeave);
+    window.addEventListener('pagehide', onSaveCheckpointOnLeave);
+    document.addEventListener('visibilitychange', onVisibilityCheckpoint);
     document.addEventListener('pointerlockchange', onPointerLockChange);
     canvasEl.addEventListener('mousedown', onMouseDown);
     window.addEventListener('mousemove', onMouseMove);
@@ -7005,6 +7370,27 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
     }
 
     let autoSaveTimer = 0;
+    let coopCheckpointTimer = 0;
+    const _upAxis = new THREE.Vector3(0, 1, 0);
+
+    const findNearestAlivePlayerPos = (
+      x: number,
+      z: number
+    ): { x: number; y: number; z: number; isLocal: boolean; dist: number } | null => {
+      let best: { x: number; y: number; z: number; isLocal: boolean; dist: number } | null = null;
+      if (!state.respawn.active && state.needs.hp > 0) {
+        const d = Math.hypot(playerPos.x - x, playerPos.z - z);
+        best = { x: playerPos.x, y: playerPos.y, z: playerPos.z, isLocal: true, dist: d };
+      }
+      for (const rp of remotePlayers.values()) {
+        if (rp.inEditor || rp.state.hp <= 0) continue;
+        const d = Math.hypot(rp.curPos.x - x, rp.curPos.z - z);
+        if (!best || d < best.dist) {
+          best = { x: rp.curPos.x, y: rp.curPos.y, z: rp.curPos.z, isLocal: false, dist: d };
+        }
+      }
+      return best;
+    };
 
     const daySky = new THREE.Color('#80cbf5');
     const duskSky = new THREE.Color('#e89968');
@@ -7046,13 +7432,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
             );
             const hadGuardBefore = Boolean(cityGuardActor);
             syncCityGuard();
-            activeMqtt?.updateSettlementProgress({
-              settlementId: homeSettlementId,
-              eraIndex: state.eraIndex,
-              eraSubStage: 1,
-              primaryColor: saveRef.current.palette.primary,
-              secondaryColor: saveRef.current.palette.secondary,
-            });
+            broadcastLocalSettlementStage();
             if (activeMqtt && !coopSettingsRef.current.separateSettlements) {
               activeMqtt.publishEvent({
                 type: 'era_up',
@@ -7523,31 +7903,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         state.worldEscalationSec += dt;
         const esc = computeWorldEscalation(state.worldEscalationSec);
         if (esc.tier !== state.worldEscalationTier) {
-          state.worldEscalationTier = esc.tier;
-          for (const w of wildActors) {
-            const hpFrac = w.maxHp > 0 ? w.hp / w.maxHp : 1;
-            w.escalationTier = esc.tier;
-            w.baseScale = Number((w.origScale * esc.sizeMult).toFixed(3));
-            w.maxHp = Math.round(w.origMaxHp * esc.statMult);
-            w.attackDmg = Math.round(w.origAttackDmg * esc.statMult);
-            w.dnaReward = Math.round(w.origDnaReward * esc.rewardMult);
-            w.xpReward = Math.round(w.origXpReward * esc.rewardMult);
-            if (w.state !== 'ko') {
-              w.hp = Math.max(1, Math.round(w.maxHp * hpFrac));
-              w.root.scale.setScalar(w.baseScale);
-            }
-          }
-          for (const b of bossEntries) {
-            applyBossEscalation(b.state, esc);
-          }
-          if (esc.tier > 0) {
-            soundEngine.play('horn');
-            showToast(
-              `Остров стал опаснее (${esc.tier}/8): дикие существа и боссы выросли и усилились на +${esc.tier * 20}% (больше опыта и ДНК)!`,
-              5.0
-            );
-            syncHudQuick();
-          }
+          applyWorldEscalationToEntities(esc, true);
         }
       }
 
@@ -8201,6 +8557,8 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           mode: moveMode,
           anim: animMode,
           era: state.eraIndex,
+          eraSubStage: state.eraSubStage,
+          settlementId: homeSettlementId,
           vehicleId: state.activeVehicleId,
           inEditor: false,
           commander: localCmd
@@ -8213,10 +8571,16 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
             : null,
           squad: squadPayload,
         });
+        coopCheckpointTimer += dt;
+        if (coopCheckpointTimer >= 3.0) {
+          coopCheckpointTimer = 0;
+          persistCoopCheckpoint();
+        }
         if (activeMqtt.isHost()) {
           mqttSnapshotTimer += dt;
-          if (mqttSnapshotTimer >= 0.85) {
+          if ((mqttImmediateSnapPending && mqttSnapshotTimer >= 0.14) || mqttSnapshotTimer >= 0.4) {
             mqttSnapshotTimer = 0;
+            mqttImmediateSnapPending = false;
             sendMqttWorldSnapshot();
           }
         }
@@ -8256,7 +8620,22 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         const goalYaw = rp.targetYaw ?? rp.state.yaw;
         rp.curYaw = lerpAngle(rp.curYaw ?? goalYaw, goalYaw, lerpK);
         const ghostBob = rp.inEditor ? Math.sin(elapsed * 2.2) * 0.16 : 0;
-        rp.rig.root.position.set(rp.curPos.x, rp.curPos.y + ghostBob, rp.curPos.z);
+        const rpSpeed = stepDist / Math.max(0.016, dt);
+        if (rp.vehicleRig && !rp.inEditor) {
+          rp.vehicleRig.root.visible = true;
+          rp.vehicleRig.root.position.copy(rp.curPos);
+          rp.vehicleRig.root.rotation.y = rp.curYaw;
+          rp.vehicleRig.update(dt, elapsed, rpSpeed, 0);
+          _v2.copy(rp.vehicleRig.seatAnchor).applyAxisAngle(_upAxis, rp.curYaw);
+          rp.rig.root.position.set(
+            rp.curPos.x + _v2.x,
+            rp.curPos.y + _v2.y,
+            rp.curPos.z + _v2.z
+          );
+        } else {
+          if (rp.vehicleRig) rp.vehicleRig.root.visible = false;
+          rp.rig.root.position.set(rp.curPos.x, rp.curPos.y + ghostBob, rp.curPos.z);
+        }
         rp.rig.root.rotation.y = rp.curYaw;
         const remoteDistSq =
           (rp.curPos.x - playerPos.x) * (rp.curPos.x - playerPos.x) +
@@ -9899,15 +10278,55 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         }
       }
 
-      // 5B. UPDATE 3 COLOSSAL SLOW WORLD BOSSES (Passive until provoked, Dodgeable Telegraph Skills!)
+      // 5B. UPDATE 3 COLOSSAL SLOW WORLD BOSSES (Host-Authoritative in Co-op so Spawns, Respawns & Attacks Match!)
       for (const b of bossEntries) {
+        if (isMqttNonHost) {
+          if (b.state.state !== 'dead') {
+            const lerpB = 1 - Math.exp(-8.5 * dt);
+            if (typeof b.syncTargetX === 'number' && typeof b.syncTargetZ === 'number') {
+              b.state.x = THREE.MathUtils.lerp(b.state.x, b.syncTargetX, lerpB);
+              b.state.z = THREE.MathUtils.lerp(b.state.z, b.syncTargetZ, lerpB);
+            }
+            if (typeof b.syncTargetYaw === 'number') {
+              b.state.yaw = lerpAngle(b.state.yaw, b.syncTargetYaw, lerpB);
+            }
+            if (b.state.stateTimer > 0) {
+              b.state.stateTimer = Math.max(0, b.state.stateTimer - dt);
+            }
+            if (b.state.state === 'charging' && !b.state.chargeHitDone) {
+              const distP = Math.hypot(playerPos.x - b.state.x, playerPos.z - b.state.z);
+              if (distP <= b.state.def.chargeWidth * 0.58 + 0.6) {
+                b.state.chargeHitDone = true;
+                applyPlayerOrVehicleDamage(Math.round(b.state.def.chargeDamage * (b.state.damageMult ?? 1)), {
+                  prefix: 'ТАРАН ',
+                  trauma: 0.6,
+                  color: '#ef4444',
+                  attackKind: 'boss',
+                });
+                playerVel.x += b.state.chargeDirX * 9.5;
+                playerVel.z += b.state.chargeDirZ * 9.5;
+              }
+            }
+          }
+          b.rig.update(b.state, elapsed, dt);
+          continue;
+        }
+
+        const prevBossState = b.state.state;
+        const bossTarget = findNearestAlivePlayerPos(b.state.x, b.state.z);
         const res = stepBossAI(
           b.state,
           dt,
-          playerPos.x,
-          playerPos.z,
-          gameStateRef.current === 'playing' && !state.respawn.active && state.needs.hp > 0
+          bossTarget ? bossTarget.x : playerPos.x,
+          bossTarget ? bossTarget.z : playerPos.z,
+          gameStateRef.current === 'playing' && Boolean(bossTarget)
         );
+        if (
+          activeMqtt &&
+          (prevBossState !== b.state.state || res.telegraphStarted || res.staggeredStarted || res.boulderImpact)
+        ) {
+          scheduleImmediateMqttSnapshot();
+        }
 
         if (res.telegraphStarted === 'boulder') {
           soundEngine.playAt('horn', b.state.x, b.state.z, playerPos.x, playerPos.z, 44);
@@ -9994,6 +10413,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
                 w.root.scale.setScalar(w.baseScale);
                 w.root.rotation.z = 0;
                 w.root.visible = true;
+                if (activeMqtt) scheduleImmediateMqttSnapshot();
               }
             }
           }
@@ -10070,18 +10490,23 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           w.archetype === 'reef_shark' ||
           w.archetype === 'abyssal_eel' ||
           w.archetype === 'sea_ray';
-        if (state.respawn.active && (w.state === 'chase' || w.state === 'windup' || w.state === 'lunge')) {
+        const nearestWildTarget = findNearestAlivePlayerPos(w.pos.x, w.pos.z);
+        const wildTargetX = nearestWildTarget ? nearestWildTarget.x : playerPos.x;
+        const wildTargetY = nearestWildTarget ? nearestWildTarget.y : playerPos.y;
+        const wildTargetZ = nearestWildTarget ? nearestWildTarget.z : playerPos.z;
+        const distWildTarget = nearestWildTarget ? nearestWildTarget.dist : distPlayer;
+        if (!nearestWildTarget && (w.state === 'chase' || w.state === 'windup' || w.state === 'lunge')) {
           w.state = 'wander';
           w.timer = 2.4;
           w.root.scale.setScalar(w.baseScale);
         }
-        const playerInWater = playerPos.y <= WATER_LEVEL + 0.9 || groundHeightAt(playerPos.x, playerPos.z) < 0.25;
+        const targetInWater = wildTargetY <= WATER_LEVEL + 0.9 || groundHeightAt(wildTargetX, wildTargetZ) < 0.25;
         const aggroDist = w.isFlying ? 22 : w.isSpitter ? 19 : 14 + w.baseScale * 3;
         if (
-          !state.respawn.active &&
+          nearestWildTarget &&
           isPredator &&
-          (!w.isAquatic || playerInWater) &&
-          distPlayer < aggroDist &&
+          (!w.isAquatic || targetInWater) &&
+          distWildTarget < aggroDist &&
           w.state === 'wander'
         ) {
           w.state = 'chase';
@@ -10103,7 +10528,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         w.spitCd = Math.max(0, w.spitCd - dt);
         let moveSpd = 0;
         const hitRange = w.isFlying ? 2.8 + w.baseScale * 0.9 : 2.1 + w.baseScale * 0.95;
-        const horizDistPlayer = Math.hypot(playerPos.x - w.pos.x, playerPos.z - w.pos.z);
+        const horizDistTarget = Math.hypot(wildTargetX - w.pos.x, wildTargetZ - w.pos.z);
 
         if (w.state === 'wander') {
           if (w.timer <= 0) {
@@ -10117,29 +10542,29 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           w.pos.x += Math.sin(w.yaw) * moveSpd * dt;
           w.pos.z += Math.cos(w.yaw) * moveSpd * dt;
         } else if (w.state === 'flee') {
-          w.yaw = Math.atan2(w.pos.x - playerPos.x, w.pos.z - playerPos.z);
+          w.yaw = Math.atan2(w.pos.x - wildTargetX, w.pos.z - wildTargetZ);
           moveSpd = 3.15 * w.speedMult;
           w.pos.x += Math.sin(w.yaw) * moveSpd * dt;
           w.pos.z += Math.cos(w.yaw) * moveSpd * dt;
-          if (w.timer <= 0 || distPlayer > 24) {
+          if (w.timer <= 0 || distWildTarget > 24) {
             w.state = 'wander';
             w.timer = 2.4;
           }
         } else if (w.state === 'chase') {
-          w.yaw = Math.atan2(playerPos.x - w.pos.x, playerPos.z - w.pos.z);
-          if (w.isSpitter && distPlayer <= 18.5 && distPlayer >= 4.2 && w.spitCd <= 0) {
+          w.yaw = Math.atan2(wildTargetX - w.pos.x, wildTargetZ - w.pos.z);
+          if (w.isSpitter && distWildTarget <= 18.5 && distWildTarget >= 4.2 && w.spitCd <= 0) {
             // Ranged spitter winds up and spits an acid projectile!
             w.state = 'windup';
             w.timer = 0.65;
-          } else if (w.isSpitter && distPlayer < 6.0) {
+          } else if (w.isSpitter && distWildTarget < 6.0) {
             // Spitter backs off gently to keep standoff range
             moveSpd = 1.65 * w.speedMult;
             w.pos.x -= Math.sin(w.yaw) * moveSpd * dt;
             w.pos.z -= Math.cos(w.yaw) * moveSpd * dt;
-          } else if ((w.isFlying ? horizDistPlayer < hitRange + 0.6 : distPlayer < hitRange)) {
+          } else if ((w.isFlying ? horizDistTarget < hitRange + 0.6 : distWildTarget < hitRange)) {
             w.state = 'windup';
             w.timer = 0.85 + (w.baseScale > 1.5 ? 0.25 : 0);
-          } else if (distPlayer > 34 || w.timer <= 0) {
+          } else if (distWildTarget > 34 || w.timer <= 0) {
             w.state = 'wander';
             w.timer = 2.8;
           } else {
@@ -10148,17 +10573,17 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
             w.pos.z += Math.cos(w.yaw) * moveSpd * dt;
           }
         } else if (w.state === 'windup') {
-          w.yaw = Math.atan2(playerPos.x - w.pos.x, playerPos.z - w.pos.z);
+          w.yaw = Math.atan2(wildTargetX - w.pos.x, wildTargetZ - w.pos.z);
           w.root.scale.set(w.baseScale * 1.12, w.baseScale * 0.86, w.baseScale * 1.12);
           if (w.timer <= 0) {
             w.root.scale.setScalar(w.baseScale);
             w.state = 'lunge';
             w.timer = w.isSpitter ? 0.55 : 0.65;
-            if (w.isSpitter && distPlayer > hitRange) {
-              // Launch visible acid spit projectile at player!
+            if (w.isSpitter && distWildTarget > hitRange) {
+              // Launch visible acid spit projectile at nearest target!
               w.spitCd = 2.6;
               const spitOrigin = w.pos.clone().add(new THREE.Vector3(0, 1.05 * w.baseScale, 0));
-              const aimTarget = playerPos.clone().add(new THREE.Vector3(0, 0.9, 0));
+              const aimTarget = new THREE.Vector3(wildTargetX, wildTargetY + 0.9, wildTargetZ);
               const spitVel = computeAimLaunchVelocity(spitOrigin, aimTarget, 22, 5.5, 0.04);
               fireProjectile(
                 spitOrigin,
@@ -10171,7 +10596,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
               );
               spawnParticles(spitOrigin, 6, '#bef264', 2.8, 0.65);
               soundEngine.playAt('throw', w.pos.x, w.pos.z, playerPos.x, playerPos.z, 26);
-            } else if ((w.isFlying ? horizDistPlayer < hitRange + 1.1 && Math.abs(playerPos.y - w.pos.y) < 3.4 : distPlayer < hitRange + 0.8)) {
+            } else if ((w.isFlying ? Math.hypot(playerPos.x - w.pos.x, playerPos.z - w.pos.z) < hitRange + 1.1 && Math.abs(playerPos.y - w.pos.y) < 3.4 : distPlayer < hitRange + 0.8)) {
               applyPlayerOrVehicleDamage(w.attackDmg, {
                 trauma: w.baseScale > 1.5 ? 0.42 : 0.26,
                 attackKind: 'melee',
@@ -10242,7 +10667,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           const swoopY =
             w.state === 'windup' || w.state === 'lunge'
               ? Math.max(Math.max(WATER_LEVEL + 0.8, wgY + 1.2), playerPos.y + 0.7)
-              : w.state === 'chase' && horizDistPlayer < 12
+              : w.state === 'chase' && distPlayer < 12
                 ? Math.max(Math.max(WATER_LEVEL + 1.4, wgY + 2.2), playerPos.y + 1.9)
                 : Math.max(WATER_LEVEL + 2.6, wgY + w.flightAltitude) + Math.sin(elapsed * 2.2 + w.walkPhase) * 0.55;
           w.pos.y = THREE.MathUtils.lerp(w.pos.y, swoopY, 1 - Math.exp(-3.4 * dt));
@@ -11125,10 +11550,14 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       loop.stop();
       saveCreatureToStorage(buildCurrentSave());
 
+      sceneReadyRef.current = false;
+      persistCoopCheckpoint();
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', clearInputs);
-      document.removeEventListener('visibilitychange', clearInputs);
+      window.removeEventListener('beforeunload', onSaveCheckpointOnLeave);
+      window.removeEventListener('pagehide', onSaveCheckpointOnLeave);
+      document.removeEventListener('visibilitychange', onVisibilityCheckpoint);
       document.removeEventListener('pointerlockchange', onPointerLockChange);
       canvasEl.removeEventListener('mousedown', onMouseDown);
       window.removeEventListener('mousemove', onMouseMove);
@@ -11142,6 +11571,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       for (const rp of remotePlayers.values()) {
         scene.remove(rp.rig.root);
         rp.rig.dispose();
+        disposeRemoteVehicleRig(rp);
         if (rp.commanderRig) {
           scene.remove(rp.commanderRig.root);
           rp.commanderRig.dispose();

@@ -91,6 +91,7 @@ import {
   TacticalPingKind,
   canSummonVassalLevy,
   computeTributePayout,
+  computeVassalBonusSquadSlots,
   evaluateDiplomacyAccess,
   getAllyLevelUpgradeCost,
   getAllyMaxLevel,
@@ -3185,21 +3186,24 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   {access.reason}
                 </p>
 
-                {/* Vassal / Allied Kingdom Borrowed Warrior Levy (Max 1 per kingdom, keeps upgrades on return!) */}
+                {/* Vassal / Allied Kingdom Borrowed Warrior Levy (Max 1 per kingdom, +1 bonus slot over base squad cap for vassals!) */}
                 {access.canSummonVassalLevy && (() => {
+                  const vassalBonus = computeVassalBonusSquadSlots(hud.factions);
+                  const baseMaxSquad = Math.max(0, hud.maxSquadSize - vassalBonus);
                   const levyCheck = canSummonVassalLevy(
                     activeDiplomacyFaction,
                     hud.squadMembers,
-                    hud.maxSquadSize
+                    baseMaxSquad,
+                    hud.factions
                   );
                   return (
                     <div className="rounded-xl bg-teal-500/12 border border-teal-400/40 p-3 flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <div className="text-xs font-bold text-teal-200">
-                          Призвать воина королевства в отряд (макс. 1)
+                          Призвать воина королевства в отряд (макс. 1{activeDiplomacyFaction.relation === 'vassal' ? ' · +1 слот сверх лимита' : ''})
                         </div>
                         <div className="text-[10px] text-stone-300">
-                          Берёт 1 бойца из гарнизона ({activeDiplomacyFaction.garrisonSize}/6). После конца вассалитета или смены стороны он вернётся домой с полученной прокачкой!
+                          Берёт 1 бойца из гарнизона ({activeDiplomacyFaction.garrisonSize}/6){activeDiplomacyFaction.relation === 'vassal' ? ' сверх базового лимита отряда' : ''}. После конца вассалитета или смены стороны он вернётся домой с полученной прокачкой!
                         </div>
                       </div>
                       <button

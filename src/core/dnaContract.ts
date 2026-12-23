@@ -1301,7 +1301,7 @@ export function parseSporeAnalogDna(
       command: cmd,
       formation,
       combatStance,
-      members: squadObj.members.slice(0, 6).map((m, idx) => {
+      members: squadObj.members.slice(0, 12).map((m, idx) => {
         const mr = (m && typeof m === 'object' ? m : {}) as Record<string, unknown>;
         const validOriginIds: FactionId[] = ['neutral_trade', 'aggressive_raider', 'forest_hunters', 'iron_bastion'];
         const customColor =

@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, Copy, Crown, MapPin, Settings2, Shield, Swords, Users, X } from 'lucide-react';
 import { PLAYABLE_SETTLEMENTS, PlayableSettlementId } from '../core/factionsSystem';
-import { MqttCoopSettings, MqttSettlementRecord } from '../net/mqttRoom';
+import { MqttCoopSettings, MqttSettlementRecord, formatCountdownMmSs } from '../net/mqttRoom';
 import { NEST_POS, WORLD_PLAY_RADIUS } from '../three/terrain';
 import { MAP_PX, getBiomeBaseCanvas } from './WorldMapModal';
 
@@ -38,6 +38,14 @@ export const SettlementPickerModal: React.FC<SettlementPickerModalProps> = ({
   const [hoveredId, setHoveredId] = useState<PlayableSettlementId | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [nowTs, setNowTs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (!open) return;
+    setNowTs(Date.now());
+    const id = window.setInterval(() => setNowTs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [open]);
 
   useEffect(() => {
     if (!open || !canvasRef.current) return;
@@ -201,7 +209,17 @@ export const SettlementPickerModal: React.FC<SettlementPickerModalProps> = ({
               const leftPct = toPct(wx);
               const topPct = toPct(wz);
               const rec = recById.get(slot.id);
-              const occupiedByOther = Boolean(rec?.ownerId && rec.ownerId !== localPlayerId);
+              const reservationExpired = Boolean(rec?.reservedUntil != null && rec.reservedUntil <= nowTs);
+              const isReservedOffline = Boolean(
+                rec?.ownerId &&
+                  rec.ownerId !== localPlayerId &&
+                  rec.disconnectedAt != null &&
+                  rec.reservedUntil != null &&
+                  rec.reservedUntil > nowTs
+              );
+              const occupiedByOther = Boolean(
+                rec?.ownerId && rec.ownerId !== localPlayerId && !reservationExpired
+              );
               const isMine = currentSettlementId === slot.id || rec?.ownerId === localPlayerId;
 
               return (
@@ -222,11 +240,13 @@ export const SettlementPickerModal: React.FC<SettlementPickerModalProps> = ({
                 >
                   <span
                     className={`relative flex items-center justify-center w-7 h-7 rounded-full border-2 shadow-lg transition-transform ${
-                      occupiedByOther
-                        ? 'bg-sky-600/90 border-sky-200 text-white opacity-90'
-                        : isMine
-                          ? 'bg-teal-400 border-white text-slate-950 scale-110'
-                          : 'bg-amber-400 hover:bg-emerald-400 border-slate-950 text-slate-950 group-hover:scale-125'
+                      isReservedOffline
+                        ? 'bg-amber-600/85 border-amber-200 text-white opacity-90'
+                        : occupiedByOther
+                          ? 'bg-sky-600/90 border-sky-200 text-white opacity-90'
+                          : isMine
+                            ? 'bg-teal-400 border-white text-slate-950 scale-110'
+                            : 'bg-amber-400 hover:bg-emerald-400 border-slate-950 text-slate-950 group-hover:scale-125'
                     }`}
                   >
                     {occupiedByOther ? (
@@ -239,22 +259,26 @@ export const SettlementPickerModal: React.FC<SettlementPickerModalProps> = ({
                   </span>
                   <span
                     className={`mt-0.5 px-1.5 py-0.5 rounded-md text-[9px] leading-tight font-bold whitespace-nowrap shadow-md border ${
-                      occupiedByOther
-                        ? 'bg-sky-950/92 border-sky-300/60 text-sky-100'
-                        : isMine
-                          ? 'bg-teal-950/95 border-teal-300/70 text-teal-100'
-                          : 'bg-[#07181e]/92 border-amber-300/60 text-amber-100 group-hover:bg-emerald-950 group-hover:border-emerald-300 group-hover:text-emerald-100'
+                      isReservedOffline
+                        ? 'bg-amber-950/95 border-amber-300/60 text-amber-100'
+                        : occupiedByOther
+                          ? 'bg-sky-950/92 border-sky-300/60 text-sky-100'
+                          : isMine
+                            ? 'bg-teal-950/95 border-teal-300/70 text-teal-100'
+                            : 'bg-[#07181e]/92 border-amber-300/60 text-amber-100 group-hover:bg-emerald-950 group-hover:border-emerald-300 group-hover:text-emerald-100'
                     }`}
                   >
-                    {occupiedByOther
-                      ? `${rec?.ownerName ?? 'Игрок'} · Эп.${rec?.eraIndex ?? 0}`
-                      : slot.id === 'player'
-                        ? 'Бухта'
-                        : slot.id === 'iron_bastion'
-                          ? 'Бастион'
-                          : slot.id === 'forest_hunters'
-                            ? 'Крона'
-                            : slot.name}
+                    {isReservedOffline
+                      ? `⏳ ${rec?.ownerName ?? 'Игрок'} · ${formatCountdownMmSs((rec?.reservedUntil ?? nowTs) - nowTs)}`
+                      : occupiedByOther
+                        ? `${rec?.ownerName ?? 'Игрок'} · Эп.${rec?.eraIndex ?? 0}`
+                        : slot.id === 'player'
+                          ? 'Бухта'
+                          : slot.id === 'iron_bastion'
+                            ? 'Бастион'
+                            : slot.id === 'forest_hunters'
+                              ? 'Крона'
+                              : slot.name}
                   </span>
                 </button>
               );
@@ -268,7 +292,17 @@ export const SettlementPickerModal: React.FC<SettlementPickerModalProps> = ({
             </div>
             {PLAYABLE_SETTLEMENTS.map((slot) => {
               const rec = recById.get(slot.id);
-              const occupiedByOther = Boolean(rec?.ownerId && rec.ownerId !== localPlayerId);
+              const reservationExpired = Boolean(rec?.reservedUntil != null && rec.reservedUntil <= nowTs);
+              const isReservedOffline = Boolean(
+                rec?.ownerId &&
+                  rec.ownerId !== localPlayerId &&
+                  rec.disconnectedAt != null &&
+                  rec.reservedUntil != null &&
+                  rec.reservedUntil > nowTs
+              );
+              const occupiedByOther = Boolean(
+                rec?.ownerId && rec.ownerId !== localPlayerId && !reservationExpired
+              );
               const isMine = currentSettlementId === slot.id || rec?.ownerId === localPlayerId;
               const isHovered = hoveredId === slot.id;
               return (
@@ -295,11 +329,15 @@ export const SettlementPickerModal: React.FC<SettlementPickerModalProps> = ({
                     <span className="flex items-center gap-1.5 text-xs font-bold truncate">
                       <span
                         className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/30"
-                        style={{ backgroundColor: occupiedByOther ? '#38bdf8' : slot.primaryColor }}
+                        style={{ backgroundColor: isReservedOffline ? '#f59e0b' : occupiedByOther ? '#38bdf8' : slot.primaryColor }}
                       />
                       <span className="truncate">{slot.name}</span>
                     </span>
-                    {occupiedByOther ? (
+                    {isReservedOffline ? (
+                      <span className="shrink-0 rounded bg-amber-500/25 px-1.5 py-0.5 text-[9px] font-bold text-amber-200 font-mono-num">
+                        ⏳ {rec?.ownerName ?? 'Игрок'} · {formatCountdownMmSs((rec?.reservedUntil ?? nowTs) - nowTs)}
+                      </span>
+                    ) : occupiedByOther ? (
                       <span className="shrink-0 rounded bg-sky-500/25 px-1.5 py-0.5 text-[9px] font-bold text-sky-200">
                         👑 {rec?.ownerName ?? 'Игрок'} · Эп.{rec?.eraIndex ?? 0}
                       </span>
@@ -323,8 +361,12 @@ export const SettlementPickerModal: React.FC<SettlementPickerModalProps> = ({
             {hoveredSlot && (
               <div className="rounded-xl bg-white/5 border border-white/10 p-2 text-[10px] text-stone-300 leading-snug">
                 <span className="font-bold text-amber-200">{hoveredSlot.name}: </span>
-                {hoveredRec?.ownerId && hoveredRec.ownerId !== localPlayerId
-                  ? `Занято игроком ${hoveredRec.ownerName} (Эпоха ${hoveredRec.eraIndex}). Выберите другое поселение.`
+                {hoveredRec?.ownerId &&
+                hoveredRec.ownerId !== localPlayerId &&
+                !(hoveredRec.reservedUntil != null && hoveredRec.reservedUntil <= nowTs)
+                  ? hoveredRec.disconnectedAt != null && hoveredRec.reservedUntil != null
+                    ? `Забронировано за отключившимся игроком ${hoveredRec.ownerName} ещё на ${formatCountdownMmSs(hoveredRec.reservedUntil - nowTs)} (Эп.${hoveredRec.eraIndex}).`
+                    : `Занято игроком ${hoveredRec.ownerName} (Эпоха ${hoveredRec.eraIndex}). Выберите другое поселение.`
                   : `${hoveredSlot.description} При выборе боты исчезнут, а лагерь начнёт с Эпохи 0.`}
               </div>
             )}

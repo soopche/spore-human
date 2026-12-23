@@ -4,6 +4,7 @@ import {
   CreaturePalette,
   CreatureSaveData,
   normalizeAppearance,
+  parseSporeAnalogDna,
   syncPaletteWithAppearance,
 } from '../core/dnaContract';
 import { CampResources, EraIndex, EraSubStage } from '../core/erasCatalog';
@@ -28,7 +29,9 @@ export const MQTT_MAX_PLAYERS = 4;
 export const MQTT_CONNECT_TIMEOUT_MS = 5000;
 export const MQTT_STATE_SEND_INTERVAL_MS = 90; // ~11.1 Hz (smooth interpolation with lower broker/JSON overhead)
 export const MQTT_PEER_STALE_MS = 8500;
+export const COOP_RECONNECT_GRACE_MS = 10 * 60 * 1000; // 10 minutes to return to your city & full progress
 export const MQTT_COOP_SESSION_KEY = 'evo_shore_mqtt_coop_session_v1';
+export const COOP_RECONNECT_CHECKPOINT_KEY = 'evo_shore_coop_reconnect_v1';
 
 export const MAX_MQTT_PAYLOAD_BYTES = 96_000;
 
@@ -130,6 +133,21 @@ export interface MqttSettlementRecord {
   secondaryColor: string;
   eraIndex: EraIndex;
   eraSubStage: EraSubStage;
+  disconnectedAt?: number | null;
+  reservedUntil?: number | null;
+}
+
+export interface CoopReconnectCheckpoint {
+  roomCode: string;
+  playerId: string;
+  playerName: string;
+  preferHost: boolean;
+  settlementId: PlayableSettlementId;
+  playerPos: { x: number; y: number; z: number; yaw: number };
+  activeVehicleId: string | null;
+  save: CreatureSaveData;
+  savedAt: number;
+  expiresAt: number;
 }
 
 export interface MqttPlayerState {
@@ -143,6 +161,8 @@ export interface MqttPlayerState {
   mode: MqttMoveMode;
   anim: MqttAnimMode;
   era: EraIndex;
+  eraSubStage?: EraSubStage;
+  settlementId?: PlayableSettlementId;
   vehicleId: string | null;
   inEditor: boolean;
   commander?: MqttCommanderState | null;
@@ -163,8 +183,21 @@ export interface MqttBossSnapshotItem {
   id: string;
   x: number;
   z: number;
+  yaw?: number;
   hp: number;
+  maxHp?: number;
   state: string;
+  provoked?: boolean;
+  respawnTimer?: number;
+  stateTimer?: number;
+  stateDuration?: number;
+  telegraphX?: number;
+  telegraphZ?: number;
+  chargeDirX?: number;
+  chargeDirZ?: number;
+  chargeStartX?: number;
+  chargeStartZ?: number;
+  tier?: number;
 }
 
 export interface MqttFactionWallDelta {
@@ -236,6 +269,7 @@ export type MqttRoomEvent =
       type: 'bye';
       fromId: string;
       name: string;
+      permanent?: boolean;
       ts: number;
     }
   | {
@@ -574,6 +608,8 @@ export function createDefaultMqttSettlements(): MqttSettlementRecord[] {
     secondaryColor: slot.secondaryColor,
     eraIndex: slot.id === 'player' ? 0 : 1,
     eraSubStage: 0,
+    disconnectedAt: null,
+    reservedUntil: null,
   }));
 }
 
@@ -588,14 +624,30 @@ export function applySettlementClaim(
     eraIndex: EraIndex;
     eraSubStage: EraSubStage;
     resetToEra0: boolean;
-  }
+  },
+  now = Date.now()
 ): { next: MqttSettlementRecord[]; accepted: boolean } {
   const target = settlements.find((s) => s.id === claim.settlementId);
   if (!target) return { next: settlements, accepted: false };
-  // Prevent overwriting a settlement already occupied by another human player
+
+  const cleanClaimName = sanitizePlayerName(claim.ownerName);
+  // Prevent overwriting a settlement occupied by another connected player or reserved within the 10-min grace window
   if (target.ownerId && target.ownerId !== claim.ownerId) {
-    return { next: settlements, accepted: false };
+    const reservationExpired =
+      typeof target.reservedUntil === 'number' &&
+      Number.isFinite(target.reservedUntil) &&
+      target.reservedUntil <= now;
+    const isReturningReservedOwner =
+      typeof target.disconnectedAt === 'number' &&
+      typeof target.reservedUntil === 'number' &&
+      target.reservedUntil > now &&
+      typeof target.ownerName === 'string' &&
+      sanitizePlayerName(target.ownerName).toLowerCase() === cleanClaimName.toLowerCase();
+    if (!reservationExpired && !isReturningReservedOwner) {
+      return { next: settlements, accepted: false };
+    }
   }
+
   const next = settlements.map((s) => {
     // Release any previous settlement held by this same player
     if (s.ownerId === claim.ownerId && s.id !== claim.settlementId) {
@@ -608,22 +660,78 @@ export function applySettlementClaim(
         secondaryColor: def?.secondaryColor ?? s.secondaryColor,
         eraIndex: (s.id === 'player' ? 0 : 1) as EraIndex,
         eraSubStage: 0 as EraSubStage,
+        disconnectedAt: null,
+        reservedUntil: null,
       };
     }
     if (s.id === claim.settlementId) {
       return {
         ...s,
         ownerId: claim.ownerId,
-        ownerName: sanitizePlayerName(claim.ownerName),
+        ownerName: cleanClaimName,
         primaryColor: isSafeHex(claim.primaryColor, s.primaryColor),
         secondaryColor: isSafeHex(claim.secondaryColor, s.secondaryColor),
         eraIndex: (claim.resetToEra0 ? 0 : claim.eraIndex) as EraIndex,
         eraSubStage: (claim.resetToEra0 ? 0 : claim.eraSubStage) as EraSubStage,
+        disconnectedAt: null,
+        reservedUntil: null,
       };
     }
     return s;
   });
   return { next, accepted: true };
+}
+
+export function markSettlementDisconnected(
+  settlements: MqttSettlementRecord[],
+  playerId: string,
+  now = Date.now(),
+  graceMs = COOP_RECONNECT_GRACE_MS
+): MqttSettlementRecord[] {
+  return settlements.map((s) => {
+    if (s.ownerId !== playerId) return s;
+    const disconnectedAt = typeof s.disconnectedAt === 'number' ? s.disconnectedAt : now;
+    const reservedUntil =
+      typeof s.reservedUntil === 'number' && s.reservedUntil > now
+        ? s.reservedUntil
+        : disconnectedAt + graceMs;
+    return {
+      ...s,
+      disconnectedAt,
+      reservedUntil,
+    };
+  });
+}
+
+export function pruneExpiredSettlementReservations(
+  settlements: MqttSettlementRecord[],
+  now = Date.now()
+): { next: MqttSettlementRecord[]; changed: boolean } {
+  let changed = false;
+  const next = settlements.map((s) => {
+    if (
+      s.ownerId &&
+      typeof s.reservedUntil === 'number' &&
+      Number.isFinite(s.reservedUntil) &&
+      s.reservedUntil <= now
+    ) {
+      changed = true;
+      const def = PLAYABLE_SETTLEMENTS.find((p) => p.id === s.id);
+      return {
+        ...s,
+        ownerId: null,
+        ownerName: null,
+        primaryColor: def?.primaryColor ?? s.primaryColor,
+        secondaryColor: def?.secondaryColor ?? s.secondaryColor,
+        eraIndex: (s.id === 'player' ? 0 : 1) as EraIndex,
+        eraSubStage: 0 as EraSubStage,
+        disconnectedAt: null,
+        reservedUntil: null,
+      };
+    }
+    return s;
+  });
+  return { next, changed };
 }
 
 export function releasePlayerSettlement(
@@ -641,8 +749,171 @@ export function releasePlayerSettlement(
       secondaryColor: def?.secondaryColor ?? s.secondaryColor,
       eraIndex: (s.id === 'player' ? 0 : 1) as EraIndex,
       eraSubStage: 0 as EraSubStage,
+      disconnectedAt: null,
+      reservedUntil: null,
     };
   });
+}
+
+export function getRemainingReconnectMs(
+  checkpoint: Pick<CoopReconnectCheckpoint, 'expiresAt'> | null | undefined,
+  now = Date.now()
+): number {
+  if (!checkpoint || typeof checkpoint.expiresAt !== 'number' || !Number.isFinite(checkpoint.expiresAt)) {
+    return 0;
+  }
+  return Math.max(0, checkpoint.expiresAt - now);
+}
+
+export function formatCountdownMmSs(ms: number): string {
+  const totalSec = Math.max(0, Math.ceil(ms / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+function getReconnectStorage(): Storage | null {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) return window.localStorage;
+    if (typeof localStorage !== 'undefined') return localStorage;
+  } catch {
+    // Ignore storage access errors
+  }
+  return null;
+}
+
+export function saveCoopReconnectCheckpoint(
+  input: Omit<CoopReconnectCheckpoint, 'savedAt' | 'expiresAt'> & {
+    savedAt?: number;
+    expiresAt?: number;
+  },
+  graceMs = COOP_RECONNECT_GRACE_MS
+): CoopReconnectCheckpoint | null {
+  if (!isValidMqttRoomCode(input.roomCode) || !isValidSettlementId(input.settlementId)) {
+    return null;
+  }
+  const now = typeof input.savedAt === 'number' && Number.isFinite(input.savedAt) ? input.savedAt : Date.now();
+  const checkpoint: CoopReconnectCheckpoint = {
+    roomCode: normalizeMqttRoomCode(input.roomCode),
+    playerId:
+      typeof input.playerId === 'string' && /^[a-zA-Z0-9_-]{4,40}$/.test(input.playerId)
+        ? input.playerId
+        : `p_${Date.now().toString(36)}`,
+    playerName: sanitizePlayerName(input.playerName),
+    preferHost: Boolean(input.preferHost),
+    settlementId: input.settlementId,
+    playerPos: {
+      x: clampWorldCoord(input.playerPos?.x, 0),
+      y:
+        typeof input.playerPos?.y === 'number' && Number.isFinite(input.playerPos.y)
+          ? Math.max(-40, Math.min(160, input.playerPos.y))
+          : 2,
+      z: clampWorldCoord(input.playerPos?.z, 0),
+      yaw:
+        typeof input.playerPos?.yaw === 'number' && Number.isFinite(input.playerPos.yaw)
+          ? input.playerPos.yaw
+          : 0,
+    },
+    activeVehicleId:
+      typeof input.activeVehicleId === 'string' && input.activeVehicleId.length <= 32
+        ? input.activeVehicleId
+        : null,
+    save: input.save,
+    savedAt: now,
+    expiresAt:
+      typeof input.expiresAt === 'number' && Number.isFinite(input.expiresAt)
+        ? input.expiresAt
+        : now + graceMs,
+  };
+  try {
+    const storage = getReconnectStorage();
+    if (storage) {
+      storage.setItem(COOP_RECONNECT_CHECKPOINT_KEY, JSON.stringify(checkpoint));
+    }
+  } catch {
+    // Ignore storage quota/availability errors
+  }
+  return checkpoint;
+}
+
+export function loadCoopReconnectCheckpoint(
+  expectedRoomCode?: string,
+  now = Date.now()
+): CoopReconnectCheckpoint | null {
+  try {
+    const storage = getReconnectStorage();
+    if (!storage) return null;
+    const raw = storage.getItem(COOP_RECONNECT_CHECKPOINT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const roomCode = normalizeMqttRoomCode(parsed.roomCode);
+    if (!isValidMqttRoomCode(roomCode)) return null;
+    if (expectedRoomCode && normalizeMqttRoomCode(expectedRoomCode) !== roomCode) {
+      return null;
+    }
+    const expiresAt =
+      typeof parsed.expiresAt === 'number' && Number.isFinite(parsed.expiresAt) ? parsed.expiresAt : 0;
+    if (expiresAt <= now) {
+      try {
+        storage.removeItem(COOP_RECONNECT_CHECKPOINT_KEY);
+      } catch {
+        // ignore
+      }
+      return null;
+    }
+    if (!isValidSettlementId(parsed.settlementId)) return null;
+    const playerId =
+      typeof parsed.playerId === 'string' && /^[a-zA-Z0-9_-]{4,40}$/.test(parsed.playerId)
+        ? parsed.playerId
+        : null;
+    if (!playerId) return null;
+    const posObj = (parsed.playerPos && typeof parsed.playerPos === 'object'
+      ? parsed.playerPos
+      : {}) as Record<string, unknown>;
+    const parsedSave = parseSporeAnalogDna(JSON.stringify(parsed.save ?? {}));
+    if (!parsedSave.ok) return null;
+    const save = parsedSave.data;
+    return {
+      roomCode,
+      playerId,
+      playerName: sanitizePlayerName(parsed.playerName),
+      preferHost: Boolean(parsed.preferHost),
+      settlementId: parsed.settlementId,
+      playerPos: {
+        x: clampWorldCoord(posObj.x, 0),
+        y:
+          typeof posObj.y === 'number' && Number.isFinite(posObj.y)
+            ? Math.max(-40, Math.min(160, posObj.y))
+            : 2,
+        z: clampWorldCoord(posObj.z, 0),
+        yaw: typeof posObj.yaw === 'number' && Number.isFinite(posObj.yaw) ? posObj.yaw : 0,
+      },
+      activeVehicleId:
+        typeof parsed.activeVehicleId === 'string' && parsed.activeVehicleId.length <= 32
+          ? parsed.activeVehicleId
+          : null,
+      save,
+      savedAt:
+        typeof parsed.savedAt === 'number' && Number.isFinite(parsed.savedAt)
+          ? parsed.savedAt
+          : expiresAt - COOP_RECONNECT_GRACE_MS,
+      expiresAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function clearCoopReconnectCheckpoint(): void {
+  try {
+    const storage = getReconnectStorage();
+    if (storage) {
+      storage.removeItem(COOP_RECONNECT_CHECKPOINT_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 export function saveMqttCoopSession(config: MqttCoopSessionConfig): void {
@@ -897,6 +1168,8 @@ export function sanitizeIncomingState(raw: unknown): MqttPlayerState | null {
     mode: validModes.includes(r.mode as MqttMoveMode) ? (r.mode as MqttMoveMode) : 'walk',
     anim: validAnims.includes(r.anim as MqttAnimMode) ? (r.anim as MqttAnimMode) : 'idle',
     era: Math.max(0, Math.min(5, Math.floor(num(r.era, 0, 0, 5)))) as EraIndex,
+    eraSubStage: r.eraSubStage === 1 ? 1 : 0,
+    settlementId: isValidSettlementId(r.settlementId) ? r.settlementId : undefined,
     vehicleId: typeof r.vehicleId === 'string' && r.vehicleId.length <= 32 ? r.vehicleId : null,
     inEditor: Boolean(r.inEditor),
     commander,
@@ -914,6 +1187,18 @@ export function sanitizeWorldSnapshotPayload(raw: unknown): MqttWorldSnapshot | 
     typeof v === 'number' && Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fb;
 
   const validRoles: SquadClass[] = ['guardian', 'infantry', 'archer', 'gatherer'];
+  const validBossStates = new Set([
+    'passive_roam',
+    'patrol',
+    'chase',
+    'melee_windup',
+    'telegraph_boulder',
+    'telegraph_charge',
+    'charging',
+    'staggered',
+    'recover',
+    'dead',
+  ]);
 
   const factions: MqttFactionSnapshotItem[] | undefined = Array.isArray(r.factions)
     ? r.factions
@@ -968,6 +1253,52 @@ export function sanitizeWorldSnapshotPayload(raw: unknown): MqttWorldSnapshot | 
         .filter((fw) => fw.id.length > 0 && fw.fid.length > 0)
     : undefined;
 
+  const bosses: MqttBossSnapshotItem[] | undefined = Array.isArray(r.bosses)
+    ? r.bosses
+        .filter((b): b is Record<string, unknown> => Boolean(b && typeof b === 'object' && !Array.isArray(b)))
+        .slice(0, 12)
+        .map((b) => {
+          const bState = typeof b.state === 'string' && validBossStates.has(b.state) ? b.state : 'patrol';
+          const bMaxHp = typeof b.maxHp === 'number' ? Math.floor(num(b.maxHp, 500, 1, 999999)) : undefined;
+          return {
+            id: typeof b.id === 'string' ? b.id.slice(0, 48) : '',
+            x: clampWorldCoord(b.x, 0),
+            z: clampWorldCoord(b.z, 0),
+            yaw: typeof b.yaw === 'number' ? num(b.yaw, 0, -Math.PI * 8, Math.PI * 8) : undefined,
+            hp: Math.floor(num(b.hp, bMaxHp ?? 500, 0, 999999)),
+            maxHp: bMaxHp,
+            state: bState,
+            provoked: typeof b.provoked === 'boolean' ? b.provoked : undefined,
+            respawnTimer: typeof b.respawnTimer === 'number' ? num(b.respawnTimer, 0, 0, 3600) : undefined,
+            stateTimer: typeof b.stateTimer === 'number' ? num(b.stateTimer, 0, 0, 60) : undefined,
+            stateDuration: typeof b.stateDuration === 'number' ? num(b.stateDuration, 0.1, 0.05, 60) : undefined,
+            telegraphX: typeof b.telegraphX === 'number' ? clampWorldCoord(b.telegraphX, 0) : undefined,
+            telegraphZ: typeof b.telegraphZ === 'number' ? clampWorldCoord(b.telegraphZ, 0) : undefined,
+            chargeDirX: typeof b.chargeDirX === 'number' ? num(b.chargeDirX, 0, -2, 2) : undefined,
+            chargeDirZ: typeof b.chargeDirZ === 'number' ? num(b.chargeDirZ, 1, -2, 2) : undefined,
+            chargeStartX: typeof b.chargeStartX === 'number' ? clampWorldCoord(b.chargeStartX, 0) : undefined,
+            chargeStartZ: typeof b.chargeStartZ === 'number' ? clampWorldCoord(b.chargeStartZ, 0) : undefined,
+            tier: typeof b.tier === 'number' ? Math.floor(num(b.tier, 0, 0, 99)) : undefined,
+          };
+        })
+        .filter((b) => b.id.length > 0)
+    : undefined;
+
+  const wild: MqttWildSnapshotItem[] = Array.isArray(r.wild)
+    ? r.wild
+        .filter((w): w is Record<string, unknown> => Boolean(w && typeof w === 'object' && !Array.isArray(w)))
+        .slice(0, 128)
+        .map((w) => ({
+          id: typeof w.id === 'string' ? w.id.slice(0, 48) : '',
+          x: clampWorldCoord(w.x, 0),
+          y: num(w.y, 1, -40, 160),
+          z: clampWorldCoord(w.z, 0),
+          hp: Math.floor(num(w.hp, 100, 0, 999999)),
+          state: typeof w.state === 'string' ? w.state.slice(0, 24) : 'wander',
+        }))
+        .filter((w) => w.id.length > 0)
+    : [];
+
   return {
     ...(r as unknown as MqttWorldSnapshot),
     hostId: r.hostId,
@@ -982,6 +1313,8 @@ export function sanitizeWorldSnapshotPayload(raw: unknown): MqttWorldSnapshot | 
     eraSubStage: r.eraSubStage === 1 ? 1 : 0,
     factions,
     factionWarriors,
+    bosses,
+    wild,
   };
 }
 
@@ -1144,9 +1477,21 @@ export class MqttRoomClient {
             eraSubStage: opts.eraSubStage,
             primaryColor: isSafeHex(opts.primaryColor, s.primaryColor),
             secondaryColor: isSafeHex(opts.secondaryColor, s.secondaryColor),
+            disconnectedAt: null,
+            reservedUntil: null,
           }
         : s
     );
+    if (this.latestLocalMeta) {
+      this.latestLocalMeta = {
+        ...this.latestLocalMeta,
+        settlementId: opts.settlementId,
+        settlementClaimed: true,
+        eraIndex: opts.eraIndex,
+        eraSubStage: opts.eraSubStage,
+        updatedAt: Date.now(),
+      };
+    }
     this.publishEvent({
       type: 'settlement_update',
       fromId: this.playerId,
@@ -1338,18 +1683,29 @@ export class MqttRoomClient {
       if (this.closed) return;
       const now = Date.now();
 
-      // Prune timed-out peers & trigger automatic Host failover if Host left
+      // Prune timed-out peers: keep their settlement reserved for 10 min so they can reconnect!
       let removedAny = false;
       for (const [pid, peer] of this.peers.entries()) {
         if (now - peer.lastSeen > MQTT_PEER_STALE_MS) {
           this.peers.delete(pid);
-          this.settlements = releasePlayerSettlement(this.settlements, pid);
+          this.settlements = markSettlementDisconnected(
+            this.settlements,
+            pid,
+            now,
+            COOP_RECONNECT_GRACE_MS
+          );
           removedAny = true;
           this.notifyPeerLeft(pid, peer.meta?.name ?? peer.name);
         }
       }
-      if (removedAny) {
-        this.recomputeHost(true);
+      const pruned = pruneExpiredSettlementReservations(this.settlements, now);
+      if (pruned.changed) {
+        this.settlements = pruned.next;
+      }
+      if (removedAny || pruned.changed) {
+        if (removedAny) {
+          this.recomputeHost(true);
+        }
         this.emitSettlements();
         this.emitStatus();
       }
@@ -1391,16 +1747,20 @@ export class MqttRoomClient {
         state: existing?.state ?? null,
       });
       if (meta.settlementClaimed && isValidSettlementId(meta.settlementId)) {
-        const res = applySettlementClaim(this.settlements, {
-          settlementId: meta.settlementId,
-          ownerId: meta.playerId,
-          ownerName: meta.name,
-          primaryColor: meta.palette.primary,
-          secondaryColor: meta.palette.secondary,
-          eraIndex: meta.eraIndex,
-          eraSubStage: meta.eraSubStage ?? 0,
-          resetToEra0: false,
-        });
+        const res = applySettlementClaim(
+          this.settlements,
+          {
+            settlementId: meta.settlementId,
+            ownerId: meta.playerId,
+            ownerName: meta.name,
+            primaryColor: meta.palette.primary,
+            secondaryColor: meta.palette.secondary,
+            eraIndex: meta.eraIndex,
+            eraSubStage: meta.eraSubStage ?? 0,
+            resetToEra0: false,
+          },
+          now
+        );
         if (res.accepted) {
           this.settlements = res.next;
           this.emitSettlements();
@@ -1442,6 +1802,43 @@ export class MqttRoomClient {
           preferHost: this.preferHost,
           ts: now,
         });
+      }
+      // Self-heal friend's settlement era/substage & clear disconnect reservation from live state packets
+      let settlementTouched = false;
+      const peerMeta = this.peers.get(st.playerId)?.meta;
+      this.settlements = this.settlements.map((s) => {
+        const isPeerSettlement =
+          s.ownerId === st.playerId ||
+          (!s.ownerId && st.settlementId && s.id === st.settlementId && peerMeta?.settlementClaimed);
+        if (!isPeerSettlement) return s;
+        const nextSub: EraSubStage = st.eraSubStage === 1 ? 1 : 0;
+        if (
+          s.ownerId !== st.playerId ||
+          s.eraIndex !== st.era ||
+          s.eraSubStage !== nextSub ||
+          s.disconnectedAt != null ||
+          s.reservedUntil != null
+        ) {
+          settlementTouched = true;
+          return {
+            ...s,
+            ownerId: st.playerId,
+            ownerName: peerMeta?.name ?? s.ownerName ?? 'Напарник',
+            primaryColor: peerMeta?.palette.primary ? isSafeHex(peerMeta.palette.primary, s.primaryColor) : s.primaryColor,
+            secondaryColor: peerMeta?.palette.secondary
+              ? isSafeHex(peerMeta.palette.secondary, s.secondaryColor)
+              : s.secondaryColor,
+            eraIndex: st.era,
+            eraSubStage: nextSub,
+            disconnectedAt: null,
+            reservedUntil: null,
+          };
+        }
+        return s;
+      });
+      if (settlementTouched) {
+        this.emitSettlements();
+        this.emitStatus();
       }
       for (const l of this.listeners) l.onPeerState?.(st);
       return;
@@ -1511,7 +1908,9 @@ export class MqttRoomClient {
         const existing = this.peers.get(ev.fromId);
         if (existing) {
           this.peers.delete(ev.fromId);
-          this.settlements = releasePlayerSettlement(this.settlements, ev.fromId);
+          this.settlements = ev.permanent
+            ? releasePlayerSettlement(this.settlements, ev.fromId)
+            : markSettlementDisconnected(this.settlements, ev.fromId, now, COOP_RECONNECT_GRACE_MS);
           this.recomputeHost(true);
           this.notifyPeerLeft(ev.fromId, existing.meta?.name ?? existing.name);
           this.emitSettlements();
@@ -1521,16 +1920,20 @@ export class MqttRoomClient {
         const peer = this.peers.get(ev.fromId);
         if (peer) peer.lastSeen = now;
         if (isValidSettlementId(ev.settlementId)) {
-          const res = applySettlementClaim(this.settlements, {
-            settlementId: ev.settlementId,
-            ownerId: ev.fromId,
-            ownerName: ev.ownerName,
-            primaryColor: ev.primaryColor,
-            secondaryColor: ev.secondaryColor,
-            eraIndex: ev.eraIndex,
-            eraSubStage: ev.eraSubStage,
-            resetToEra0: Boolean(ev.resetToEra0),
-          });
+          const res = applySettlementClaim(
+            this.settlements,
+            {
+              settlementId: ev.settlementId,
+              ownerId: ev.fromId,
+              ownerName: ev.ownerName,
+              primaryColor: ev.primaryColor,
+              secondaryColor: ev.secondaryColor,
+              eraIndex: ev.eraIndex,
+              eraSubStage: ev.eraSubStage,
+              resetToEra0: Boolean(ev.resetToEra0),
+            },
+            now
+          );
           if (res.accepted) {
             this.settlements = res.next;
             this.emitSettlements();
@@ -1551,6 +1954,8 @@ export class MqttRoomClient {
                   eraSubStage: ev.eraSubStage === 1 ? 1 : 0,
                   primaryColor: isSafeHex(ev.primaryColor, s.primaryColor),
                   secondaryColor: isSafeHex(ev.secondaryColor, s.secondaryColor),
+                  disconnectedAt: null,
+                  reservedUntil: null,
                 }
               : s
           );
@@ -1596,14 +2001,30 @@ export class MqttRoomClient {
       if (!inc) return cur;
       // Ignore snapshot slots claiming local player if local player moved elsewhere
       if (inc.ownerId === this.playerId) return cur;
+      const incOwnerId = typeof inc.ownerId === 'string' ? inc.ownerId : null;
+      const incEra = Math.max(0, Math.min(5, Math.round(Number(inc.eraIndex) || 0))) as EraIndex;
+      const incSub: EraSubStage = inc.eraSubStage === 1 ? 1 : 0;
+      const sameActiveOwner =
+        incOwnerId !== null && incOwnerId === cur.ownerId && this.peers.has(incOwnerId);
+      const curRank = cur.eraIndex * 2 + cur.eraSubStage;
+      const incRank = incEra * 2 + incSub;
+      const useCurProgress = sameActiveOwner && curRank > incRank;
       return {
         id: cur.id,
-        ownerId: typeof inc.ownerId === 'string' ? inc.ownerId : null,
+        ownerId: incOwnerId,
         ownerName: typeof inc.ownerName === 'string' ? sanitizePlayerName(inc.ownerName) : null,
         primaryColor: isSafeHex(inc.primaryColor, cur.primaryColor),
         secondaryColor: isSafeHex(inc.secondaryColor, cur.secondaryColor),
-        eraIndex: Math.max(0, Math.min(5, Math.round(Number(inc.eraIndex) || 0))) as EraIndex,
-        eraSubStage: inc.eraSubStage === 1 ? 1 : 0,
+        eraIndex: useCurProgress ? cur.eraIndex : incEra,
+        eraSubStage: useCurProgress ? cur.eraSubStage : incSub,
+        disconnectedAt:
+          typeof inc.disconnectedAt === 'number' && Number.isFinite(inc.disconnectedAt)
+            ? inc.disconnectedAt
+            : null,
+        reservedUntil:
+          typeof inc.reservedUntil === 'number' && Number.isFinite(inc.reservedUntil)
+            ? inc.reservedUntil
+            : null,
       };
     });
     this.emitSettlements();
@@ -1612,6 +2033,23 @@ export class MqttRoomClient {
   public publishMeta(meta: MqttPlayerMeta): void {
     this.latestLocalMeta = { ...meta, playerId: this.playerId, updatedAt: Date.now() };
     this.playerName = this.latestLocalMeta.name;
+    if (this.latestLocalMeta.settlementClaimed && isValidSettlementId(this.latestLocalMeta.settlementId)) {
+      this.settlements = this.settlements.map((s) =>
+        s.id === this.latestLocalMeta!.settlementId && (!s.ownerId || s.ownerId === this.playerId)
+          ? {
+              ...s,
+              ownerId: this.playerId,
+              ownerName: this.playerName,
+              eraIndex: this.latestLocalMeta!.eraIndex,
+              eraSubStage: this.latestLocalMeta!.eraSubStage ?? 0,
+              primaryColor: isSafeHex(this.latestLocalMeta!.palette.primary, s.primaryColor),
+              secondaryColor: isSafeHex(this.latestLocalMeta!.palette.secondary, s.secondaryColor),
+              disconnectedAt: null,
+              reservedUntil: null,
+            }
+          : s
+      );
+    }
     this.publishJson(buildMqttTopic(this.roomCode, `player/${this.playerId}/meta`), this.latestLocalMeta);
     this.emitStatus();
   }
@@ -1631,7 +2069,7 @@ export class MqttRoomClient {
           .map((u) => `${u.id}:${Math.round(u.x * 5)},${Math.round(u.z * 5)},${u.alive ? 1 : 0}`)
           .join(';')
       : '';
-    const sig = `${Math.round(state.x * 10)},${Math.round(state.y * 10)},${Math.round(state.z * 10)},${Math.round(state.rotY * 20)},${state.mode},${state.anim},${Math.round(state.hp)},${state.era},${state.vehicleId ?? ''},${state.inEditor ? 1 : 0},${cmdSig}|${squadSig}`;
+    const sig = `${Math.round(state.x * 10)},${Math.round(state.y * 10)},${Math.round(state.z * 10)},${Math.round(state.rotY * 20)},${state.mode},${state.anim},${Math.round(state.hp)},${state.era},${state.eraSubStage ?? 0},${state.settlementId ?? ''},${state.vehicleId ?? ''},${state.inEditor ? 1 : 0},${cmdSig}|${squadSig}`;
     if (!force && sig === this.lastSentStateSig && dt < 450) return;
     this.lastSentStateSig = sig;
     this.lastStateSentAt = now;
@@ -1736,13 +2174,14 @@ export class MqttRoomClient {
     }
   }
 
-  public disconnect(): void {
+  public disconnect(opts?: { permanent?: boolean }): void {
     if (this.closed) return;
     if (this.client?.connected) {
       this.publishEvent({
         type: 'bye',
         fromId: this.playerId,
         name: this.playerName,
+        permanent: Boolean(opts?.permanent),
         ts: Date.now(),
       });
     }

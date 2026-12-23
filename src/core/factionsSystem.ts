@@ -728,10 +728,29 @@ export function collectFactionTribute(faction: FactionCampState): {
   };
 }
 
+/** Each active vassal kingdom grants +1 bonus squad slot above the base era cap (e.g. 6 -> 7). */
+export function computeVassalBonusSquadSlots(
+  factions: Array<{ relation: FactionRelation }>
+): number {
+  let bonus = 0;
+  for (const f of factions) {
+    if (f.relation === 'vassal') bonus += 1;
+  }
+  return bonus;
+}
+
+export function computeEffectiveMaxSquadSize(
+  baseMaxSquadSize: number,
+  factions: Array<{ relation: FactionRelation }>
+): number {
+  return Math.max(0, Math.floor(baseMaxSquadSize)) + computeVassalBonusSquadSlots(factions);
+}
+
 export function canSummonVassalLevy(
   faction: FactionCampState,
   recruitedMembers: Array<{ recruited: boolean; vassalFactionId?: FactionId }>,
-  maxSquadSize: number
+  maxSquadSize: number,
+  allFactions?: Array<{ relation: FactionRelation }>
 ): { ok: boolean; reason?: string } {
   if (faction.relation !== 'vassal' && faction.relation !== 'allied') {
     return { ok: false, reason: 'Призыв бойца доступен только у вассала или союзника.' };
@@ -739,15 +758,27 @@ export function canSummonVassalLevy(
   if (faction.relation === 'vassal' && (faction.treatyTimer ?? TREATY_DURATION_SECONDS) <= 0) {
     return { ok: false, reason: 'Срок вассалитета истёк.' };
   }
-  const activeCount = recruitedMembers.filter((m) => m.recruited).length;
-  if (activeCount >= maxSquadSize) {
-    return { ok: false, reason: `Лимит вашего отряда (${maxSquadSize}) заполнен.` };
-  }
   if (faction.vassalLevyLoaned || recruitedMembers.some((m) => m.recruited && m.vassalFactionId === faction.id)) {
     return { ok: false, reason: `От «${faction.name}» уже призван максимум (1 боец на королевство).` };
   }
   if (faction.garrisonSize < 1) {
     return { ok: false, reason: `В гарнизоне «${faction.name}» нет свободных бойцов.` };
+  }
+  const activeCount = recruitedMembers.filter((m) => m.recruited).length;
+  let effectiveLimit = maxSquadSize;
+  if (allFactions && allFactions.length > 0) {
+    effectiveLimit = computeEffectiveMaxSquadSize(maxSquadSize, allFactions);
+    if (faction.relation === 'vassal' && effectiveLimit <= maxSquadSize) {
+      effectiveLimit = maxSquadSize + 1;
+    }
+  } else if (faction.relation === 'vassal') {
+    const otherVassalLevies = recruitedMembers.filter(
+      (m) => m.recruited && Boolean(m.vassalFactionId) && m.vassalFactionId !== faction.id
+    ).length;
+    effectiveLimit = maxSquadSize + 1 + otherVassalLevies;
+  }
+  if (activeCount >= effectiveLimit) {
+    return { ok: false, reason: `Лимит вашего отряда (${effectiveLimit}) заполнен.` };
   }
   return { ok: true };
 }

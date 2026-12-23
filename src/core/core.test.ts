@@ -60,9 +60,11 @@ import {
   computeCityGuardMaxHp,
   computeCommanderAttackDamage,
   computeEffectiveAllyXpGain,
+  computeEffectiveMaxSquadSize,
   computeEraSquadProgression,
   computeFormationOffset,
   computeTributePayout,
+  computeVassalBonusSquadSlots,
   createDefaultFactions,
   createInitialBatteringRamState,
   evaluateDiplomacyAccess,
@@ -201,24 +203,32 @@ import {
   tickNeeds,
 } from './stats';
 import {
+  COOP_RECONNECT_GRACE_MS,
   DEFAULT_MQTT_COOP_SETTINGS,
   MAX_MQTT_PAYLOAD_BYTES,
   MQTT_TOPIC_PREFIX,
   applySettlementClaim,
   buildMqttPlayerMeta,
   buildMqttTopic,
+  clearCoopReconnectCheckpoint,
   createDefaultMqttSettlements,
   electRoomHost,
+  formatCountdownMmSs,
   generateMqttRoomCode,
   getBrokerDisplayLabel,
+  getRemainingReconnectMs,
   isValidMqttRoomCode,
+  loadCoopReconnectCheckpoint,
+  markSettlementDisconnected,
   normalizeMqttRoomCode,
+  pruneExpiredSettlementReservations,
   releasePlayerSettlement,
   sanitizeCoopSettings,
   sanitizeIncomingMeta,
   sanitizeIncomingState,
   sanitizeMqttBrokerUrl,
   sanitizeWorldSnapshotPayload,
+  saveCoopReconnectCheckpoint,
 } from '../net/mqttRoom';
 import {
   TOUCH_CONTROLS_STORAGE_KEY,
@@ -2237,11 +2247,16 @@ test('conquest rules enforce 3-min loot shield, 2-loot permanent destruction, an
   assert.ok(expired.events.some((e) => e.type === 'treaty_expired' && e.expiredKind === 'tributary'));
 });
 
-test('vassal treaty lasts 8 min, allows borrowing max 1 levy warrior within squad cap, and recalls on expiry', () => {
-  const fac = createDefaultFactions()[2]; // forest_hunters
+test('vassal treaty lasts 8 min, grants +1 over-limit squad slot (e.g. 6->7), allows max 1 levy per kingdom, and recalls on expiry', () => {
+  const allFactions = createDefaultFactions();
+  const fac = allFactions[2]; // forest_hunters
   const vas = applyConquestDecision(fac, 'vassal');
   assert.equal(vas.updated.relation, 'vassal');
   assert.equal(vas.updated.treatyTimer, 480);
+
+  const factionsWithOneVassal = allFactions.map((f) => (f.id === fac.id ? vas.updated : f));
+  assert.equal(computeVassalBonusSquadSlots(factionsWithOneVassal), 1);
+  assert.equal(computeEffectiveMaxSquadSize(6, factionsWithOneVassal), 7);
 
   // Diplomacy access grants vassal levy permission
   const access = evaluateDiplomacyAccess({
@@ -2253,20 +2268,32 @@ test('vassal treaty lasts 8 min, allows borrowing max 1 levy warrior within squa
   assert.equal(access.canSummonVassalLevy, true);
 
   // Allowed when player has squad slot & no levy borrowed yet
-  const okCheck = canSummonVassalLevy(vas.updated, [], 3);
+  const okCheck = canSummonVassalLevy(vas.updated, [], 6, factionsWithOneVassal);
   assert.equal(okCheck.ok, true);
 
-  // Blocked if player squad is full
-  const fullSquad = [
-    { recruited: true },
-    { recruited: true },
-    { recruited: true },
-  ];
-  assert.equal(canSummonVassalLevy(vas.updated, fullSquad, 3).ok, false);
+  // Allowed EVEN when base squad limit (6/6) is full — vassal grants +1 bonus slot (7th warrior)!
+  const fullBaseSquad = Array.from({ length: 6 }, () => ({ recruited: true }));
+  const seventhAllowed = canSummonVassalLevy(vas.updated, fullBaseSquad, 6, factionsWithOneVassal);
+  assert.equal(seventhAllowed.ok, true);
+
+  // Blocked once the +1 vassal bonus slot is also filled (7/7)
+  const fullWithVassalSlot = Array.from({ length: 7 }, () => ({ recruited: true }));
+  assert.equal(canSummonVassalLevy(vas.updated, fullWithVassalSlot, 6, factionsWithOneVassal).ok, false);
+
+  // With 2 vassals, base 6 -> 8 slots allowed!
+  const vas2 = applyConquestDecision(allFactions[1], 'vassal');
+  const factionsWithTwoVassals = factionsWithOneVassal.map((f) => (f.id === allFactions[1].id ? vas2.updated : f));
+  assert.equal(computeVassalBonusSquadSlots(factionsWithTwoVassals), 2);
+  assert.equal(computeEffectiveMaxSquadSize(6, factionsWithTwoVassals), 8);
+  assert.equal(canSummonVassalLevy(vas2.updated, fullWithVassalSlot, 6, factionsWithTwoVassals).ok, true);
+
+  // Non-vassal allied kingdom still respects base squad limit without over-limit bonus
+  const alliedFac = { ...fac, relation: 'allied' as const };
+  assert.equal(canSummonVassalLevy(alliedFac, fullBaseSquad, 6, allFactions).ok, false);
 
   // Blocked if already borrowed 1 warrior from this kingdom
   const alreadyHasLevy = [{ recruited: true, vassalFactionId: vas.updated.id }];
-  assert.equal(canSummonVassalLevy(vas.updated, alreadyHasLevy, 4).ok, false);
+  assert.equal(canSummonVassalLevy(vas.updated, alreadyHasLevy, 6, factionsWithOneVassal).ok, false);
 
   // Vassal expires cleanly after 8 minutes emitting treaty_expired (vassal)
   const expired = tickFactionsAI([{ ...vas.updated, vassalLevyLoaned: true }], 485, 2);
@@ -3506,3 +3533,288 @@ test('touch controls default strictly to OFF and persist across editor roundtrip
   backing.set(TOUCH_CONTROLS_STORAGE_KEY, 'true');
   assert.equal(readTouchControlsEnabled(mockStorage), false);
 });
+
+test('10-minute co-op reconnect grace period reserves disconnected city, blocks thieves, restores returning owner without era reset, and expires cleanly', () => {
+  assert.equal(COOP_RECONNECT_GRACE_MS, 10 * 60 * 1000);
+  const t0 = 1_700_000_000_000;
+  let settlements = createDefaultMqttSettlements();
+
+  // Player 1 claims iron_bastion and progresses to Era 3 substage 1
+  const c1 = applySettlementClaim(
+    settlements,
+    {
+      settlementId: 'iron_bastion',
+      ownerId: 'p1_alpha',
+      ownerName: 'Рифовый Вожак',
+      primaryColor: '#ef6b3b',
+      secondaryColor: '#2bb7b0',
+      eraIndex: 3,
+      eraSubStage: 1,
+      resetToEra0: false,
+    },
+    t0
+  );
+  assert.equal(c1.accepted, true);
+  settlements = c1.next;
+
+  // Player 1 disconnects (network drop / kicked) -> slot is reserved for 10 minutes!
+  const reserved = markSettlementDisconnected(settlements, 'p1_alpha', t0 + 5_000);
+  const slotReserved = reserved.find((s) => s.id === 'iron_bastion')!;
+  assert.equal(slotReserved.ownerId, 'p1_alpha');
+  assert.equal(slotReserved.eraIndex, 3);
+  assert.equal(slotReserved.eraSubStage, 1);
+  assert.equal(slotReserved.disconnectedAt, t0 + 5_000);
+  assert.equal(slotReserved.reservedUntil, t0 + 5_000 + COOP_RECONNECT_GRACE_MS);
+
+  // Another player CANNOT steal the reserved city during the 10-minute window
+  const stealAttempt = applySettlementClaim(
+    reserved,
+    {
+      settlementId: 'iron_bastion',
+      ownerId: 'p2_stranger',
+      ownerName: 'Чужак',
+      primaryColor: '#38bdf8',
+      secondaryColor: '#ffffff',
+      eraIndex: 0,
+      eraSubStage: 0,
+      resetToEra0: true,
+    },
+    t0 + 60_000
+  );
+  assert.equal(stealAttempt.accepted, false);
+
+  // Returning owner (even with a new playerId on a fresh browser tab, matching name case-insensitively!)
+  // reclaims their exact city and preserves Era 3 substage 1 while clearing reservation timers
+  const reclaim = applySettlementClaim(
+    reserved,
+    {
+      settlementId: 'iron_bastion',
+      ownerId: 'p1_reconnected_id',
+      ownerName: 'рифовый вожак',
+      primaryColor: '#ef6b3b',
+      secondaryColor: '#2bb7b0',
+      eraIndex: 3,
+      eraSubStage: 1,
+      resetToEra0: false,
+    },
+    t0 + 180_000
+  );
+  assert.equal(reclaim.accepted, true);
+  const slotReclaimed = reclaim.next.find((s) => s.id === 'iron_bastion')!;
+  assert.equal(slotReclaimed.ownerId, 'p1_reconnected_id');
+  assert.equal(slotReclaimed.eraIndex, 3);
+  assert.equal(slotReclaimed.eraSubStage, 1);
+  assert.equal(slotReclaimed.disconnectedAt, null);
+  assert.equal(slotReclaimed.reservedUntil, null);
+
+  // If owner does NOT return within 10 minutes, pruneExpiredSettlementReservations releases the slot back to bots
+  const stillHeld = pruneExpiredSettlementReservations(reserved, t0 + 5_000 + COOP_RECONNECT_GRACE_MS - 1_000);
+  assert.equal(stillHeld.changed, false);
+  assert.equal(stillHeld.next.find((s) => s.id === 'iron_bastion')?.ownerId, 'p1_alpha');
+
+  const expired = pruneExpiredSettlementReservations(reserved, t0 + 5_000 + COOP_RECONNECT_GRACE_MS + 1_000);
+  assert.equal(expired.changed, true);
+  const slotFreed = expired.next.find((s) => s.id === 'iron_bastion')!;
+  assert.equal(slotFreed.ownerId, null);
+  assert.equal(slotFreed.reservedUntil, null);
+
+  // Countdown formatting helper
+  assert.equal(formatCountdownMmSs(COOP_RECONNECT_GRACE_MS), '10:00');
+  assert.equal(formatCountdownMmSs(125_000), '2:05');
+  assert.equal(formatCountdownMmSs(0), '0:00');
+});
+
+test('co-op reconnect checkpoint persists full save (including 7+ vassal squad members) and expires after 10 minutes', () => {
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  const store = new Map<string, string>();
+  const mockLocalStorage = {
+    getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+    },
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+  };
+  (globalThis as Record<string, unknown>).window = { localStorage: mockLocalStorage };
+  try {
+    const save = createPresetSave('amphibian');
+    save.eraIndex = 4;
+    save.eraSubStage = 1;
+    save.dnaPoints = 420;
+    save.campResources = { wood: 95, stone: 60, ore: 35 };
+    save.squad = {
+      command: 'follow',
+      formation: 'wedge',
+      members: Array.from({ length: 7 }, (_, i) => ({
+        id: `ally_${i}`,
+        name: `Боец ${i + 1}`,
+        role: i === 6 ? ('guardian' as const) : ('infantry' as const),
+        recruited: true,
+        hp: 160,
+        maxHp: 160,
+        level: 4,
+        xp: 25,
+        nextXp: 100,
+        upgradeTier: 2,
+        isCommander: i === 0,
+        ...(i === 6 ? { vassalFactionId: 'forest_hunters' as const } : {}),
+      })),
+    };
+
+    // Export & re-import save: MUST preserve all 7 squad members (not truncate at 6!)
+    const exportedJson = exportSaveAsJson(save);
+    const reparsed = parseSporeAnalogDna(exportedJson);
+    assert.equal(reparsed.ok, true);
+    if (reparsed.ok) {
+      assert.equal(reparsed.data.squad?.members.length, 7);
+      assert.equal(reparsed.data.squad?.members[6]?.vassalFactionId, 'forest_hunters');
+    }
+
+    const now = 1_700_000_000_000;
+    saveCoopReconnectCheckpoint({
+      roomCode: '42',
+      playerId: 'p1_saved',
+      playerName: 'Капитан',
+      preferHost: true,
+      settlementId: 'iron_bastion',
+      savedAt: now,
+      expiresAt: now + COOP_RECONNECT_GRACE_MS,
+      playerPos: { x: 44.5, y: 3.2, z: -28.1, yaw: 1.4 },
+      activeVehicleId: 'hover_glider',
+      save,
+    });
+
+    // Valid load within 10 minutes
+    const loaded = loadCoopReconnectCheckpoint('42', now + 120_000);
+    assert.ok(loaded);
+    assert.equal(loaded.settlementId, 'iron_bastion');
+    assert.equal(loaded.activeVehicleId, 'hover_glider');
+    assert.equal(loaded.save.eraIndex, 4);
+    assert.equal(loaded.save.eraSubStage, 1);
+    assert.equal(loaded.save.squad?.members.length, 7);
+    assert.equal(getRemainingReconnectMs(loaded, now + 120_000), COOP_RECONNECT_GRACE_MS - 120_000);
+
+    // Different room returns null without wiping room 42
+    assert.equal(loadCoopReconnectCheckpoint('77', now + 120_000), null);
+    assert.ok(loadCoopReconnectCheckpoint('42', now + 120_000));
+
+    // After 10 minutes: automatically expires and clears storage
+    assert.equal(loadCoopReconnectCheckpoint('42', now + COOP_RECONNECT_GRACE_MS + 1), null);
+    clearCoopReconnectCheckpoint();
+  } finally {
+    if (prevWindow === undefined) {
+      delete (globalThis as Record<string, unknown>).window;
+    } else {
+      (globalThis as Record<string, unknown>).window = prevWindow;
+    }
+  }
+});
+
+test('MQTT world snapshot and peer state preserve full boss timers/telegraphs, wild actors, remote vehicles, and friend city substage', () => {
+  // Remote player state preserves hovercraft/boat vehicleId, eraSubStage, and settlementId
+  const peerHover = sanitizeIncomingState({
+    playerId: 'p2_friend',
+    x: 18,
+    y: 4.5,
+    z: -12,
+    rotY: 1.1,
+    hp: 150,
+    maxHp: 180,
+    mode: 'fly',
+    anim: 'move',
+    era: 3,
+    eraSubStage: 1,
+    settlementId: 'forest_hunters',
+    vehicleId: 'hover_glider',
+    inEditor: false,
+  });
+  assert.ok(peerHover);
+  assert.equal(peerHover.vehicleId, 'hover_glider');
+  assert.equal(peerHover.era, 3);
+  assert.equal(peerHover.eraSubStage, 1);
+  assert.equal(peerHover.settlementId, 'forest_hunters');
+
+  const peerBoat = sanitizeIncomingState({
+    playerId: 'p3_sailor',
+    x: -30,
+    y: 0.4,
+    z: 22,
+    rotY: -0.4,
+    hp: 120,
+    maxHp: 120,
+    mode: 'swim',
+    anim: 'move',
+    era: 2,
+    eraSubStage: 0,
+    settlementId: 'iron_bastion',
+    vehicleId: 'sail_boat',
+    inEditor: false,
+  });
+  assert.ok(peerBoat);
+  assert.equal(peerBoat.vehicleId, 'sail_boat');
+
+  // Boss & Wild snapshot sanitization preserves exact boss respawnTimer, telegraph coords, charge vector, and escalation tier
+  const snap = sanitizeWorldSnapshotPayload({
+    hostId: 'host_1',
+    ts: Date.now(),
+    timeOfDay: 0.35,
+    dayCount: 2,
+    eraIndex: 3,
+    eraSubStage: 1,
+    campResources: { wood: 10, stone: 10, ore: 5 },
+    settlements: createDefaultMqttSettlements(),
+    bosses: [
+      {
+        id: 'abyssal_leviathan',
+        x: -140,
+        z: 105,
+        yaw: 1.75,
+        hp: 420,
+        maxHp: 900,
+        state: 'telegraph_charge',
+        provoked: true,
+        respawnTimer: 0,
+        stateTimer: 0.85,
+        stateDuration: 1.5,
+        telegraphX: -125,
+        telegraphZ: 98,
+        chargeDirX: 0.8,
+        chargeDirZ: -0.6,
+        chargeStartX: -140,
+        chargeStartZ: 105,
+        tier: 2,
+      },
+      {
+        id: 'forest_golem',
+        x: 110,
+        z: -80,
+        yaw: 0,
+        hp: 0,
+        maxHp: 1100,
+        state: 'dead',
+        provoked: false,
+        respawnTimer: 94.5,
+        tier: 1,
+      },
+    ],
+    wild: [
+      { id: 'wild_0', x: 12, y: 1.5, z: -20, hp: 75, state: 'chase' },
+      { id: 'wild_1', x: -30, y: 0.2, z: 18, hp: 0, state: 'ko' },
+    ],
+  });
+  assert.ok(snap);
+  assert.ok(snap.bosses);
+  assert.equal(snap.bosses.length, 2);
+  assert.equal(snap.bosses[0].state, 'telegraph_charge');
+  assert.equal(snap.bosses[0].provoked, true);
+  assert.equal(snap.bosses[0].telegraphX, -125);
+  assert.equal(snap.bosses[0].chargeDirX, 0.8);
+  assert.equal(snap.bosses[0].tier, 2);
+  assert.equal(snap.bosses[1].state, 'dead');
+  assert.equal(snap.bosses[1].respawnTimer, 94.5);
+  assert.equal(snap.wild.length, 2);
+  assert.equal(snap.wild[0].state, 'chase');
+  assert.equal(snap.wild[1].state, 'ko');
+});
+
