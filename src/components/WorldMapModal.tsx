@@ -1,12 +1,14 @@
 import React, { useEffect, useRef } from 'react';
 import { Compass, MapPin, X } from 'lucide-react';
-import { FactionCampState } from '../core/factionsSystem';
-import { BIOME_LABELS, BiomeType, NEST_POS, WORLD_PLAY_RADIUS, getBiomeAt } from '../three/terrain';
+import { FactionCampState, PLAYABLE_SETTLEMENTS, PlayableSettlementId, getSettlementSlot } from '../core/factionsSystem';
+import { MqttSettlementRecord } from '../net/mqttRoom';
+import { BIOME_LABELS, BiomeType, MINI_LAKES, NEST_POS, WORLD_PLAY_RADIUS, getBiomeAt } from '../three/terrain';
 
 export interface MapMarkerEntity {
   x: number;
   z: number;
   label: string;
+  dropLabel?: string;
   color: string;
   kind: 'ally' | 'enemy' | 'vehicle' | 'boss' | 'coop_player';
   isAquatic?: boolean;
@@ -21,15 +23,18 @@ interface WorldMapModalProps {
   playerYawDeg: number;
   visionMeters: number;
   currentBiome: BiomeType;
+  homeSettlementId?: PlayableSettlementId;
+  roomSettlements?: MqttSettlementRecord[];
+  localPlayerId?: string | null;
   factions: FactionCampState[];
   entities: MapMarkerEntity[];
 }
 
 // Cached offscreen terrain bitmap so opening M map is instantaneous (0ms)!
 let cachedBiomeCanvas: HTMLCanvasElement | null = null;
-const MAP_PX = 420;
+export const MAP_PX = 420;
 
-function getBiomeBaseCanvas(): HTMLCanvasElement {
+export function getBiomeBaseCanvas(): HTMLCanvasElement {
   if (cachedBiomeCanvas) return cachedBiomeCanvas;
   const c = document.createElement('canvas');
   c.width = MAP_PX;
@@ -85,6 +90,9 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
   playerYawDeg,
   visionMeters,
   currentBiome,
+  homeSettlementId = 'player',
+  roomSettlements,
+  localPlayerId = null,
   factions,
   entities,
 }) => {
@@ -117,27 +125,88 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
     ctx.stroke();
     ctx.restore();
 
-    // Own camp marker
-    const nx = toX(NEST_POS.x);
-    const ny = toY(NEST_POS.z);
+    const roomById = new Map<PlayableSettlementId, MqttSettlementRecord>();
+    if (roomSettlements) {
+      for (const rs of roomSettlements) roomById.set(rs.id, rs);
+    }
+
+    // Draw 5 inland freshwater mini-lakes (drinkable water + freshwater fish!)
+    for (const lake of MINI_LAKES) {
+      const lx = toX(lake.x);
+      const ly = toY(lake.z);
+      const lr = Math.max(5.5, lake.radius * pxPerMeter);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(lx, ly, lr, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(20, 184, 166, 0.85)';
+      ctx.fill();
+      ctx.strokeStyle = '#99f6e4';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.font = 'bold 9px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.lineWidth = 2.6;
+      ctx.strokeStyle = 'rgba(2, 6, 23, 0.85)';
+      ctx.strokeText('Озеро', lx, ly - lr - 3);
+      ctx.fillStyle = '#bae6fd';
+      ctx.fillText('Озеро', lx, ly - lr - 3);
+      ctx.restore();
+    }
+
+    // Own camp marker (supports ANY of the 5 settlements!)
+    const ownSlot = getSettlementSlot(homeSettlementId);
+    const ownX = homeSettlementId === 'player' ? NEST_POS.x : ownSlot.posX;
+    const ownZ = homeSettlementId === 'player' ? NEST_POS.z : ownSlot.posZ;
+    const nx = toX(ownX);
+    const ny = toY(ownZ);
     ctx.fillStyle = '#2dd4bf';
     ctx.strokeStyle = '#042f2e';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.arc(nx, ny, 6.5, 0, Math.PI * 2);
+    ctx.arc(nx, ny, 7, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
     ctx.font = 'bold 11px system-ui, sans-serif';
-    ctx.fillStyle = '#ccfbf1';
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(2, 6, 23, 0.9)';
     ctx.textAlign = 'center';
-    ctx.fillText('Ваш лагерь', nx, ny - 10);
+    ctx.strokeText(`Ваш лагерь`, nx, ny - 10);
+    ctx.fillStyle = '#99f6e4';
+    ctx.fillText(`Ваш лагерь`, nx, ny - 10);
 
-    // 4 Neighbor AI settlements
+    // If local player chose another settlement, still draw the 'player' bay slot if another player owns it!
+    if (homeSettlementId !== 'player') {
+      const bayRec = roomById.get('player');
+      const bx = toX(NEST_POS.x);
+      const by = toY(NEST_POS.z);
+      const isHumanPeer = Boolean(bayRec?.ownerId && bayRec.ownerId !== localPlayerId);
+      ctx.fillStyle = isHumanPeer ? '#38bdf8' : '#94a3b8';
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 2;
+      ctx.fillRect(bx - 5.5, by - 5.5, 11, 11);
+      ctx.strokeRect(bx - 5.5, by - 5.5, 11, 11);
+      ctx.font = 'bold 10px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(2, 6, 23, 0.85)';
+      const bayLabel = isHumanPeer
+        ? `★ ${bayRec?.ownerName ?? 'Игрок'} (Эп.${bayRec?.eraIndex ?? 0})`
+        : `${PLAYABLE_SETTLEMENTS[0].name}`;
+      ctx.strokeText(bayLabel, bx, by - 9);
+      ctx.fillStyle = isHumanPeer ? '#bae6fd' : '#cbd5e1';
+      ctx.fillText(bayLabel, bx, by - 9);
+    }
+
+    // 4 Biome settlements (either AI bot tribe or another co-op player's base!)
     for (const f of factions) {
+      if (f.id === homeSettlementId) continue;
       const fx = toX(f.posX);
       const fy = toY(f.posZ);
-      const col =
-        f.relation === 'captured' || f.relation === 'vassal'
+      const rs = roomById.get(f.id);
+      const isHumanPeer = Boolean(rs?.ownerId && rs.ownerId !== localPlayerId);
+      const col = isHumanPeer
+        ? '#38bdf8'
+        : f.relation === 'captured' || f.relation === 'vassal'
           ? '#4ade80'
           : f.relation === 'allied' || f.relation === 'tributary'
             ? '#38bdf8'
@@ -145,19 +214,28 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
               ? '#fb7185'
               : '#fbbf24';
       ctx.fillStyle = col;
-      ctx.strokeStyle = '#0f172a';
+      ctx.strokeStyle = isHumanPeer ? '#e0f2fe' : '#0f172a';
       ctx.lineWidth = 2;
-      ctx.fillRect(fx - 5.5, fy - 5.5, 11, 11);
-      ctx.strokeRect(fx - 5.5, fy - 5.5, 11, 11);
+      if (isHumanPeer) {
+        ctx.beginPath();
+        ctx.arc(fx, fy, 6.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        ctx.fillRect(fx - 5.5, fy - 5.5, 11, 11);
+        ctx.strokeRect(fx - 5.5, fy - 5.5, 11, 11);
+      }
 
       ctx.font = 'bold 10px system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.lineWidth = 3;
       ctx.strokeStyle = 'rgba(2, 6, 23, 0.85)';
-      const eraBadge = `${f.name} (Эп.${f.eraIndex}${f.eraSubStage === 1 ? '★' : ''})`;
-      ctx.strokeText(eraBadge, fx, fy - 9);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillText(eraBadge, fx, fy - 9);
+      const eraBadge = isHumanPeer
+        ? `★ ${rs?.ownerName ?? 'Игрок'} (Эп.${rs?.eraIndex ?? 0}${rs?.eraSubStage === 1 ? '★' : ''})`
+        : `${f.name} (Эп.${f.eraIndex}${f.eraSubStage === 1 ? '★' : ''})`;
+      ctx.strokeText(eraBadge, fx, fy - 10);
+      ctx.fillStyle = isHumanPeer ? '#bae6fd' : '#ffffff';
+      ctx.fillText(eraBadge, fx, fy - 10);
     }
 
     // Entities (squad, vehicles, detected predators, colossal bosses, co-op players)
@@ -191,9 +269,26 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
         ctx.lineWidth = 3;
         ctx.strokeStyle = 'rgba(2, 6, 23, 0.92)';
         const bossTitle = ent.defeated ? `${ent.label} (возр.)` : ent.label;
-        ctx.strokeText(bossTitle, ex, ey + 20);
+        const titleHalfW = ctx.measureText(bossTitle).width * 0.5;
+        const titleX = Math.max(titleHalfW + 6, Math.min(MAP_PX - titleHalfW - 6, ex));
+        ctx.strokeText(bossTitle, titleX, ey + 19);
         ctx.fillStyle = isWaterBoss ? '#67e8f9' : '#fde047';
-        ctx.fillText(bossTitle, ex, ey + 20);
+        ctx.fillText(bossTitle, titleX, ey + 19);
+        if (ent.dropLabel) {
+          ctx.font = 'bold 8.5px system-ui, sans-serif';
+          ctx.lineWidth = 2.6;
+          ctx.strokeStyle = 'rgba(2, 6, 23, 0.92)';
+          const shortRelic = ent.dropLabel
+            .replace('Перепончатые драконьи крылья', 'Крылья дракона')
+            .replace('Широкие орлиные крылья', 'Орлиные крылья')
+            .replace('Панцирь и костяная чешуя', 'Костяной панцирь');
+          const relicLine = `★ ${shortRelic}`;
+          const relicHalfW = ctx.measureText(relicLine).width * 0.5;
+          const relicX = Math.max(relicHalfW + 6, Math.min(MAP_PX - relicHalfW - 6, ex));
+          ctx.strokeText(relicLine, relicX, ey + 30);
+          ctx.fillStyle = '#fef08a';
+          ctx.fillText(relicLine, relicX, ey + 30);
+        }
       } else if (ent.kind === 'coop_player') {
         ctx.fillStyle = '#38bdf8';
         ctx.strokeStyle = '#ffffff';
@@ -231,7 +326,7 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
     ctx.fill();
     ctx.stroke();
     ctx.restore();
-  }, [open, playerX, playerZ, playerYawDeg, visionMeters, factions, entities]);
+  }, [open, playerX, playerZ, playerYawDeg, visionMeters, homeSettlementId, roomSettlements, localPlayerId, factions, entities]);
 
   if (!open) return null;
 

@@ -129,6 +129,33 @@ export function computeMeleeComboHit(opts: {
   };
 }
 
+/**
+ * Progressive projectile arc gravity by ranged weapon / evolution stage:
+ * Early slings/javelins have noticeable arc; bows/crossbows flatten out;
+ * muskets shoot nearly flat; Era 5 Plasma Rifle flies 100% straight (gravity = 0)!
+ */
+export function getProjectileGravityForWeapon(weaponId?: string | null, eraIndex = 0): number {
+  switch (weaponId) {
+    case 'ranged_stone':
+      return 10.5;
+    case 'ranged_javelin':
+      return 7.0;
+    case 'ranged_bow':
+      return 4.2;
+    case 'ranged_crossbow':
+      return 2.0;
+    case 'ranged_musket':
+      return 0.65;
+    case 'ranged_plasma':
+      return 0;
+    default: {
+      const clamped = Math.max(0, Math.min(5, Math.floor(eraIndex)));
+      const byEra = [10.5, 7.0, 4.2, 2.0, 0.65, 0];
+      return byEra[clamped] ?? 4.2;
+    }
+  }
+}
+
 export function computeAimLaunchVelocity(
   origin: Vec3Like,
   targetPoint: Vec3Like,
@@ -141,27 +168,40 @@ export function computeAimLaunchVelocity(
   const dx = targetPoint.x - origin.x;
   const dy = targetPoint.y - origin.y;
   const dz = targetPoint.z - origin.z;
-  const horizDist = Math.hypot(dx, dz);
-
-  // Estimate flight time for smooth ballistic arc compensation
+  const dist3d = Math.hypot(dx, dy, dz);
   const speed = Math.max(12, projectileSpeed);
-  const time = Math.max(0.08, Math.min(2.2, horizDist / speed));
 
-  let vx = dx / time;
-  let vz = dz / time;
-  let vy = (dy + 0.5 * gravity * time * time) / time;
+  let vx: number;
+  let vy: number;
+  let vz: number;
 
-  // Normalize to desired launch speed while preserving ballistic lift
-  const mag = Math.hypot(vx, vy, vz) || 1;
-  const clampFactor = mag > speed * 1.28 ? (speed * 1.28) / mag : 1;
-  vx *= clampFactor;
-  vy *= clampFactor;
-  vz *= clampFactor;
+  if (gravity <= 0.01) {
+    // Perfectly straight line toward the crosshair target (Era 5 Plasma / zero-gravity rail shots)
+    const inv = dist3d > 0.0001 ? speed / dist3d : speed;
+    vx = dx * inv;
+    vy = dy * inv;
+    vz = dz * inv;
+  } else {
+    // Exact ballistic launch vector that intercepts targetPoint at flight time `time` without distorting vy
+    const time = Math.max(0.05, Math.min(2.4, dist3d / speed));
+    vx = dx / time;
+    vz = dz / time;
+    vy = (dy + 0.5 * gravity * time * time) / time;
 
-  // Apply accuracy spread from eye vision + ranged skill
+    // Only clamp extreme vertical/long-range edge cases to prevent absurd launch speeds
+    const mag = Math.hypot(vx, vy, vz) || 1;
+    if (mag > speed * 1.95) {
+      const scale = (speed * 1.95) / mag;
+      vx *= scale;
+      vy *= scale;
+      vz *= scale;
+    }
+  }
+
+  // Apply accuracy spread from eye vision + ranged skill (tightened for crisp aiming)
   if (spreadAngleRad > 0.0005) {
     const yawJitter = (randA - 0.5) * 2 * spreadAngleRad;
-    const pitchJitter = (randB - 0.5) * 2 * spreadAngleRad * 0.7;
+    const pitchJitter = (randB - 0.5) * 2 * spreadAngleRad * 0.65;
     const cosY = Math.cos(yawJitter);
     const sinY = Math.sin(yawJitter);
     const nvx = vx * cosY - vz * sinY;
@@ -172,6 +212,127 @@ export function computeAimLaunchVelocity(
   }
 
   return { x: vx, y: vy, z: vz };
+}
+
+/**
+ * Pure manual ballistic launch velocity when Auto-Aim is disabled in settings:
+ * Zero target-snapping and zero automatic gravity compensation — fires strictly along the player's
+ * exact crosshair ray at weapon speed so the player leads moving targets & reads ballistic drop themselves!
+ */
+export function computeManualBallisticVelocity(
+  aimDir: Vec3Like,
+  projectileSpeed: number,
+  spreadAngleRad = 0,
+  randA = 0.5,
+  randB = 0.5
+): Vec3Like {
+  const len = Math.hypot(aimDir.x, aimDir.y, aimDir.z) || 1;
+  const speed = Math.max(12, projectileSpeed);
+  let vx = (aimDir.x / len) * speed;
+  let vy = (aimDir.y / len) * speed;
+  let vz = (aimDir.z / len) * speed;
+
+  if (spreadAngleRad > 0.0005) {
+    const yawJitter = (randA - 0.5) * 2 * spreadAngleRad;
+    const pitchJitter = (randB - 0.5) * 2 * spreadAngleRad * 0.65;
+    const cosY = Math.cos(yawJitter);
+    const sinY = Math.sin(yawJitter);
+    const nvx = vx * cosY - vz * sinY;
+    const nvz = vx * sinY + vz * cosY;
+    vx = nvx;
+    vz = nvz;
+    vy += Math.hypot(vx, vz) * Math.tan(pitchJitter);
+  }
+
+  return { x: vx, y: vy, z: vz };
+}
+
+/**
+ * Guaranteed bonus food drop from killing ANY neutral wild creature (land, air, or water):
+ * Scales cleanly with creature size so hunting always replenishes food supplies!
+ */
+export function computeWildKillFoodDrop(scale: number, isAquatic = false): {
+  foodUnits: number;
+  kind: 'fish' | 'meat';
+} {
+  const foodUnits = scale >= 1.85 ? 4 : scale >= 1.3 ? 3 : scale >= 0.75 ? 2 : 1;
+  return {
+    foodUnits,
+    kind: isAquatic ? 'fish' : 'meat',
+  };
+}
+
+export const POISON_DEFAULT_DURATION_SEC = 5.0;
+export const POISON_TICK_DAMAGE = 5;
+export const STUN_DEFAULT_DURATION_SEC = 1.75;
+export const STUN_IMMUNITY_SEC = 4.5;
+
+export type AllyOverheadAlertKind = 'low_hp' | 'starving' | 'hungry';
+
+export const ALLY_HUNGER_DECAY_PER_SEC = 0.24;
+export const ALLY_HUNGRY_THRESHOLD = 30;
+export const ALLY_LOW_HP_RATIO = 0.4;
+
+/**
+ * Pure food-only ally need ticker (NO thirst/sleep for allies):
+ * - Hunger gently decays over time.
+ * - When near camp (or under "5 Лечиться" order) with food available, allies automatically eat back to 100%!
+ * - Only when hunger reaches 0 does starvation slowly drain HP (1.2 HP/s), paired with a clear overhead badge.
+ */
+export function stepAllyHungerNeed(opts: {
+  hunger: number;
+  hp: number;
+  maxHp: number;
+  dt: number;
+  nearCamp: boolean;
+  campFoodAvailable: boolean;
+  healingOrder: boolean;
+}): { hunger: number; hpDelta: number; consumedCampFood: boolean } {
+  const safeDt = Math.max(0, Math.min(opts.dt, 0.5));
+  let hunger = Math.max(0, Math.min(100, opts.hunger - ALLY_HUNGER_DECAY_PER_SEC * safeDt));
+  let consumedCampFood = false;
+
+  // Auto-eat whenever hungry near home camp OR when player issues the Heal/Rest order (5)
+  if (hunger <= 55 && (opts.nearCamp || opts.healingOrder)) {
+    if (opts.campFoodAvailable || opts.nearCamp) {
+      hunger = 100;
+      consumedCampFood = opts.campFoodAvailable;
+    }
+  }
+
+  // Transparent slow starvation drain ONLY when hunger hits 0 (never silent burst death!)
+  let hpDelta = 0;
+  if (hunger <= 0.01 && opts.hp > 1) {
+    hpDelta = -Math.min(opts.hp - 1, 1.2 * safeDt);
+  }
+
+  return { hunger, hpDelta, consumedCampFood };
+}
+
+/**
+ * Computes the highest-priority overhead alert icon/label to show above an allied warrior:
+ * - Low HP (<= 40%) takes top priority so the player can heal/pull them back before death.
+ * - Starving (hunger <= 5%) or Hungry (hunger <= 30%) warns the player clearly.
+ */
+export function getAllyOverheadAlert(
+  hp: number,
+  maxHp: number,
+  hunger: number
+): AllyOverheadAlertKind | null {
+  if (maxHp > 0 && hp > 0 && hp / maxHp <= ALLY_LOW_HP_RATIO) {
+    return 'low_hp';
+  }
+  if (hunger <= 5) return 'starving';
+  if (hunger <= ALLY_HUNGRY_THRESHOLD) return 'hungry';
+  return null;
+}
+
+/**
+ * Eliminates silent ally suicides on spiked walls during sieges:
+ * allies never silently kill themselves from hidden wall-spike recoil.
+ */
+export function computeAllyWallSpikeBacklash(): number {
+  return 0;
 }
 
 export function sampleBallisticArc(
@@ -206,4 +367,110 @@ export function sampleBallisticArc(
   const showImpact = trajectoryRatio >= 0.72 ? impactPoint : null;
 
   return { points, impactPoint: showImpact };
+}
+
+export interface GuardDamageResult {
+  finalDamage: number;
+  blocked: boolean;
+  staminaCost: number;
+}
+
+/**
+ * Pure incoming damage calculation with active Guard / Shield stance (hold X):
+ * - Reduces BOTH melee/boss hits AND ranged projectiles by 50% (half damage).
+ * - Requires at least 4 stamina to hold the guard; drains stamina per blocked hit.
+ */
+export function computeGuardedIncomingDamage(
+  rawDamage: number,
+  opts: {
+    blockReduction: number;
+    isGuarding: boolean;
+    attackKind: 'melee' | 'ranged' | 'boss';
+    currentStamina: number;
+  }
+): GuardDamageResult {
+  const mitigated = Math.max(
+    2,
+    Math.round(rawDamage * Math.max(0.28, 1 - Math.max(0, opts.blockReduction)))
+  );
+  if (opts.isGuarding && opts.currentStamina >= 4) {
+    const staminaCost = opts.attackKind === 'ranged' ? 5 : opts.attackKind === 'boss' ? 8 : 6;
+    return {
+      finalDamage: Math.max(1, Math.round(mitigated * 0.5)),
+      blocked: true,
+      staminaCost,
+    };
+  }
+  return {
+    finalDamage: mitigated,
+    blocked: false,
+    staminaCost: 0,
+  };
+}
+
+export type GatherFocusCycle = 'all' | 'wood' | 'stone' | 'ore' | 'food';
+export const GATHER_FOCUS_CYCLE_ORDER: GatherFocusCycle[] = ['all', 'wood', 'stone', 'ore', 'food'];
+
+export function nextGatherFocus(current: GatherFocusCycle): GatherFocusCycle {
+  const idx = GATHER_FOCUS_CYCLE_ORDER.indexOf(current);
+  return GATHER_FOCUS_CYCLE_ORDER[(idx + 1) % GATHER_FOCUS_CYCLE_ORDER.length];
+}
+
+export const ALLY_CARRY_RETURN_THRESHOLD = 5;
+
+export type AllyCarryResourceKind = 'wood' | 'stone' | 'ore' | 'fruit';
+
+export interface AllyCarrySatchel {
+  wood: number;
+  stone: number;
+  ore: number;
+  fruit: number;
+  ammoAdd: number;
+  totalUnits: number;
+  lastKind: AllyCarryResourceKind;
+}
+
+export function createEmptyAllyCarrySatchel(
+  lastKind: AllyCarryResourceKind = 'wood'
+): AllyCarrySatchel {
+  return {
+    wood: 0,
+    stone: 0,
+    ore: 0,
+    fruit: 0,
+    ammoAdd: 0,
+    totalUnits: 0,
+    lastKind,
+  };
+}
+
+export function addToAllyCarrySatchel(
+  satchel: AllyCarrySatchel | null,
+  kind: AllyCarryResourceKind,
+  amount: number,
+  ammoAdd = 0
+): AllyCarrySatchel {
+  const add = Math.max(0, Math.round(amount));
+  const base = satchel ? { ...satchel } : createEmptyAllyCarrySatchel(kind);
+  base[kind] += add;
+  base.ammoAdd += Math.max(0, Math.round(ammoAdd));
+  base.totalUnits += add;
+  base.lastKind = kind;
+  return base;
+}
+
+export function isAllyCarrySatchelFull(
+  satchel: AllyCarrySatchel | null,
+  threshold = ALLY_CARRY_RETURN_THRESHOLD
+): boolean {
+  return !!satchel && satchel.totalUnits >= threshold;
+}
+
+export function formatAllyCarrySummary(satchel: AllyCarrySatchel): string {
+  const parts: string[] = [];
+  if (satchel.wood > 0) parts.push(`+${satchel.wood} дерева`);
+  if (satchel.stone > 0) parts.push(`+${satchel.stone} камня`);
+  if (satchel.ore > 0) parts.push(`+${satchel.ore} руды`);
+  if (satchel.fruit > 0) parts.push(`+${satchel.fruit} плодов`);
+  return parts.join(', ');
 }

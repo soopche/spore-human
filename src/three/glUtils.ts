@@ -25,26 +25,43 @@ export function detectSoftwareGl(): boolean {
   }
 }
 
+export function isMobileOrTouchDevice(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const coarse = window.matchMedia?.('(pointer: coarse)')?.matches ?? false;
+    const touchPoints = (navigator?.maxTouchPoints ?? 0) > 0;
+    const narrow = Math.min(window.innerWidth || 1280, window.innerHeight || 720) <= 920;
+    const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+    const mobileUa = /Android|iPhone|iPad|iPod|Mobile|Tablet/i.test(ua);
+    return mobileUa || (coarse && touchPoints) || (touchPoints && narrow);
+  } catch {
+    return false;
+  }
+}
+
 export function createStandardRenderer(
   container: HTMLElement,
   isSoftwareGl: boolean
 ): THREE.WebGLRenderer {
+  const isMobile = isMobileOrTouchDevice();
   const renderer = new THREE.WebGLRenderer({
-    antialias: !isSoftwareGl,
+    antialias: !isSoftwareGl && !isMobile,
     powerPreference: 'high-performance',
     alpha: false,
   });
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 0.96;
-  renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+  const maxDpr = isSoftwareGl ? 1 : isMobile ? 1.25 : 1.5;
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
   renderer.shadowMap.enabled = !isSoftwareGl;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.type = isMobile ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
   renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
 
   renderer.domElement.style.display = 'block';
   renderer.domElement.style.width = '100%';
   renderer.domElement.style.height = '100%';
+  renderer.domElement.style.touchAction = 'none';
   container.appendChild(renderer.domElement);
   return renderer;
 }
@@ -212,41 +229,105 @@ function seededRandom(seed: number): () => number {
   };
 }
 
-/**
- * Procedural Creature Skin Textures supporting 6 distinct organic patterns:
- * spots, stripes, scales, camo, tribal, biolum — with matching linear pore/scale bump map.
- */
-export function createCreatureSkinTexture(
+export interface CachedCreatureSkinTextures {
+  map: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+  emissiveMap: THREE.CanvasTexture | null;
+  cacheKey: string;
+}
+
+const MAX_SKIN_TEXTURE_CACHE = 28;
+const skinTextureCache = new Map<string, CachedCreatureSkinTextures>();
+
+export function buildSkinTextureCacheKey(
   primaryHex: string,
   secondaryHex: string,
-  bellyHex: string,
-  pattern: SkinPattern = 'spots',
+  patternColorHex: string,
+  pattern: SkinPattern
+): string {
+  return `${primaryHex.toLowerCase()}_${secondaryHex.toLowerCase()}_${patternColorHex.toLowerCase()}_${pattern}`;
+}
+
+export function clearUnusedCreatureSkinTextureCache(): void {
+  for (const entry of skinTextureCache.values()) {
+    entry.map.dispose();
+    entry.bumpMap.dispose();
+    entry.emissiveMap?.dispose();
+  }
+  skinTextureCache.clear();
+}
+
+/**
+ * Lightweight 256x256 Procedural Creature Skin Texture generator with LRU caching
+ * keyed by `${primaryColor}_${secondaryColor}_${patternColor}_${pattern}` so GPU memory never leaks.
+ * Supports solid, spots, stripes, gradient, biolum (with real emissiveMap), plus legacy scales/camo/tribal.
+ */
+export function getCachedCreatureSkinTextures(
+  primaryHex: string,
+  secondaryHex: string,
+  patternColorHex: string,
+  pattern: SkinPattern = 'solid',
   maxAnisotropy = 4
-): { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture } {
+): CachedCreatureSkinTextures {
+  const safePrimary = primaryHex || '#e25628';
+  const safeSecondary = secondaryHex || '#c8421f';
+  const safePatternColor = patternColorHex || safeSecondary;
+  const cacheKey = buildSkinTextureCacheKey(safePrimary, safeSecondary, safePatternColor, pattern);
+
+  const cached = skinTextureCache.get(cacheKey);
+  if (cached) {
+    // Refresh LRU order
+    skinTextureCache.delete(cacheKey);
+    skinTextureCache.set(cacheKey, cached);
+    return cached;
+  }
+
   const size = 256;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
 
-  const grad = ctx.createLinearGradient(0, 0, 0, size);
-  grad.addColorStop(0.0, primaryHex);
-  grad.addColorStop(0.62, primaryHex);
-  grad.addColorStop(0.84, bellyHex);
-  grad.addColorStop(1.0, bellyHex);
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, size, size);
+  let emissiveCanvas: HTMLCanvasElement | null = null;
+  let eCtx: CanvasRenderingContext2D | null = null;
+  if (pattern === 'biolum') {
+    emissiveCanvas = document.createElement('canvas');
+    emissiveCanvas.width = size;
+    emissiveCanvas.height = size;
+    eCtx = emissiveCanvas.getContext('2d')!;
+    eCtx.fillStyle = '#000000';
+    eCtx.fillRect(0, 0, size, size);
+  }
+
+  // Base coat
+  if (pattern === 'gradient') {
+    const grad = ctx.createLinearGradient(0, 0, 0, size);
+    grad.addColorStop(0.0, safePrimary);
+    grad.addColorStop(0.42, safePrimary);
+    grad.addColorStop(0.76, safeSecondary);
+    grad.addColorStop(1.0, safeSecondary);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+  } else {
+    const grad = ctx.createLinearGradient(0, 0, 0, size);
+    grad.addColorStop(0.0, safePrimary);
+    grad.addColorStop(0.7, safePrimary);
+    grad.addColorStop(0.92, safeSecondary);
+    grad.addColorStop(1.0, safeSecondary);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+  }
 
   const rand = seededRandom(4217 + pattern.length * 131);
 
-  // Subtle organic mottling
-  for (let i = 0; i < 36; i++) {
+  // Subtle organic skin mottling (keeps silhouettes dimensional, never flat plastic)
+  for (let i = 0; i < 28; i++) {
     const x = rand() * size;
     const y = rand() * size * 0.72;
-    const r = 10 + rand() * 24;
+    const r = 10 + rand() * 22;
     const g = ctx.createRadialGradient(x, y, 1, x, y, r);
-    g.addColorStop(0, 'rgba(255, 226, 165, 0.22)');
-    g.addColorStop(1, 'rgba(255, 226, 165, 0)');
+    g.addColorStop(0, 'rgba(255, 240, 210, 0.16)');
+    g.addColorStop(1, 'rgba(255, 240, 210, 0)');
     ctx.fillStyle = g;
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
@@ -254,41 +335,89 @@ export function createCreatureSkinTexture(
   }
 
   // Pattern layer
-  if (pattern === 'spots') {
-    for (let i = 0; i < 65; i++) {
+  if (pattern === 'solid') {
+    // Soft dorsal sheen highlight for volumetric solid coat
+    const sheen = ctx.createLinearGradient(0, 0, 0, size * 0.45);
+    sheen.addColorStop(0, 'rgba(255,255,255,0.12)');
+    sheen.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = sheen;
+    ctx.fillRect(0, 0, size, size * 0.45);
+  } else if (pattern === 'gradient') {
+    // Subtle iridescent dorsal shimmer band in patternColor
+    const shimmer = ctx.createLinearGradient(0, size * 0.14, 0, size * 0.56);
+    shimmer.addColorStop(0, 'rgba(0,0,0,0)');
+    shimmer.addColorStop(0.5, safePatternColor);
+    shimmer.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.globalAlpha = 0.28;
+    ctx.fillStyle = shimmer;
+    ctx.fillRect(0, size * 0.14, size, size * 0.42);
+    ctx.globalAlpha = 1;
+  } else if (pattern === 'spots') {
+    for (let i = 0; i < 62; i++) {
       const x = rand() * size;
-      const y = 10 + rand() * (size * 0.6);
-      const rx = 4 + rand() * 11;
-      const ry = rx * (0.7 + rand() * 0.5);
+      const y = 8 + rand() * (size * 0.66);
+      const rx = 4.5 + rand() * 11;
+      const ry = rx * (0.72 + rand() * 0.48);
       ctx.save();
       ctx.translate(x, y);
       ctx.rotate(rand() * Math.PI);
-      ctx.fillStyle = secondaryHex;
-      ctx.globalAlpha = 0.72 + rand() * 0.24;
+      ctx.fillStyle = safePatternColor;
+      ctx.globalAlpha = 0.78 + rand() * 0.2;
       ctx.beginPath();
       ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
       ctx.fill();
       if (rx > 8) {
-        ctx.globalAlpha = 0.22;
+        ctx.globalAlpha = 0.2;
         ctx.fillStyle = '#ffffff';
         ctx.beginPath();
-        ctx.ellipse(-rx * 0.2, -ry * 0.2, rx * 0.42, ry * 0.36, 0, 0, Math.PI * 2);
+        ctx.ellipse(-rx * 0.2, -ry * 0.2, rx * 0.4, ry * 0.34, 0, 0, Math.PI * 2);
         ctx.fill();
       }
       ctx.restore();
     }
   } else if (pattern === 'stripes') {
-    ctx.fillStyle = secondaryHex;
+    ctx.fillStyle = safePatternColor;
     for (let s = 0; s < 10; s++) {
       const sx = (s / 10) * size;
-      ctx.globalAlpha = 0.78;
+      ctx.globalAlpha = 0.84;
       ctx.beginPath();
       ctx.moveTo(sx, 0);
-      ctx.bezierCurveTo(sx + 18, size * 0.25, sx - 12, size * 0.5, sx + 8, size * 0.74);
-      ctx.lineTo(sx - 6, size * 0.74);
-      ctx.bezierCurveTo(sx - 24, size * 0.5, sx + 4, size * 0.25, sx - 12, 0);
+      ctx.bezierCurveTo(sx + 18, size * 0.26, sx - 12, size * 0.52, sx + 8, size * 0.78);
+      ctx.lineTo(sx - 7, size * 0.78);
+      ctx.bezierCurveTo(sx - 25, size * 0.52, sx + 4, size * 0.26, sx - 13, 0);
       ctx.closePath();
       ctx.fill();
+    }
+  } else if (pattern === 'biolum') {
+    // Deepen base slightly so bioluminescent nodes pop strongly both day and night
+    ctx.fillStyle = 'rgba(6, 12, 24, 0.22)';
+    ctx.fillRect(0, 0, size, size * 0.76);
+
+    for (let i = 0; i < 52; i++) {
+      const x = rand() * size;
+      const y = 8 + rand() * (size * 0.68);
+      const r = 5.5 + rand() * 12;
+
+      const g = ctx.createRadialGradient(x, y, 0.8, x, y, r);
+      g.addColorStop(0, '#ffffff');
+      g.addColorStop(0.32, safePatternColor);
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g;
+      ctx.globalAlpha = 0.94;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (eCtx) {
+        const eg = eCtx.createRadialGradient(x, y, 0.8, x, y, r * 1.15);
+        eg.addColorStop(0, '#ffffff');
+        eg.addColorStop(0.42, safePatternColor);
+        eg.addColorStop(1, 'rgba(0,0,0,0)');
+        eCtx.fillStyle = eg;
+        eCtx.beginPath();
+        eCtx.arc(x, y, r * 1.15, 0, Math.PI * 2);
+        eCtx.fill();
+      }
     }
   } else if (pattern === 'scales') {
     const step = 20;
@@ -297,8 +426,8 @@ export function createCreatureSkinTexture(
       const off = (row % 2) * (step / 2);
       for (let col = -1; col < 15; col++) {
         const x = col * step + off;
-        ctx.fillStyle = secondaryHex;
-        ctx.globalAlpha = 0.45 + (row % 3) * 0.1;
+        ctx.fillStyle = safePatternColor;
+        ctx.globalAlpha = 0.48 + (row % 3) * 0.1;
         ctx.beginPath();
         ctx.arc(x, y, 10, 0, Math.PI);
         ctx.fill();
@@ -316,7 +445,7 @@ export function createCreatureSkinTexture(
       ctx.save();
       ctx.translate(x, y);
       ctx.rotate(rand() * Math.PI);
-      ctx.fillStyle = i % 3 === 0 ? bellyHex : secondaryHex;
+      ctx.fillStyle = i % 3 === 0 ? safeSecondary : safePatternColor;
       ctx.globalAlpha = 0.65;
       ctx.beginPath();
       ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
@@ -324,7 +453,7 @@ export function createCreatureSkinTexture(
       ctx.restore();
     }
   } else if (pattern === 'tribal') {
-    ctx.strokeStyle = secondaryHex;
+    ctx.strokeStyle = safePatternColor;
     ctx.lineWidth = 5;
     ctx.globalAlpha = 0.85;
     for (let row = 0; row < 5; row++) {
@@ -342,25 +471,10 @@ export function createCreatureSkinTexture(
       ctx.arc(16 + i * 16, 18 + (i % 3) * 52, 3.2, 0, Math.PI * 2);
       ctx.fill();
     }
-  } else if (pattern === 'biolum') {
-    for (let i = 0; i < 48; i++) {
-      const x = rand() * size;
-      const y = 10 + rand() * (size * 0.65);
-      const r = 6 + rand() * 14;
-      const g = ctx.createRadialGradient(x, y, 1, x, y, r);
-      g.addColorStop(0, '#ffffff');
-      g.addColorStop(0.35, secondaryHex);
-      g.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = g;
-      ctx.globalAlpha = 0.9;
-      ctx.beginPath();
-      ctx.arc(x, y, r, 0, Math.PI * 2);
-      ctx.fill();
-    }
   }
   ctx.globalAlpha = 1;
 
-  // Bump map
+  // Lightweight 128x128 organic pore/scale bump map
   const bumpCanvas = document.createElement('canvas');
   bumpCanvas.width = 128;
   bumpCanvas.height = 128;
@@ -378,11 +492,11 @@ export function createCreatureSkinTexture(
       }
     }
   } else {
-    for (let i = 0; i < 160; i++) {
+    for (let i = 0; i < 140; i++) {
       const x = rand() * 128;
       const y = rand() * 128;
-      const r = 1.5 + rand() * 3.5;
-      bCtx.fillStyle = rand() > 0.5 ? 'rgba(220,220,220,0.36)' : 'rgba(50,50,50,0.3)';
+      const r = 1.5 + rand() * 3.2;
+      bCtx.fillStyle = rand() > 0.5 ? 'rgba(220,220,220,0.34)' : 'rgba(50,50,50,0.28)';
       bCtx.beginPath();
       bCtx.arc(x, y, r, 0, Math.PI * 2);
       bCtx.fill();
@@ -399,7 +513,54 @@ export function createCreatureSkinTexture(
   bumpMap.wrapS = THREE.RepeatWrapping;
   bumpMap.wrapT = THREE.RepeatWrapping;
 
-  return { map, bumpMap };
+  let emissiveMap: THREE.CanvasTexture | null = null;
+  if (emissiveCanvas) {
+    emissiveMap = new THREE.CanvasTexture(emissiveCanvas);
+    emissiveMap.colorSpace = THREE.SRGBColorSpace;
+    emissiveMap.wrapS = THREE.RepeatWrapping;
+    emissiveMap.wrapT = THREE.ClampToEdgeWrapping;
+    emissiveMap.anisotropy = Math.min(8, maxAnisotropy);
+  }
+
+  const entry: CachedCreatureSkinTextures = {
+    map,
+    bumpMap,
+    emissiveMap,
+    cacheKey,
+  };
+
+  // LRU eviction: dispose oldest unused textures to prevent GPU memory leaks
+  if (skinTextureCache.size >= MAX_SKIN_TEXTURE_CACHE) {
+    const oldestKey = skinTextureCache.keys().next().value;
+    if (oldestKey) {
+      const evicted = skinTextureCache.get(oldestKey);
+      skinTextureCache.delete(oldestKey);
+      if (evicted) {
+        evicted.map.dispose();
+        evicted.bumpMap.dispose();
+        evicted.emissiveMap?.dispose();
+      }
+    }
+  }
+  skinTextureCache.set(cacheKey, entry);
+  return entry;
+}
+
+export function createCreatureSkinTexture(
+  primaryHex: string,
+  secondaryHex: string,
+  bellyOrPatternHex: string,
+  pattern: SkinPattern = 'spots',
+  maxAnisotropy = 4
+): { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture; emissiveMap: THREE.CanvasTexture | null } {
+  const cached = getCachedCreatureSkinTextures(
+    primaryHex,
+    secondaryHex,
+    secondaryHex || bellyOrPatternHex,
+    pattern,
+    maxAnisotropy
+  );
+  return { map: cached.map, bumpMap: cached.bumpMap, emissiveMap: cached.emissiveMap };
 }
 
 export function createSpottedSkinTexture(

@@ -1,6 +1,7 @@
 import {
   CampResources,
   EraIndex,
+  EraResearchState,
   EraSubStage,
   getEraDefinition,
   legacyEraToIndex,
@@ -9,6 +10,7 @@ import {
   FactionCampState,
   FactionId,
   SquadClass,
+  SquadCombatStance,
   SquadFormation,
   createDefaultFactions,
   normalizeCampResources,
@@ -29,9 +31,13 @@ import {
   DEFAULT_BODY_POSE,
   DietType,
   EquippedPart,
+  INTERNAL_ORGANS_BY_ID,
+  InternalOrganId,
   LEGACY_PART_ID_MAP,
+  MAX_EQUIPPED_INTERNAL_ORGANS,
   PARTS_BY_ID,
   PartSlot,
+  getDefaultUnlockedOrganIds,
   getDefaultUnlockedPartIds,
   normalizeBodyPose,
 } from './partsCatalog';
@@ -48,12 +54,21 @@ import {
 
 export type SquadCommand = 'follow' | 'attack' | 'gather' | 'hold' | 'heal';
 
-export type SkinPattern = 'spots' | 'stripes' | 'scales' | 'camo' | 'tribal' | 'biolum';
+export type AppearancePattern = 'solid' | 'spots' | 'stripes' | 'gradient' | 'biolum';
+export type SkinPattern = AppearancePattern | 'scales' | 'camo' | 'tribal';
 export type EyeIrisStyle = 'round' | 'slit' | 'glow' | 'ringed';
+
+export interface CreatureAppearance {
+  primaryColor: string;
+  secondaryColor: string;
+  patternColor: string;
+  pattern: AppearancePattern;
+}
 
 export interface CreaturePalette {
   primary: string;
   secondary: string;
+  patternColor?: string;
   belly: string;
   limbs: string;
   eyeIris: string;
@@ -72,11 +87,20 @@ export interface SquadMemberRecord {
   hp: number;
   maxHp: number;
   originFactionId?: FactionId;
+  /** If set, this warrior is a borrowed levy from a vassal/allied kingdom (max 1 per kingdom; returns home when treaty ends). */
+  vassalFactionId?: FactionId;
+  isCommander?: boolean;
+  customColor?: string;
+  upgradeTier?: number; // 0..3
+  reviveTimer?: number; // >0 while Commander is reviving (0..60s)
+  carryingKind?: 'wood' | 'stone' | 'ore' | 'fruit' | null;
+  carryingCount?: number;
 }
 
 export interface SquadState {
   command: SquadCommand;
   formation: SquadFormation;
+  combatStance?: SquadCombatStance;
   members: SquadMemberRecord[];
 }
 
@@ -116,12 +140,16 @@ export interface CreatureSaveData {
   posture: BodyPosture;
   bodyPose: BodyPoseConfig;
   palette: CreaturePalette;
+  appearance: CreatureAppearance;
   parts: EquippedPart[];
+  internalOrgans: InternalOrganId[];
+  unlockedOrgans: InternalOrganId[];
   stats: CoreStats;
   needs: NeedsState;
   era: EraId;
   eraIndex: EraIndex;
   eraSubStage: EraSubStage;
+  eraResearch?: EraResearchState | null;
   dnaPoints: number;
   squad: SquadState;
   skills: CombatSkills;
@@ -134,6 +162,7 @@ export interface CreatureSaveData {
   unlockedParts: string[];
   timeOfDay: number;
   dayCount: number;
+  cityGuardLevel?: number;
   stage1Session?: Stage1SessionMeta;
 }
 
@@ -228,6 +257,7 @@ export const DEFAULT_AMPHIBIAN_PARTS: EquippedPart[] = [
   { slot: 'eyes', partId: 'eyes_stalk', attachment: 'top', scale: 1.05 },
   { slot: 'mouth', partId: 'mouth_omnivore_smile', attachment: 'front', scale: 1.0 },
   { slot: 'arms', partId: 'arms_clawed_fins', attachment: 'front', scale: 0.95 },
+  { slot: 'hands', partId: 'hands_amphibian_palms', attachment: 'front', scale: 1.0 },
   { slot: 'legs', partId: 'legs_webbed_hopper', attachment: 'rear', scale: 1.05 },
   { slot: 'tail', partId: 'tail_fish_fan', attachment: 'rear', scale: 1.05 },
 ];
@@ -237,20 +267,18 @@ export const SCRATCH_BASE_PARTS: EquippedPart[] = [
   { slot: 'eyes', partId: 'eyes_primitive', attachment: 'front', scale: 0.95 },
   { slot: 'mouth', partId: 'mouth_amphibian_fish', attachment: 'front', scale: 0.95 },
   { slot: 'arms', partId: 'arms_broad_fins', attachment: 'mid', scale: 0.9 },
+  { slot: 'hands', partId: 'hands_webbed_flippers', attachment: 'front', scale: 0.95 },
   { slot: 'legs', partId: 'legs_webbed_hopper', attachment: 'rear', scale: 0.9 },
   { slot: 'tail', partId: 'tail_fish_fan', attachment: 'rear', scale: 0.95 },
 ];
 
-export function createDefaultSquad(maxHp: number): SquadState {
+export function createDefaultSquad(_maxHp: number): SquadState {
+  // Era 0 SubStage 0 starts solo: City Guard unlocks at Era 0★, Commander at Era 1.
   return {
     command: 'follow',
     formation: 'wedge',
-    members: [
-      { id: 'ally_1', name: 'Риф #1', role: 'infantry', recruited: true, level: 1, xp: 0, nextXp: 40, hp: maxHp, maxHp },
-      { id: 'ally_2', name: 'Кора #2', role: 'gatherer', recruited: false, level: 1, xp: 0, nextXp: 40, hp: maxHp, maxHp },
-      { id: 'ally_3', name: 'Шельф #3', role: 'archer', recruited: false, level: 1, xp: 0, nextXp: 40, hp: maxHp, maxHp },
-      { id: 'ally_4', name: 'Грант #4', role: 'guardian', recruited: false, level: 2, xp: 0, nextXp: 60, hp: Math.round(maxHp * 1.25), maxHp: Math.round(maxHp * 1.25) },
-    ],
+    combatStance: 'melee',
+    members: [],
   };
 }
 
@@ -267,30 +295,48 @@ export function createPresetSave(preset: 'amphibian' | 'scratch'): CreatureSaveD
       ? DEFAULT_AMPHIBIAN_PARTS.map((p) => ({ ...p }))
       : SCRATCH_BASE_PARTS.map((p) => ({ ...p }));
 
+  const appearance: CreatureAppearance =
+    preset === 'amphibian'
+      ? {
+          primaryColor: '#e25628',
+          secondaryColor: '#c8421f',
+          patternColor: '#1ca3a0',
+          pattern: 'spots',
+        }
+      : {
+          primaryColor: '#4da87a',
+          secondaryColor: '#347d58',
+          patternColor: '#e5b84b',
+          pattern: 'stripes',
+        };
+
   const palette: CreaturePalette =
     preset === 'amphibian'
       ? {
-          primary: '#e25628',
-          secondary: '#1ca3a0',
+          primary: appearance.primaryColor,
+          secondary: appearance.secondaryColor,
+          patternColor: appearance.patternColor,
           belly: '#f0b882',
           limbs: '#c8421f',
           eyeIris: '#6e3a1c',
-          pattern: 'spots',
+          pattern: appearance.pattern,
           eyeStyle: 'round',
         }
       : {
-          primary: '#4da87a',
-          secondary: '#e5b84b',
+          primary: appearance.primaryColor,
+          secondary: appearance.secondaryColor,
+          patternColor: appearance.patternColor,
           belly: '#d9efc8',
           limbs: '#347d58',
           eyeIris: '#5a3a1e',
-          pattern: 'stripes',
+          pattern: appearance.pattern,
           eyeStyle: 'round',
         };
 
   const progression = createDefaultProgression();
   const posture: BodyPosture = 'aquatic';
-  const metrics = computeCreatureStats(parts, 'omnivore', progression.bonusStats, posture);
+  const internalOrgans: InternalOrganId[] = [];
+  const metrics = computeCreatureStats(parts, 'omnivore', progression.bonusStats, posture, internalOrgans);
 
   return {
     version: 3,
@@ -300,7 +346,10 @@ export function createPresetSave(preset: 'amphibian' | 'scratch'): CreatureSaveD
     posture,
     bodyPose: { ...DEFAULT_BODY_POSE },
     palette,
+    appearance,
     parts,
+    internalOrgans,
+    unlockedOrgans: getDefaultUnlockedOrganIds(),
     stats: metrics.core,
     needs: {
       hp: metrics.derived.maxHp,
@@ -336,6 +385,188 @@ export function createPresetSave(preset: 'amphibian' | 'scratch'): CreatureSaveD
     timeOfDay: 0.34,
     dayCount: 1,
   };
+}
+
+export const APPEARANCE_PATTERNS: AppearancePattern[] = [
+  'solid',
+  'spots',
+  'stripes',
+  'gradient',
+  'biolum',
+];
+
+export function normalizeAppearancePattern(raw: unknown, fallback: AppearancePattern = 'solid'): AppearancePattern {
+  if (typeof raw !== 'string') return fallback;
+  const v = raw.trim().toLowerCase();
+  if (v === 'solid' || v === 'none' || v === 'plain') return 'solid';
+  if (v === 'spots' || v === 'spotted' || v === 'dots') return 'spots';
+  if (v === 'stripes' || v === 'striped' || v === 'tiger') return 'stripes';
+  if (v === 'gradient' || v === 'fade' || v === 'ombre') return 'gradient';
+  if (v === 'biolum' || v === 'bioluminescence' || v === 'glow' || v === 'neon') return 'biolum';
+  return fallback;
+}
+
+export function normalizeAppearance(
+  raw: unknown,
+  fallback?: Partial<CreatureAppearance> | Partial<CreaturePalette>
+): CreatureAppearance {
+  const rec = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
+  const fb = (fallback && typeof fallback === 'object' ? fallback : {}) as Record<string, unknown>;
+  const primaryColor = isHexColor(rec.primaryColor)
+    ? rec.primaryColor.trim()
+    : isHexColor(fb.primaryColor)
+      ? fb.primaryColor.trim()
+      : isHexColor(fb.primary)
+        ? fb.primary.trim()
+        : '#e25628';
+  const secondaryColor = isHexColor(rec.secondaryColor)
+    ? rec.secondaryColor.trim()
+    : isHexColor(fb.secondaryColor)
+      ? fb.secondaryColor.trim()
+      : isHexColor(fb.secondary)
+        ? fb.secondary.trim()
+        : deriveComplementaryTint(primaryColor, 0.78);
+  const patternColor = isHexColor(rec.patternColor)
+    ? rec.patternColor.trim()
+    : isHexColor(fb.patternColor)
+      ? fb.patternColor.trim()
+      : secondaryColor;
+  const fallbackPattern = normalizeAppearancePattern(fb.pattern, 'solid');
+  const pattern = normalizeAppearancePattern(rec.pattern, fallbackPattern);
+  return {
+    primaryColor,
+    secondaryColor,
+    patternColor,
+    pattern,
+  };
+}
+
+export function syncPaletteWithAppearance(
+  palette: Partial<CreaturePalette>,
+  appearance: CreatureAppearance
+): CreaturePalette {
+  const belly = isHexColor(palette.belly)
+    ? palette.belly.trim()
+    : deriveComplementaryTint(appearance.primaryColor, 1.52);
+  const eyeIris = isHexColor(palette.eyeIris) ? palette.eyeIris.trim() : '#6e3a1c';
+  const validEyes: EyeIrisStyle[] = ['round', 'slit', 'glow', 'ringed'];
+  const eyeStyle = validEyes.includes(palette.eyeStyle as EyeIrisStyle)
+    ? (palette.eyeStyle as EyeIrisStyle)
+    : 'round';
+
+  return {
+    primary: appearance.primaryColor,
+    secondary: appearance.secondaryColor,
+    patternColor: appearance.patternColor,
+    belly,
+    limbs: appearance.secondaryColor,
+    eyeIris,
+    pattern: appearance.pattern,
+    eyeStyle,
+  };
+}
+
+export function randomizeAppearance(rng: () => number = Math.random): CreatureAppearance {
+  const palettes: Array<[string, string, string]> = [
+    ['#e25628', '#c8421f', '#14b8a6'],
+    ['#2563eb', '#1d4ed8', '#38bdf8'],
+    ['#16a34a', '#15803d', '#facc15'],
+    ['#9333ea', '#6b21a8', '#f472b6'],
+    ['#0d9488', '#115e59', '#fde047'],
+    ['#dc2626', '#991b1b', '#fb923c'],
+    ['#0284c7', '#0369a1', '#2dd4bf'],
+    ['#d97706', '#92400e', '#fef08a'],
+    ['#4f46e5', '#312e81', '#22d3ee'],
+    ['#db2777', '#831843', '#fde047'],
+    ['#65a30d', '#3f6212', '#fb7185'],
+    ['#0891b2', '#164e63', '#a3e635'],
+  ];
+  const pick = palettes[Math.floor(rng() * palettes.length) % palettes.length];
+  const pattern = APPEARANCE_PATTERNS[Math.floor(rng() * APPEARANCE_PATTERNS.length) % APPEARANCE_PATTERNS.length];
+  return {
+    primaryColor: pick[0],
+    secondaryColor: pick[1],
+    patternColor: pick[2],
+    pattern,
+  };
+}
+
+function matchStage1OrganToken(token: string): InternalOrganId | null {
+  const v = token.toLowerCase();
+  if (v === 'organ_regen_gland' || v.includes('regen') || v.includes('реген') || v.includes('heal')) {
+    return 'organ_regen_gland';
+  }
+  if (v === 'organ_chloroplast' || v.includes('chloro') || v.includes('хлоро') || v.includes('photo') || v.includes('фотосинт')) {
+    return 'organ_chloroplast';
+  }
+  if (v === 'organ_bio_heart' || v.includes('heart') || v.includes('сердц')) {
+    return 'organ_bio_heart';
+  }
+  if (
+    v === 'organ_air_sac' ||
+    v.includes('air_sac') ||
+    v.includes('airsac') ||
+    v.includes('bladder') ||
+    v.includes('воздуш') ||
+    v.includes('мешок')
+  ) {
+    return 'organ_air_sac';
+  }
+  if (v in INTERNAL_ORGANS_BY_ID) {
+    return v as InternalOrganId;
+  }
+  return null;
+}
+
+function extractInternalOrgansFromPayload(
+  obj: Record<string, unknown>,
+  nestedTraits: Record<string, unknown>
+): InternalOrganId[] {
+  const found = new Set<InternalOrganId>();
+  const addToken = (val: unknown) => {
+    if (typeof val === 'string') {
+      const m = matchStage1OrganToken(val);
+      if (m) found.add(m);
+    }
+  };
+
+  const inspectList = (arr: unknown) => {
+    if (!Array.isArray(arr)) return;
+    for (const item of arr) {
+      if (typeof item === 'string') {
+        addToken(item);
+      } else if (item && typeof item === 'object') {
+        const rec = item as Record<string, unknown>;
+        addToken(rec.id);
+        addToken(rec.organId);
+        addToken(rec.type);
+        addToken(rec.key);
+        addToken(rec.name);
+        addToken(rec.label);
+      }
+    }
+  };
+
+  inspectList(obj.internalOrgans);
+  inspectList(obj.organs);
+  inspectList(obj.parts);
+  inspectList(obj.cells);
+  inspectList(obj.organelles);
+
+  const inspectMap = (mapObj: unknown) => {
+    if (!mapObj || typeof mapObj !== 'object' || Array.isArray(mapObj)) return;
+    for (const [k, v] of Object.entries(mapObj as Record<string, unknown>)) {
+      if (v === true || (typeof v === 'number' && v > 0)) {
+        addToken(k);
+      }
+    }
+  };
+
+  inspectMap(obj.organs);
+  inspectMap(obj.internalOrgans);
+  inspectMap(nestedTraits);
+
+  return Array.from(found).slice(0, MAX_EQUIPPED_INTERNAL_ORGANS);
 }
 
 function isHexColor(value: unknown): value is string {
@@ -582,6 +813,29 @@ function mapLegacyParts(raw: Record<string, unknown>, diet: DietType): EquippedP
     }
 
     if (validParts.length >= 3) {
+      // Backwards-compatible migration: if a legacy save has 'arms' but no 'hands', pair matching hands cleanly!
+      if (!seenSlots.has('hands')) {
+        const eqArms = validParts.find((p) => p.slot === 'arms');
+        const inferredHandMap: Record<string, string> = {
+          arms_broad_fins: 'hands_webbed_flippers',
+          arms_webbed_palms: 'hands_webbed_flippers',
+          arms_razor_claws: 'hands_razor_claws',
+          arms_heavy_fists: 'hands_heavy_knuckles',
+          arms_dexterous_hands: 'hands_artisan_fingers',
+          arms_humanoid_tool: 'hands_artisan_fingers',
+          arms_pincer_claws: 'hands_pincer_claws',
+          arms_mantis_blades: 'hands_mantis_blades',
+          arms_bear_paws: 'hands_bear_paws',
+        };
+        const mappedHandId = (eqArms && inferredHandMap[eqArms.partId]) || 'hands_amphibian_palms';
+        validParts.push({
+          slot: 'hands',
+          partId: mappedHandId,
+          attachment: 'front',
+          scale: eqArms?.scale ?? 1.0,
+        });
+        seenSlots.add('hands');
+      }
       for (const fallback of base) {
         if (!seenSlots.has(fallback.slot)) {
           validParts.push(fallback);
@@ -688,14 +942,44 @@ export function parseSporeAnalogDna(
       ? obj.palette
       : {}
   ) as Record<string, unknown>;
+  const appObj = (
+    obj.appearance && typeof obj.appearance === 'object' && !Array.isArray(obj.appearance)
+      ? obj.appearance
+      : null
+  ) as Record<string, unknown> | null;
+
   const primaryCandidate =
-    palObj.primary ?? obj.primaryColor ?? obj.bodyColor ?? obj.mainColor ?? obj.color;
+    appObj?.primaryColor ??
+    palObj.primary ??
+    obj.primaryColor ??
+    obj.bodyColor ??
+    obj.mainColor ??
+    obj.color;
   const secondaryCandidate =
-    palObj.secondary ?? obj.secondaryColor ?? obj.accentColor ?? obj.spotsColor ?? obj.finColor;
+    appObj?.secondaryColor ??
+    palObj.secondary ??
+    obj.secondaryColor ??
+    obj.accentColor ??
+    obj.finColor;
+  const patternColorCandidate =
+    appObj?.patternColor ??
+    palObj.patternColor ??
+    obj.patternColor ??
+    obj.spotsColor ??
+    secondaryCandidate;
   const bellyCandidate = palObj.belly ?? obj.bellyColor;
   const limbsCandidate = palObj.limbs ?? obj.limbColor;
   const eyeCandidate = palObj.eyeIris ?? obj.eyeColor;
-  const validPatterns: SkinPattern[] = ['spots', 'stripes', 'scales', 'camo', 'tribal', 'biolum'];
+  const validPatterns: SkinPattern[] = [
+    'solid',
+    'spots',
+    'stripes',
+    'gradient',
+    'biolum',
+    'scales',
+    'camo',
+    'tribal',
+  ];
   const validEyeStyles: EyeIrisStyle[] = ['round', 'slit', 'glow', 'ringed'];
   const primaryResolved = isHexColor(primaryCandidate)
     ? primaryCandidate.trim()
@@ -703,6 +987,9 @@ export function parseSporeAnalogDna(
   const secondaryResolved = isHexColor(secondaryCandidate)
     ? secondaryCandidate.trim()
     : defaults.palette.secondary;
+  const patternColorResolved = isHexColor(patternColorCandidate)
+    ? patternColorCandidate.trim()
+    : secondaryResolved;
   const bellyResolved = isHexColor(bellyCandidate)
     ? bellyCandidate.trim()
     : isHexColor(primaryCandidate)
@@ -710,21 +997,35 @@ export function parseSporeAnalogDna(
       : defaults.palette.belly;
   const limbsResolved = isHexColor(limbsCandidate)
     ? limbsCandidate.trim()
-    : isHexColor(primaryCandidate)
-      ? deriveComplementaryTint(primaryResolved, 0.82)
-      : defaults.palette.limbs;
+    : appObj?.secondaryColor && isHexColor(appObj.secondaryColor)
+      ? appObj.secondaryColor.trim()
+      : isHexColor(primaryCandidate)
+        ? deriveComplementaryTint(primaryResolved, 0.82)
+        : defaults.palette.limbs;
+
+  // If appearance object exists, honor its pattern; if legacy save has NO appearance object, safely default pattern to 'solid'
+  const rawPatternCandidate = appObj?.pattern ?? palObj.pattern ?? obj.pattern;
+  const resolvedSkinPattern: SkinPattern = appObj
+    ? normalizeAppearancePattern(appObj.pattern, 'solid')
+    : validPatterns.includes(rawPatternCandidate as SkinPattern)
+      ? (rawPatternCandidate as SkinPattern)
+      : 'solid';
+
+  const appearance: CreatureAppearance = {
+    primaryColor: primaryResolved,
+    secondaryColor: secondaryResolved,
+    patternColor: patternColorResolved,
+    pattern: normalizeAppearancePattern(resolvedSkinPattern, 'solid'),
+  };
 
   const palette: CreaturePalette = {
     primary: primaryResolved,
     secondary: secondaryResolved,
+    patternColor: patternColorResolved,
     belly: bellyResolved,
     limbs: limbsResolved,
     eyeIris: isHexColor(eyeCandidate) ? eyeCandidate.trim() : defaults.palette.eyeIris,
-    pattern: validPatterns.includes((palObj.pattern ?? obj.pattern) as SkinPattern)
-      ? ((palObj.pattern ?? obj.pattern) as SkinPattern)
-      : !isUnified
-        ? 'scales'
-        : defaults.palette.pattern,
+    pattern: resolvedSkinPattern,
     eyeStyle: validEyeStyles.includes((palObj.eyeStyle ?? obj.eyeStyle) as EyeIrisStyle)
       ? ((palObj.eyeStyle ?? obj.eyeStyle) as EyeIrisStyle)
       : diet === 'carnivore' && !isUnified
@@ -918,7 +1219,26 @@ export function parseSporeAnalogDna(
     }
   }
 
-  const metrics = computeCreatureStats(parts, diet, progression.bonusStats, posture);
+  // Extract Stage 1 / saved internal organs (Железа регенерации, Хлоропласт, Био-сердце, Воздушный мешок + land organs)
+  const internalOrgans = extractInternalOrgansFromPayload(obj, nestedTraits);
+  if (!isUnified && internalOrgans.length > 0) {
+    for (const orgId of internalOrgans) {
+      const def = INTERNAL_ORGANS_BY_ID[orgId];
+      if (def) inheritedTraits.push(def.name);
+    }
+  }
+
+  const unlockedOrganSet = new Set<InternalOrganId>(getDefaultUnlockedOrganIds());
+  if (Array.isArray(obj.unlockedOrgans)) {
+    for (const oid of obj.unlockedOrgans) {
+      if (typeof oid === 'string' && oid in INTERNAL_ORGANS_BY_ID) {
+        unlockedOrganSet.add(oid as InternalOrganId);
+      }
+    }
+  }
+  for (const oid of internalOrgans) unlockedOrganSet.add(oid);
+
+  const metrics = computeCreatureStats(parts, diet, progression.bonusStats, posture, internalOrgans);
 
   const dnaRaw = readNumericTrait(obj, nestedStats, nestedTraits, [
     'dnaPoints',
@@ -975,21 +1295,45 @@ export function parseSporeAnalogDna(
     const formation = validForms.includes(squadObj.formation as SquadFormation)
       ? (squadObj.formation as SquadFormation)
       : 'wedge';
+    const combatStance: SquadCombatStance =
+      squadObj.combatStance === 'ranged' ? 'ranged' : 'melee';
     squad = {
       command: cmd,
       formation,
-      members: squadObj.members.slice(0, 8).map((m, idx) => {
+      combatStance,
+      members: squadObj.members.slice(0, 6).map((m, idx) => {
         const mr = (m && typeof m === 'object' ? m : {}) as Record<string, unknown>;
+        const validOriginIds: FactionId[] = ['neutral_trade', 'aggressive_raider', 'forest_hunters', 'iron_bastion'];
+        const customColor =
+          typeof mr.customColor === 'string' && /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(mr.customColor.trim())
+            ? mr.customColor.trim()
+            : undefined;
+        const isCmd = Boolean(mr.isCommander);
+        const maxLvlCap = isCmd ? 20 : 10;
         return {
           id: typeof mr.id === 'string' ? mr.id : `ally_${idx + 1}`,
           name: typeof mr.name === 'string' ? mr.name : `Боец #${idx + 1}`,
           role: normalizeSquadClass(mr.role),
           recruited: Boolean(mr.recruited),
-          level: Math.round(numOr(mr.level, 1, 1, 30)),
+          level: Math.round(numOr(mr.level, 1, 1, maxLvlCap)),
           xp: Math.round(numOr(mr.xp, 0, 0, 99999)),
-          nextXp: Math.round(numOr(mr.nextXp, 40, 20, 99999)),
-          hp: numOr(mr.hp, metrics.derived.maxHp, 10, metrics.derived.maxHp * 2),
-          maxHp: Math.round(numOr(mr.maxHp, metrics.derived.maxHp, 40, metrics.derived.maxHp * 2.5)),
+          nextXp: Math.round(numOr(mr.nextXp, 90, 20, 99999)),
+          hp: numOr(mr.hp, 70, 0, 6000),
+          maxHp: Math.round(numOr(mr.maxHp, 70, 35, 6000)),
+          ...(typeof mr.originFactionId === 'string' && validOriginIds.includes(mr.originFactionId as FactionId)
+            ? { originFactionId: mr.originFactionId as FactionId }
+            : {}),
+          ...(typeof mr.vassalFactionId === 'string' && validOriginIds.includes(mr.vassalFactionId as FactionId)
+            ? { vassalFactionId: mr.vassalFactionId as FactionId }
+            : {}),
+          ...(isCmd ? { isCommander: true } : {}),
+          ...(customColor ? { customColor } : {}),
+          ...(typeof mr.upgradeTier === 'number' && Number.isFinite(mr.upgradeTier)
+            ? { upgradeTier: Math.max(0, Math.min(3, Math.floor(mr.upgradeTier))) }
+            : {}),
+          ...(typeof mr.reviveTimer === 'number' && Number.isFinite(mr.reviveTimer) && mr.reviveTimer > 0
+            ? { reviveTimer: Math.max(0, Math.min(60, mr.reviveTimer)) }
+            : {}),
         };
       }),
     };
@@ -1023,6 +1367,12 @@ export function parseSporeAnalogDna(
       const r = rawById.get(df.id);
       if (!r) return df;
       const rel = r.relation;
+      const vetLevels = Array.isArray(r.returnedVeteranLevels)
+        ? r.returnedVeteranLevels
+            .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
+            .map((v) => Math.max(1, Math.min(10, Math.floor(v))))
+            .slice(0, 6)
+        : df.returnedVeteranLevels;
       return {
         ...df,
         relation:
@@ -1031,7 +1381,8 @@ export function parseSporeAnalogDna(
           rel === 'hostile' ||
           rel === 'captured' ||
           rel === 'tributary' ||
-          rel === 'vassal'
+          rel === 'vassal' ||
+          rel === 'destroyed'
             ? rel
             : df.relation,
         reputation: Math.round(numOr(r.reputation, df.reputation, -100, 100)),
@@ -1039,11 +1390,19 @@ export function parseSporeAnalogDna(
         eraSubStage: (r.eraSubStage === 1 ? 1 : 0) as EraSubStage,
         discovered: Boolean(r.discovered),
         tributeCooldown: numOr(r.tributeCooldown, 0, 0, 300),
-        garrisonSize: Math.round(numOr(r.garrisonSize, df.garrisonSize, 1, 6)),
+        garrisonSize: Math.round(numOr(r.garrisonSize, df.garrisonSize, 0, 6)),
         growthProgress: numOr(r.growthProgress, df.growthProgress, 0, 100),
         raidCooldown: numOr(r.raidCooldown, df.raidCooldown, 0, 999),
         isRaiding: Boolean(r.isRaiding),
-        vassalTimer: numOr(r.vassalTimer, 55, 0, 300),
+        vassalTimer: numOr(r.vassalTimer, 120, 0, 300),
+        lootCount: Math.round(numOr(r.lootCount, 0, 0, 2)),
+        conquestShieldTimer: numOr(r.conquestShieldTimer, 0, 0, 300),
+        treatyTimer: numOr(r.treatyTimer, 0, 0, 600),
+        tributeCollectionsLeft: Math.round(numOr(r.tributeCollectionsLeft, 0, 0, 3)),
+        vassalLevyLoaned: Boolean(r.vassalLevyLoaned),
+        returnedVeteranLevels: vetLevels,
+        cityDefenseTimer: numOr(r.cityDefenseTimer, 0, 0, 120),
+        cityDefenseCooldown: numOr(r.cityDefenseCooldown, 0, 0, 300),
       };
     });
   }
@@ -1113,6 +1472,23 @@ export function parseSporeAnalogDna(
     fromUrl: fromUrlResolved,
   };
 
+  let eraResearch: EraResearchState | null = null;
+  if (obj.eraResearch && typeof obj.eraResearch === 'object') {
+    const er = obj.eraResearch as Record<string, unknown>;
+    const totalSec = numOr(er.totalSeconds, 60, 10, 600);
+    const remSec = numOr(er.remainingSeconds, totalSec, 0, totalSec);
+    if (remSec > 0) {
+      eraResearch = {
+        actionKind: er.actionKind === 'substage' ? 'substage' : 'next_era',
+        targetEra: Math.max(0, Math.min(5, Math.floor(numOr(er.targetEra, eraIndex, 0, 5)))) as EraIndex,
+        targetSubStage: er.targetSubStage === 1 ? 1 : 0,
+        targetTitle: typeof er.targetTitle === 'string' ? er.targetTitle.slice(0, 80) : `Эпоха ${eraIndex}`,
+        totalSeconds: totalSec,
+        remainingSeconds: remSec,
+      };
+    }
+  }
+
   return {
     ok: true,
     importedFrom: isUnified ? 'unified' : 'spore_analog_legacy',
@@ -1125,12 +1501,16 @@ export function parseSporeAnalogDna(
       posture,
       bodyPose,
       palette,
+      appearance,
       parts,
+      internalOrgans,
+      unlockedOrgans: Array.from(unlockedOrganSet),
       stats: metrics.core,
       needs,
       era,
       eraIndex,
       eraSubStage,
+      eraResearch,
       dnaPoints,
       squad,
       skills,
@@ -1143,6 +1523,7 @@ export function parseSporeAnalogDna(
       unlockedParts: Array.from(unlockedSet),
       timeOfDay: numOr(obj.timeOfDay, 0.34, 0, 1),
       dayCount: Math.round(numOr(obj.dayCount, 1, 1, 999)),
+      cityGuardLevel: Math.round(numOr(obj.cityGuardLevel, 1, 1, 10)),
       ...(stage1Session ? { stage1Session } : {}),
     },
   };
@@ -1231,17 +1612,38 @@ export function extractDnaFromUrl(search: string, hash: string): string | null {
 
 export function saveCreatureToStorage(save: CreatureSaveData): void {
   try {
+    const internalOrgans = Array.isArray(save.internalOrgans) ? save.internalOrgans : [];
+    const unlockedOrgans = Array.isArray(save.unlockedOrgans)
+      ? Array.from(new Set([...getDefaultUnlockedOrganIds(), ...save.unlockedOrgans, ...internalOrgans]))
+      : Array.from(new Set([...getDefaultUnlockedOrganIds(), ...internalOrgans]));
+    const appearance = normalizeAppearance(save.appearance, {
+      primaryColor: save.palette.primary,
+      secondaryColor: save.palette.secondary,
+      patternColor: save.palette.patternColor ?? save.palette.secondary,
+      pattern: normalizeAppearancePattern(save.palette.pattern, 'solid'),
+    });
     const metrics = computeCreatureStats(
       save.parts,
       save.diet,
       save.progression?.bonusStats,
-      save.posture ?? 'aquatic'
+      save.posture ?? 'aquatic',
+      internalOrgans
     );
     const normalized: CreatureSaveData = {
       ...save,
       version: 3,
       posture: save.posture ?? 'aquatic',
       bodyPose: normalizeBodyPose(save.bodyPose),
+      appearance,
+      palette: {
+        ...save.palette,
+        primary: appearance.primaryColor,
+        secondary: appearance.secondaryColor,
+        patternColor: appearance.patternColor,
+        pattern: save.palette.pattern ?? appearance.pattern,
+      },
+      internalOrgans,
+      unlockedOrgans,
       ammo: normalizeAmmoInventory(save.ammo, save.inventory?.stones ?? 8),
       vehicles: normalizeVehicleFleet(save.vehicles),
       inventory: {
@@ -1273,17 +1675,27 @@ export function loadCreatureFromStorage(): CreatureSaveData | null {
 }
 
 export function exportSaveAsJson(save: CreatureSaveData): string {
+  const internalOrgans = Array.isArray(save.internalOrgans) ? save.internalOrgans : [];
+  const appearance = normalizeAppearance(save.appearance, {
+    primaryColor: save.palette.primary,
+    secondaryColor: save.palette.secondary,
+    patternColor: save.palette.patternColor ?? save.palette.secondary,
+    pattern: normalizeAppearancePattern(save.palette.pattern, 'solid'),
+  });
   const metrics = computeCreatureStats(
     save.parts,
     save.diet,
     save.progression?.bonusStats,
-    save.posture ?? 'aquatic'
+    save.posture ?? 'aquatic',
+    internalOrgans
   );
   const payload: CreatureSaveData = {
     ...save,
     version: 3,
     posture: save.posture ?? 'aquatic',
     bodyPose: normalizeBodyPose(save.bodyPose),
+    appearance,
+    internalOrgans,
     ammo: normalizeAmmoInventory(save.ammo, save.inventory?.stones ?? 8),
     vehicles: normalizeVehicleFleet(save.vehicles),
     diet: metrics.derived.diet,
@@ -1300,7 +1712,9 @@ export function encodeDnaForUrl(save: CreatureSaveData): string {
     posture: save.posture,
     bodyPose: save.bodyPose,
     palette: save.palette,
+    appearance: save.appearance,
     parts: save.parts,
+    internalOrgans: save.internalOrgans,
     dnaPoints: save.dnaPoints,
     era: save.era,
     eraIndex: save.eraIndex,

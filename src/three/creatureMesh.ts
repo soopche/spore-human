@@ -13,6 +13,7 @@ import {
   createContactShadowTexture,
   createCreatureSkinTexture,
   createEyeIrisTexture,
+  getCachedCreatureSkinTextures,
 } from './glUtils';
 
 export interface CreatureAnimState {
@@ -274,21 +275,49 @@ function buildRangedWeaponMeshes(
   bow.add(arrowShaft, arrowTip, arrowFletch);
   map['ranged_bow'] = bow;
 
-  // 3. Heavy Steel Crossbow
+  // 3. Heavy Steel Crossbow (stock along +Z, curved steel prod mounted at front nose sweeping back, drawn V-string & forward steel bolt!)
   const xbow = new THREE.Group();
-  const stock = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.12, 0.95), darkWoodMat);
-  stock.position.set(0, 0.04, 0.48);
-  const prod = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.038, 6, 14, Math.PI), steelMat);
-  prod.rotation.x = Math.PI / 2;
-  prod.rotation.z = Math.PI;
-  prod.position.set(0, 0.07, 0.56);
-  const xString = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.9, 6), stringMat);
-  xString.rotation.z = Math.PI / 2;
-  xString.position.set(0, 0.07, 0.52);
-  const bolt = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.62, 6), steelMat);
+  // Ergonomic wooden stock from shoulder butt (-0.12) through hand grip (0.05) to front nose (+0.86)
+  const stock = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.12, 0.98), darkWoodMat);
+  stock.position.set(0, 0.04, 0.37);
+  const stockGrip = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.18, 0.16), woodMat);
+  stockGrip.position.set(0, -0.05, 0.06);
+  stockGrip.rotation.x = 0.28;
+  // Curved steel prod mounted at front nose (z = +0.84) with limbs sweeping cleanly BACK toward tips (z = +0.52)
+  const prodCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.48, 0.08, 0.52),
+    new THREE.Vector3(-0.34, 0.08, 0.72),
+    new THREE.Vector3(-0.16, 0.08, 0.82),
+    new THREE.Vector3(0.0, 0.08, 0.85),
+    new THREE.Vector3(0.16, 0.08, 0.82),
+    new THREE.Vector3(0.34, 0.08, 0.72),
+    new THREE.Vector3(0.48, 0.08, 0.52),
+  ]);
+  const prod = new THREE.Mesh(new THREE.TubeGeometry(prodCurve, 20, 0.034, 7, false), steelMat);
+  prod.castShadow = true;
+  // Front brass mounting collar + foot stirrup loop at the nose (+0.92)
+  const prodMount = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.15, 0.14), brassMat);
+  prodMount.position.set(0, 0.06, 0.84);
+  const stirrup = new THREE.Mesh(new THREE.TorusGeometry(0.095, 0.018, 6, 12), steelMat);
+  stirrup.rotation.x = Math.PI / 2;
+  stirrup.position.set(0, 0.03, 0.95);
+  // Taut V-shaped drawn bowstring from left/right prod tips (+0.52) back to the nut/trigger latch (+0.22)
+  const stringCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.48, 0.085, 0.52),
+    new THREE.Vector3(0.0, 0.095, 0.22),
+    new THREE.Vector3(0.48, 0.085, 0.52),
+  ]);
+  const xString = new THREE.Mesh(new THREE.TubeGeometry(stringCurve, 10, 0.011, 5, false), stringMat);
+  // Loaded crossbow bolt resting on the top flight groove, pointing straight forward (+Z) with steel broadhead
+  const bolt = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.017, 0.72, 6), woodMat);
   bolt.rotation.x = Math.PI / 2;
-  bolt.position.set(0, 0.12, 0.72);
-  xbow.add(stock, prod, xString, bolt);
+  bolt.position.set(0, 0.125, 0.58);
+  const boltTip = new THREE.Mesh(new THREE.ConeGeometry(0.044, 0.16, 5), steelMat);
+  boltTip.rotation.x = Math.PI / 2;
+  boltTip.position.set(0, 0.125, 1.0);
+  const boltFletch = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.02, 0.13), fletchMat);
+  boltFletch.position.set(0, 0.125, 0.28);
+  xbow.add(stock, stockGrip, prod, prodMount, stirrup, xString, bolt, boltTip, boltFletch);
   map['ranged_crossbow'] = xbow;
 
   // 4. Flintlock Musket
@@ -347,11 +376,19 @@ export function buildCreatureRig(
   const disposableMats: THREE.Material[] = [];
   const disposableTex: THREE.Texture[] = [];
 
-  const { map: skinMap, bumpMap: skinBump } = createCreatureSkinTexture(
+  const patternColorHex = palette.patternColor || palette.secondary;
+  const skinPattern: SkinPattern = palette.pattern ?? 'solid';
+  const isBiolum = skinPattern === 'biolum';
+
+  const {
+    map: skinMap,
+    bumpMap: skinBump,
+    emissiveMap: skinEmissiveMap,
+  } = getCachedCreatureSkinTextures(
     palette.primary,
     palette.secondary,
-    palette.belly,
-    palette.pattern ?? 'spots',
+    patternColorHex,
+    skinPattern,
     opts?.maxAnisotropy ?? 4
   );
   const irisTex = createEyeIrisTexture(
@@ -359,31 +396,56 @@ export function buildCreatureRig(
     palette.eyeStyle ?? 'round',
     opts?.maxAnisotropy ?? 4
   );
-  disposableTex.push(skinMap, skinBump, irisTex);
+  // Only dispose per-rig irisTex; skinMap/skinBump/skinEmissiveMap are managed by the LRU cache in glUtils.ts!
+  disposableTex.push(irisTex);
 
   const skinMat = new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
     map: skinMap,
     bumpMap: skinBump,
     bumpScale: 0.022,
+    ...(skinEmissiveMap
+      ? {
+          emissiveMap: skinEmissiveMap,
+          emissive: new THREE.Color('#ffffff'),
+          emissiveIntensity: 1.25,
+        }
+      : {}),
     roughness: 0.34,
     metalness: 0.02,
     clearcoat: 0.5,
     clearcoatRoughness: 0.22,
   });
 
+  const limbBaseColor = new THREE.Color(palette.limbs || palette.secondary || palette.primary).lerp(
+    new THREE.Color(palette.primary),
+    0.22
+  );
   const limbMat = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color(palette.limbs || palette.primary),
+    color: limbBaseColor,
     bumpMap: skinBump,
     bumpScale: 0.02,
+    ...(isBiolum
+      ? {
+          emissive: new THREE.Color(patternColorHex),
+          emissiveIntensity: 0.22,
+        }
+      : {}),
     roughness: 0.38,
     metalness: 0.03,
     clearcoat: 0.44,
     clearcoatRoughness: 0.25,
   });
 
+  const accentColorHex = skinPattern === 'solid' || skinPattern === 'gradient' ? palette.secondary : patternColorHex;
   const accentMat = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color(palette.secondary),
+    color: new THREE.Color(accentColorHex),
+    ...(isBiolum
+      ? {
+          emissive: new THREE.Color(patternColorHex),
+          emissiveIntensity: 0.65,
+        }
+      : {}),
     roughness: 0.3,
     metalness: 0.04,
     clearcoat: 0.55,
@@ -391,14 +453,20 @@ export function buildCreatureRig(
   });
 
   const bellyMat = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color(palette.belly),
+    color: new THREE.Color(palette.belly || palette.secondary),
     roughness: 0.48,
     metalness: 0.0,
     clearcoat: 0.22,
   });
 
   const finMat = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color(palette.primary).lerp(new THREE.Color('#ffd3a8'), 0.38),
+    color: new THREE.Color(palette.secondary).lerp(new THREE.Color(patternColorHex), 0.36),
+    ...(isBiolum
+      ? {
+          emissive: new THREE.Color(patternColorHex),
+          emissiveIntensity: 0.45,
+        }
+      : {}),
     roughness: 0.28,
     metalness: 0.02,
     clearcoat: 0.65,
@@ -725,6 +793,119 @@ export function buildCreatureRig(
         headGroup.add(tooth);
       }
     }
+  } else if (mouthDef?.visualStyle === 'mouth_viper_fangs') {
+    // Sleek triangular viper snout + twin curved fangs + forked tongue
+    const viperTop = new THREE.Mesh(new THREE.ConeGeometry(0.32 * mScale, 0.54 * mScale, 8), skinMat);
+    viperTop.rotation.x = Math.PI / 2;
+    viperTop.scale.set(1.15, 1.0, 0.52);
+    viperTop.position.set(0, -0.01 * mScale, 0.44 * mScale);
+    headGroup.add(viperTop);
+
+    const viperBot = new THREE.Mesh(new THREE.SphereGeometry(0.27 * mScale, 12, 8), bellyMat);
+    viperBot.scale.set(1.05, 0.32, 1.18);
+    viperBot.position.set(0, -0.15 * mScale, 0.32 * mScale);
+    headGroup.add(viperBot);
+
+    const tongueStem = new THREE.Mesh(new THREE.CapsuleGeometry(0.022 * mScale, 0.22 * mScale, 4, 6), mouthInnerMat);
+    tongueStem.rotation.x = Math.PI / 2 + 0.18;
+    tongueStem.position.set(0, -0.12 * mScale, 0.54 * mScale);
+    headGroup.add(tongueStem);
+
+    for (const side of [-1, 1]) {
+      const fang = new THREE.Mesh(new THREE.ConeGeometry(0.044 * mScale, 0.28 * mScale, 7), clawMat);
+      fang.rotation.x = Math.PI - 0.32;
+      fang.rotation.z = side * 0.12;
+      fang.position.set(side * 0.16 * mScale, -0.13 * mScale, 0.52 * mScale);
+      headGroup.add(fang);
+
+      const venomTip = new THREE.Mesh(new THREE.SphereGeometry(0.026 * mScale, 6, 6), accentMat);
+      venomTip.position.set(side * 0.16 * mScale, -0.24 * mScale, 0.56 * mScale);
+      headGroup.add(venomTip);
+
+      const fork = new THREE.Mesh(new THREE.ConeGeometry(0.016 * mScale, 0.1 * mScale, 5), mouthInnerMat);
+      fork.rotation.x = Math.PI / 2 + 0.15;
+      fork.rotation.z = -side * 0.38;
+      fork.position.set(side * 0.035 * mScale, -0.15 * mScale, 0.67 * mScale);
+      headGroup.add(fork);
+    }
+  } else if (mouthDef?.visualStyle === 'mouth_tusked_boar') {
+    // Broad snout with flat nose disk + prominent upward-curving boar tusks
+    const snout = new THREE.Mesh(new THREE.CylinderGeometry(0.21 * mScale, 0.28 * mScale, 0.42 * mScale, 12), skinMat);
+    snout.rotation.x = Math.PI / 2;
+    snout.scale.set(1.18, 1.0, 0.86);
+    snout.position.set(0, -0.05 * mScale, 0.44 * mScale);
+    headGroup.add(snout);
+
+    const noseDisk = new THREE.Mesh(new THREE.CylinderGeometry(0.2 * mScale, 0.2 * mScale, 0.06 * mScale, 12), accentMat);
+    noseDisk.rotation.x = Math.PI / 2;
+    noseDisk.scale.set(1.18, 1.0, 0.85);
+    noseDisk.position.set(0, -0.04 * mScale, 0.64 * mScale);
+    headGroup.add(noseDisk);
+
+    const jaw = new THREE.Mesh(new THREE.SphereGeometry(0.28 * mScale, 10, 8), bellyMat);
+    jaw.scale.set(1.15, 0.38, 0.95);
+    jaw.position.set(0, -0.19 * mScale, 0.32 * mScale);
+    headGroup.add(jaw);
+
+    for (const side of [-1, 1]) {
+      const nostril = new THREE.Mesh(new THREE.SphereGeometry(0.036 * mScale, 6, 6), mouthInnerMat);
+      nostril.position.set(side * 0.075 * mScale, -0.03 * mScale, 0.67 * mScale);
+      headGroup.add(nostril);
+
+      const tuskBase = new THREE.Mesh(new THREE.ConeGeometry(0.062 * mScale, 0.32 * mScale, 8), clawMat);
+      tuskBase.position.set(side * 0.26 * mScale, -0.08 * mScale, 0.46 * mScale);
+      tuskBase.rotation.set(0.55, 0, -side * 0.58);
+      headGroup.add(tuskBase);
+    }
+  } else if (mouthDef?.visualStyle === 'mouth_proboscis') {
+    // Segmented curved herbivore trunk / siphon with flared intake tip
+    const seg1 = new THREE.Mesh(new THREE.CapsuleGeometry(0.14 * mScale, 0.26 * mScale, 6, 10), skinMat);
+    seg1.rotation.x = Math.PI / 2 + 0.18;
+    seg1.position.set(0, -0.06 * mScale, 0.46 * mScale);
+    headGroup.add(seg1);
+
+    const seg2 = new THREE.Mesh(new THREE.CapsuleGeometry(0.105 * mScale, 0.28 * mScale, 6, 10), limbMat);
+    seg2.rotation.x = Math.PI / 2 + 0.52;
+    seg2.position.set(0, -0.16 * mScale, 0.66 * mScale);
+    headGroup.add(seg2);
+
+    const tipRing = new THREE.Mesh(new THREE.TorusGeometry(0.105 * mScale, 0.032 * mScale, 8, 12), accentMat);
+    tipRing.rotation.x = 0.52;
+    tipRing.position.set(0, -0.26 * mScale, 0.8 * mScale);
+    headGroup.add(tipRing);
+  } else if (mouthDef?.visualStyle === 'mouth_croc_jaws') {
+    // Broad serrated aquatic crocodilian snout with dorsal ridges & interlocking teeth
+    const topJaw = new THREE.Mesh(new THREE.BoxGeometry(0.44 * mScale, 0.14 * mScale, 0.72 * mScale), skinMat);
+    topJaw.position.set(0, -0.01 * mScale, 0.56 * mScale);
+    headGroup.add(topJaw);
+
+    const snoutTip = new THREE.Mesh(new THREE.SphereGeometry(0.22 * mScale, 10, 8), skinMat);
+    snoutTip.scale.set(1.06, 0.42, 0.85);
+    snoutTip.position.set(0, -0.01 * mScale, 0.88 * mScale);
+    headGroup.add(snoutTip);
+
+    const botJaw = new THREE.Mesh(new THREE.BoxGeometry(0.38 * mScale, 0.11 * mScale, 0.66 * mScale), bellyMat);
+    botJaw.position.set(0, -0.15 * mScale, 0.52 * mScale);
+    headGroup.add(botJaw);
+
+    for (let r = 0; r < 3; r++) {
+      const ridge = new THREE.Mesh(new THREE.ConeGeometry(0.05 * mScale, 0.09 * mScale, 5), accentMat);
+      ridge.position.set(0, 0.08 * mScale, (0.36 + r * 0.18) * mScale);
+      headGroup.add(ridge);
+    }
+
+    for (const side of [-1, 1]) {
+      for (let t = 0; t < 4; t++) {
+        const upTooth = new THREE.Mesh(new THREE.ConeGeometry(0.03 * mScale, 0.11 * mScale, 5), clawMat);
+        upTooth.rotation.x = Math.PI;
+        upTooth.position.set(side * 0.19 * mScale, -0.08 * mScale, (0.34 + t * 0.15) * mScale);
+        headGroup.add(upTooth);
+
+        const lowTooth = new THREE.Mesh(new THREE.ConeGeometry(0.026 * mScale, 0.095 * mScale, 5), clawMat);
+        lowTooth.position.set(side * 0.17 * mScale, -0.08 * mScale, (0.41 + t * 0.14) * mScale);
+        headGroup.add(lowTooth);
+      }
+    }
   } else {
     const isFish = mouthDef?.visualStyle === 'mouth_amphibian_fish';
     const isSapient = mouthDef?.visualStyle === 'mouth_sapient';
@@ -877,12 +1058,162 @@ export function buildCreatureRig(
     headGroup.add(eyeMount);
   }
 
-  // 3. FORE-LIMBS (11 ANATOMICAL ARM & HAND VARIETIES + SEAMLESS SHOULDER BRIDGE + EDITOR PLACEMENT)
+  // EARS (5 SCULPTED PROCEDURAL VARIETIES + NONE)
+  const earsPart = bySlot.get('ears');
+  const earsDef = earsPart ? PARTS_BY_ID[earsPart.partId] : undefined;
+  const earStyle = earsDef?.visualStyle ?? 'ears_none';
+  if (earsPart && earStyle !== 'ears_none') {
+    const earScale = (earsPart.scale ?? 1.0) * bodyScale;
+    const earLen = earsPart.length ?? 1.0;
+    const earWid = earsPart.width ?? 1.0;
+    const earSideMount = earsPart.attachment === 'sides';
+    const earPosY = (earsPart.posY ?? 0) * bodyScale;
+    const earPosZ = (earsPart.posZ ?? 0) * bodyScale;
+
+    for (const side of [-1, 1]) {
+      const earPivot = new THREE.Group();
+      if (earStyle === 'ears_cat_pointed') {
+        earPivot.position.set(
+          side * (earSideMount ? 0.38 : 0.27) * bodyScale,
+          (earSideMount ? 0.16 : 0.31) * bodyScale + earPosY,
+          -0.06 * bodyScale + earPosZ
+        );
+        earPivot.rotation.set(-0.12, side * 0.22, -side * (earSideMount ? 0.62 : 0.28));
+
+        const outer = new THREE.Mesh(new THREE.ConeGeometry(0.13 * earScale * earWid, 0.3 * earScale * earLen, 5), skinMat);
+        outer.scale.set(1.0, 1.0, 0.58);
+        outer.position.y = 0.13 * earScale * earLen;
+        outer.castShadow = true;
+        earPivot.add(outer);
+
+        const inner = new THREE.Mesh(new THREE.ConeGeometry(0.082 * earScale * earWid, 0.2 * earScale * earLen, 5), accentMat);
+        inner.scale.set(0.95, 1.0, 0.42);
+        inner.position.set(0, 0.11 * earScale * earLen, 0.032 * earScale);
+        earPivot.add(inner);
+      } else if (earStyle === 'ears_wolf_tall') {
+        earPivot.position.set(
+          side * (earSideMount ? 0.36 : 0.25) * bodyScale,
+          (earSideMount ? 0.18 : 0.32) * bodyScale + earPosY,
+          -0.1 * bodyScale + earPosZ
+        );
+        earPivot.rotation.set(-0.08, side * 0.18, -side * (earSideMount ? 0.5 : 0.18));
+
+        const outer = new THREE.Mesh(new THREE.ConeGeometry(0.12 * earScale * earWid, 0.42 * earScale * earLen, 6), limbMat);
+        outer.scale.set(0.92, 1.0, 0.6);
+        outer.position.y = 0.19 * earScale * earLen;
+        outer.castShadow = true;
+        earPivot.add(outer);
+
+        const inner = new THREE.Mesh(new THREE.ConeGeometry(0.075 * earScale * earWid, 0.28 * earScale * earLen, 6), bellyMat);
+        inner.scale.set(0.88, 1.0, 0.38);
+        inner.position.set(0, 0.16 * earScale * earLen, 0.038 * earScale);
+        earPivot.add(inner);
+
+        const tip = new THREE.Mesh(new THREE.ConeGeometry(0.055 * earScale * earWid, 0.14 * earScale * earLen, 5), accentMat);
+        tip.position.y = 0.39 * earScale * earLen;
+        earPivot.add(tip);
+      } else if (earStyle === 'ears_rabbit_long') {
+        earPivot.position.set(
+          side * (earSideMount ? 0.34 : 0.21) * bodyScale,
+          (earSideMount ? 0.22 : 0.34) * bodyScale + earPosY,
+          -0.08 * bodyScale + earPosZ
+        );
+        earPivot.rotation.set(-0.34, side * 0.14, -side * (earSideMount ? 0.58 : 0.2));
+
+        const longEar = new THREE.Mesh(
+          new THREE.CapsuleGeometry(0.082 * earScale * earWid, 0.46 * earScale * earLen, 6, 8),
+          skinMat
+        );
+        longEar.scale.set(0.92, 1.0, 0.46);
+        longEar.position.y = 0.28 * earScale * earLen;
+        longEar.castShadow = true;
+        earPivot.add(longEar);
+
+        const innerStrip = new THREE.Mesh(
+          new THREE.CapsuleGeometry(0.048 * earScale * earWid, 0.34 * earScale * earLen, 5, 7),
+          accentMat
+        );
+        innerStrip.scale.set(0.85, 1.0, 0.32);
+        innerStrip.position.set(0, 0.27 * earScale * earLen, 0.026 * earScale);
+        earPivot.add(innerStrip);
+      } else if (earStyle === 'ears_fin_frills') {
+        earPivot.position.set(
+          side * 0.41 * bodyScale,
+          (earSideMount ? 0.06 : 0.18) * bodyScale + earPosY,
+          -0.1 * bodyScale + earPosZ
+        );
+        earPivot.rotation.set(0.12, -side * 0.42, -side * 0.18);
+
+        const frillWeb = new THREE.Mesh(
+          new THREE.CircleGeometry(0.28 * earScale * earLen, 10, -Math.PI * 0.38, Math.PI * 0.76),
+          finMat
+        );
+        frillWeb.scale.set(side * earWid, 1.0, 1.0);
+        frillWeb.position.set(side * 0.04 * earScale, 0, 0);
+        earPivot.add(frillWeb);
+
+        for (const ang of [-0.45, 0, 0.45]) {
+          const spine = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.014 * earScale, 0.028 * earScale, 0.32 * earScale * earLen, 6),
+            accentMat
+          );
+          spine.rotation.z = -side * (Math.PI * 0.5 - ang);
+          spine.position.set(
+            side * Math.cos(ang) * 0.16 * earScale * earLen,
+            Math.sin(ang) * 0.16 * earScale * earLen,
+            0.01 * earScale
+          );
+          earPivot.add(spine);
+        }
+      } else if (earStyle === 'ears_bat_radar') {
+        earPivot.position.set(
+          side * (earSideMount ? 0.38 : 0.29) * bodyScale,
+          (earSideMount ? 0.16 : 0.31) * bodyScale + earPosY,
+          -0.02 * bodyScale + earPosZ
+        );
+        earPivot.rotation.set(0.14, side * 0.34, -side * (earSideMount ? 0.65 : 0.38));
+
+        const dish = new THREE.Mesh(
+          new THREE.ConeGeometry(0.2 * earScale * earWid, 0.44 * earScale * earLen, 7, 1, false),
+          skinMat
+        );
+        dish.scale.set(1.18, 1.0, 0.44);
+        dish.position.y = 0.2 * earScale * earLen;
+        dish.castShadow = true;
+        earPivot.add(dish);
+
+        const acousticCup = new THREE.Mesh(
+          new THREE.ConeGeometry(0.14 * earScale * earWid, 0.32 * earScale * earLen, 7),
+          accentMat
+        );
+        acousticCup.scale.set(1.1, 1.0, 0.3);
+        acousticCup.position.set(0, 0.18 * earScale * earLen, 0.036 * earScale);
+        earPivot.add(acousticCup);
+
+        for (let r = 0; r < 2; r++) {
+          const ridge = new THREE.Mesh(
+            new THREE.TorusGeometry((0.08 + r * 0.038) * earScale * earWid, 0.012 * earScale, 6, 12, Math.PI),
+            limbMat
+          );
+          ridge.position.set(0, (0.14 + r * 0.09) * earScale * earLen, 0.056 * earScale);
+          earPivot.add(ridge);
+        }
+      }
+      headGroup.add(earPivot);
+    }
+  }
+
+  // 3. FORE-LIMBS (11 ANATOMICAL ARM TYPES × 8 INDEPENDENT HAND/CLAW TYPES + SEAMLESS SHOULDER BRIDGE)
   const armsPart = bySlot.get('arms');
   const armsDef = armsPart ? PARTS_BY_ID[armsPart.partId] : PARTS_BY_ID['arms_clawed_fins'];
+  const handsPart = bySlot.get('hands');
+  const handsDef = handsPart ? PARTS_BY_ID[handsPart.partId] : null;
   const aScale = (armsPart?.scale ?? 1.0) * bodyScale;
   const aLenMorph = armsPart?.length ?? 1.0;
   const aWidMorph = armsPart?.width ?? 1.0;
+  const hScale = (handsPart?.scale ?? armsPart?.scale ?? 1.0) * bodyScale;
+  const hLenMorph = handsPart?.length ?? 1.0;
+  const hWidMorph = handsPart?.width ?? 1.0;
   const shoulderU = armsPart?.attachment === 'mid' ? 0.56 : 0.76;
   const shoulderAnchor = spinePoint(shoulderU);
   const chestHalfW = bodyWidth * torsoTaperAt(shoulderU);
@@ -945,7 +1276,7 @@ export function buildCreatureRig(
     const bridgeR = Math.min(bodyHeight * 0.42, 0.115 * aScale * Math.min(1.3, thickMult));
     addTaperedConnector(armGroup, bridgeStart, bridgeEnd, bridgeR * 1.12, bridgeR * 0.92, skinMat, 10, 1.06);
 
-    if (aStyle === 'arms_broad_fins') {
+    if (aStyle === 'arms_broad_fins' && (!handsDef || handsDef.visualStyle === 'hands_webbed_flippers')) {
       const finShape = new THREE.Shape();
       finShape.moveTo(0, 0);
       finShape.quadraticCurveTo(0.22 * aScale * aLenMorph, 0.12 * aScale * aWidMorph, 0.52 * aScale * aLenMorph, -0.08 * aScale);
@@ -1125,12 +1456,44 @@ export function buildCreatureRig(
         handPivot.add(fRoot);
       };
 
-      // Build each distinct Hand / Paw / Claw / Pincer / Blade variety!
-      if (aStyle === 'arms_heavy_fists') {
+      // Build each distinct Hand / Paw / Claw / Pincer / Blade variety (driven independently by the 'hands' slot!)
+      const rawHandStyle = handsDef?.visualStyle ?? aStyle;
+      const handStyle:
+        | 'heavy_fists'
+        | 'pincer'
+        | 'mantis'
+        | 'razor_claws'
+        | 'bear_paws'
+        | 'webbed_palms'
+        | 'artisan_fingers'
+        | 'starter_palms' =
+        rawHandStyle === 'hands_heavy_knuckles' || rawHandStyle === 'arms_heavy_fists'
+          ? 'heavy_fists'
+          : rawHandStyle === 'hands_pincer_claws' || rawHandStyle === 'arms_pincer'
+            ? 'pincer'
+            : rawHandStyle === 'hands_mantis_blades' || rawHandStyle === 'arms_mantis'
+              ? 'mantis'
+              : rawHandStyle === 'hands_razor_claws' || rawHandStyle === 'arms_razor_claws'
+                ? 'razor_claws'
+                : rawHandStyle === 'hands_bear_paws' || rawHandStyle === 'arms_bear_paws'
+                  ? 'bear_paws'
+                  : rawHandStyle === 'hands_webbed_flippers' || rawHandStyle === 'arms_webbed_palms'
+                    ? 'webbed_palms'
+                    : rawHandStyle === 'hands_artisan_fingers' ||
+                        rawHandStyle === 'arms_dexterous' ||
+                        rawHandStyle === 'arms_humanoid' ||
+                        rawHandStyle === 'arms_long_grab'
+                      ? 'artisan_fingers'
+                      : 'starter_palms';
+      const handScaleEff = hScale * (0.85 + hWidMorph * 0.15);
+      const handLenEff = hScale * hLenMorph;
+      const handThickEff = thickMult * hWidMorph;
+
+      if (handStyle === 'heavy_fists') {
         // Broad heavy gorilla knuckle-fist with 4 sculpted finger ridges & massive side thumb
-        const fistW = 0.22 * aScale * thickMult;
-        const fistH = 0.18 * aScale * thickMult;
-        const fistD = 0.16 * aScale * thickMult;
+        const fistW = 0.22 * handScaleEff * handThickEff;
+        const fistH = 0.18 * handLenEff * handThickEff;
+        const fistD = 0.16 * handScaleEff * handThickEff;
 
         const fistCore = new THREE.Mesh(new THREE.BoxGeometry(fistW, fistH, fistD), limbMat);
         fistCore.position.set(0, -fistH * 0.45, 0.015 * aScale);
@@ -1163,9 +1526,9 @@ export function buildCreatureRig(
         thumb.position.set(-side * fistW * 0.48, -fistH * 0.48, fistD * 0.35);
         thumb.rotation.set(0.55, 0, side * 0.58);
         handPivot.add(thumb);
-      } else if (aStyle === 'arms_pincer') {
+      } else if (handStyle === 'pincer') {
         // Huge articulated crustacean two-jaw crushing pincer claw with serrated inner teeth!
-        const pScale = aScale * thickMult;
+        const pScale = handScaleEff * handThickEff;
         const baseShell = new THREE.Mesh(new THREE.SphereGeometry(0.13 * pScale, 12, 10), accentMat);
         baseShell.scale.set(1.15, 1.32, 0.82);
         baseShell.position.set(0, -0.1 * pScale, 0);
@@ -1201,9 +1564,9 @@ export function buildCreatureRig(
         ijMain.castShadow = true;
         innerJaw.add(ijMain);
         handPivot.add(innerJaw);
-      } else if (aStyle === 'arms_mantis') {
+      } else if (handStyle === 'mantis') {
         // Folded chitinous scythe-blade raptorial hand with serrated inner edge!
-        const mScale = aScale * lenMult;
+        const mScale = handLenEff * lenMult;
         const bladeShape = new THREE.Shape();
         bladeShape.moveTo(0, 0);
         bladeShape.quadraticCurveTo(0.09 * mScale, -0.18 * mScale, 0.02 * mScale, -0.52 * mScale);
@@ -1232,9 +1595,9 @@ export function buildCreatureRig(
           spike.rotation.x = Math.PI * 0.5 + 0.35;
           handPivot.add(spike);
         }
-      } else if (aStyle === 'arms_razor_claws') {
+      } else if (handStyle === 'razor_claws') {
         // Muscular padded predator paw + 4 curved scythe-blade talons + side dewclaw!
-        const palm = new THREE.Mesh(new THREE.SphereGeometry(0.115 * aScale * thickMult, 10, 8), limbMat);
+        const palm = new THREE.Mesh(new THREE.SphereGeometry(0.115 * handScaleEff * handThickEff, 10, 8), limbMat);
         palm.scale.set(1.22, 1.0, 0.65);
         palm.position.set(0, -0.08 * aScale, 0.01 * aScale);
         palm.castShadow = true;
@@ -1275,9 +1638,9 @@ export function buildCreatureRig(
           true,
           1.4
         );
-      } else if (aStyle === 'arms_bear_paws') {
+      } else if (handStyle === 'bear_paws') {
         // Wide heavy bear palm with thick fleshy pad & 5 stout hooked claws!
-        const pW = 0.16 * aScale * thickMult;
+        const pW = 0.16 * handScaleEff * handThickEff;
         const palm = new THREE.Mesh(new THREE.SphereGeometry(pW, 12, 10), limbMat);
         palm.scale.set(1.18, 0.92, 0.58);
         palm.position.set(0, -0.09 * aScale, 0.015 * aScale);
@@ -1306,9 +1669,9 @@ export function buildCreatureRig(
             1.35
           );
         }
-      } else if (aStyle === 'arms_webbed_palms') {
+      } else if (handStyle === 'webbed_palms') {
         // Broad amphibious palm + 4 splayed articulated digits + translucent aqua swim-webbing!
-        const palm = new THREE.Mesh(new THREE.SphereGeometry(0.105 * aScale * thickMult, 10, 8), limbMat);
+        const palm = new THREE.Mesh(new THREE.SphereGeometry(0.105 * handScaleEff * handThickEff, 10, 8), limbMat);
         palm.scale.set(1.22, 1.05, 0.48);
         palm.position.set(0, -0.08 * aScale, 0.01 * aScale);
         handPivot.add(palm);
@@ -1356,13 +1719,13 @@ export function buildCreatureRig(
           false
         );
       } else {
-        // Sculpted 5-fingered Palms: arms_humanoid, arms_dexterous, arms_long_grab, arms_clawed_fins!
-        const isSlender = aStyle === 'arms_dexterous' || aStyle === 'arms_long_grab';
-        const isStarterPaw = aStyle === 'arms_clawed_fins';
+        // Sculpted 5-fingered Palms (artisan_fingers) or 3-fingered Amphibian Palms (starter_palms)!
+        const isSlender = handStyle === 'artisan_fingers';
+        const isStarterPaw = handStyle === 'starter_palms';
         const fingerCount = isStarterPaw ? 3 : 4;
-        const palmW = (isSlender ? 0.115 : 0.128) * aScale * thickMult;
-        const palmH = (isSlender ? 0.135 : 0.125) * aScale;
-        const palmD = 0.056 * aScale * thickMult;
+        const palmW = (isSlender ? 0.115 : 0.128) * handScaleEff * handThickEff;
+        const palmH = (isSlender ? 0.135 : 0.125) * handLenEff;
+        const palmD = 0.056 * handScaleEff * handThickEff;
 
         // Bevelled sculpted palm block + softly rounded heel pad
         const palm = new THREE.Mesh(new THREE.BoxGeometry(palmW, palmH, palmD), limbMat);
@@ -1879,6 +2242,10 @@ export function buildCreatureRig(
 
     if (s.hitFlash > 0.01) {
       skinMat.emissive.setRGB(s.hitFlash * 0.85, s.hitFlash * 0.45, s.hitFlash * 0.35);
+      skinMat.emissiveIntensity = 1.0;
+    } else if (isBiolum) {
+      skinMat.emissive.setRGB(1, 1, 1);
+      skinMat.emissiveIntensity = 1.15 + Math.sin(t * 2.8) * 0.22;
     } else {
       skinMat.emissive.setRGB(0, 0, 0);
     }
@@ -2026,6 +2393,9 @@ export type WildArchetype =
   | 'titan_grazer'
   | 'colossus_predator'
   | 'forest_flyer'
+  | 'sky_hunter'
+  | 'spitter'
+  | 'venom_stalker'
   | 'reef_shark'
   | 'abyssal_eel'
   | 'sea_ray';
@@ -2059,6 +2429,9 @@ export function buildWildCreatureMesh(
     titan_grazer: { primary: '#569876', secondary: '#e3b566', limbs: '#3c6e55', eye: '#2b1e16', pattern: 'camo' },
     colossus_predator: { primary: '#5c1f30', secondary: '#c95b3c', limbs: '#3b1521', eye: '#fbbf24', pattern: 'tribal' },
     forest_flyer: { primary: '#38a3a5', secondary: '#facc15', limbs: '#226f73', eye: '#1e1b4b', pattern: 'biolum' },
+    sky_hunter: { primary: '#2563eb', secondary: '#f59e0b', limbs: '#1e3a8a', eye: '#fde047', pattern: 'stripes' },
+    spitter: { primary: '#65a30d', secondary: '#bef264', limbs: '#3f6212', eye: '#facc15', pattern: 'spots' },
+    venom_stalker: { primary: '#4c1d95', secondary: '#22c55e', limbs: '#2e1065', eye: '#86efac', pattern: 'biolum' },
     reef_shark: { primary: '#3b6e8c', secondary: '#cbd5e1', limbs: '#1e3a5f', eye: '#fde047', pattern: 'stripes' },
     abyssal_eel: { primary: '#0f766e', secondary: '#22d3ee', limbs: '#115e59', eye: '#67e8f9', pattern: 'biolum' },
     sea_ray: { primary: '#4338ca', secondary: '#38bdf8', limbs: '#312e81', eye: '#e0f2fe', pattern: 'spots' },
@@ -2076,6 +2449,13 @@ export function buildWildCreatureMesh(
     map: skinTex.map,
     bumpMap: skinTex.bumpMap,
     bumpScale: 0.05,
+    ...(skinTex.emissiveMap
+      ? {
+          emissiveMap: skinTex.emissiveMap,
+          emissive: new THREE.Color('#ffffff'),
+          emissiveIntensity: 1.05,
+        }
+      : {}),
     roughness: archetype === 'scuttler' ? 0.24 : 0.42,
     metalness: archetype === 'scuttler' ? 0.14 : 0.03,
     clearcoat: 0.45,
@@ -2347,7 +2727,7 @@ export function buildWildCreatureMesh(
     whip.position.set(0, 0.32, -1.25);
     root.add(whip);
     limbs.push(whip);
-  } else {
+  } else if (archetype === 'predator' || archetype === 'colossus_predator') {
     // predator or colossus_predator (heavier horns & armored plates for colossus)
     const isColossus = archetype === 'colossus_predator';
     const torso = new THREE.Mesh(new THREE.SphereGeometry(isColossus ? 0.8 : 0.68, 14, 12), bodyMat);
@@ -2400,10 +2780,173 @@ export function buildWildCreatureMesh(
       root.add(arm);
       limbs.push(arm);
     }
+  } else if (archetype === 'sky_hunter') {
+    // True airborne raptor / sky hunter with wide animated wings & swept tail
+    const torso = new THREE.Mesh(new THREE.SphereGeometry(0.46, 12, 10), bodyMat);
+    torso.scale.set(0.85, 0.7, 1.65);
+    torso.position.y = 0.72;
+    torso.castShadow = true;
+    root.add(torso);
+
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.32, 10, 8), bodyMat);
+    head.position.set(0, 0.88, 0.84);
+    root.add(head);
+
+    const crest = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.65, 5), secMat);
+    crest.rotation.x = -0.95;
+    crest.position.set(0, 1.12, 0.58);
+    root.add(crest);
+
+    const beak = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.55, 6), secMat);
+    beak.rotation.x = Math.PI / 2 + 0.15;
+    beak.position.set(0, 0.82, 1.24);
+    root.add(beak);
+
+    const tailFan = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.06, 0.92), secMat);
+    tailFan.position.set(0, 0.72, -1.12);
+    tailFan.rotation.x = 0.12;
+    root.add(tailFan);
+
+    for (const s of [-1, 1]) {
+      const wingPivot = new THREE.Group();
+      wingPivot.position.set(s * 0.36, 0.84, 0.12);
+      const wingInner = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.07, 0.68), bodyMat);
+      wingInner.position.set(s * 0.58, 0, -0.05);
+      wingInner.castShadow = true;
+      const wingTip = new THREE.Mesh(new THREE.ConeGeometry(0.36, 0.95, 4), secMat);
+      wingTip.scale.set(0.18, 1.0, 0.75);
+      wingTip.rotation.z = -s * (Math.PI / 2);
+      wingTip.position.set(s * 1.48, 0.02, -0.14);
+      wingPivot.add(wingInner, wingTip);
+      root.add(wingPivot);
+      limbs.push(wingPivot);
+
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.085, 8, 8), eyePupil);
+      eye.position.set(s * 0.22, 0.94, 1.04);
+      root.add(eye);
+
+      const talon = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.36, 5), limbMat);
+      talon.rotation.x = Math.PI + 0.4;
+      talon.position.set(s * 0.22, 0.34, 0.12);
+      root.add(talon);
+    }
+  } else if (archetype === 'spitter') {
+    // Ranged acid-spitting lizard with glowing throat sac & flared crest
+    const glowSacMat = new THREE.MeshStandardMaterial({
+      color: '#bef264',
+      emissive: new THREE.Color('#84cc16'),
+      emissiveIntensity: 1.35,
+      roughness: 0.25,
+    });
+    const torso = new THREE.Mesh(new THREE.SphereGeometry(0.56, 12, 10), bodyMat);
+    torso.scale.set(0.95, 0.82, 1.45);
+    torso.position.y = 0.74;
+    torso.castShadow = true;
+    root.add(torso);
+
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.38, 12, 10), bodyMat);
+    head.scale.set(1.05, 0.85, 1.25);
+    head.position.set(0, 1.12, 0.86);
+    root.add(head);
+
+    // Bulbous glowing spit/acid throat sac
+    const throatSac = new THREE.Mesh(new THREE.SphereGeometry(0.32, 12, 10), glowSacMat);
+    throatSac.scale.set(1.1, 0.9, 1.05);
+    throatSac.position.set(0, 0.86, 0.88);
+    root.add(throatSac);
+
+    // Flared frill collar around neck
+    const frill = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.38, 0.08, 10), secMat);
+    frill.rotation.x = Math.PI / 2 - 0.25;
+    frill.position.set(0, 1.15, 0.54);
+    root.add(frill);
+
+    const snout = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.22, 0.42, 8), limbMat);
+    snout.rotation.x = Math.PI / 2;
+    snout.position.set(0, 1.08, 1.28);
+    root.add(snout);
+
+    const tail = new THREE.Mesh(new THREE.ConeGeometry(0.22, 1.25, 7), bodyMat);
+    tail.rotation.x = -Math.PI / 2 + 0.15;
+    tail.position.set(0, 0.62, -1.22);
+    root.add(tail);
+
+    for (const s of [-1, 1]) {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.095, 8, 8), eyePupil);
+      eye.position.set(s * 0.26, 1.24, 1.04);
+      root.add(eye);
+
+      const legF = new THREE.Mesh(new THREE.CapsuleGeometry(0.11, 0.42, 4, 7), limbMat);
+      legF.position.set(s * 0.44, 0.34, 0.42);
+      root.add(legF);
+      limbs.push(legF);
+
+      const legB = new THREE.Mesh(new THREE.CapsuleGeometry(0.13, 0.46, 4, 7), limbMat);
+      legB.position.set(s * 0.48, 0.36, -0.42);
+      root.add(legB);
+      limbs.push(legB);
+    }
+  } else if (archetype === 'venom_stalker') {
+    // Venomous poison predator with glowing toxic spines, fangs & stinger tail
+    const venomGlowMat = new THREE.MeshStandardMaterial({
+      color: '#4ade80',
+      emissive: new THREE.Color('#22c55e'),
+      emissiveIntensity: 1.45,
+      roughness: 0.22,
+    });
+    const torso = new THREE.Mesh(new THREE.SphereGeometry(0.58, 12, 10), bodyMat);
+    torso.scale.set(0.92, 0.78, 1.55);
+    torso.position.y = 0.76;
+    torso.castShadow = true;
+    root.add(torso);
+
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.36, 10, 8), bodyMat);
+    head.scale.set(1.0, 0.8, 1.3);
+    head.position.set(0, 1.02, 0.92);
+    root.add(head);
+
+    // Toxic glowing venom pods along back
+    for (let k = 0; k < 3; k++) {
+      const pod = new THREE.Mesh(new THREE.SphereGeometry(0.16 - k * 0.02, 8, 8), venomGlowMat);
+      pod.position.set(0, 1.2 - k * 0.06, 0.28 - k * 0.48);
+      root.add(pod);
+    }
+
+    // Curled scorpion/viper venomous tail stinger
+    const tailBase = new THREE.Mesh(new THREE.CapsuleGeometry(0.13, 0.78, 4, 7), limbMat);
+    tailBase.rotation.x = -0.95;
+    tailBase.position.set(0, 0.96, -1.08);
+    root.add(tailBase);
+    const stinger = new THREE.Mesh(new THREE.ConeGeometry(0.13, 0.56, 6), venomGlowMat);
+    stinger.rotation.x = 0.65;
+    stinger.position.set(0, 1.46, -1.16);
+    root.add(stinger);
+
+    for (const s of [-1, 1]) {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.095, 8, 8), venomGlowMat);
+      eye.position.set(s * 0.24, 1.12, 1.18);
+      root.add(eye);
+
+      const fang = new THREE.Mesh(new THREE.ConeGeometry(0.065, 0.36, 5), venomGlowMat);
+      fang.rotation.x = Math.PI - 0.18;
+      fang.position.set(s * 0.16, 0.8, 1.3);
+      root.add(fang);
+
+      const legF = new THREE.Mesh(new THREE.CapsuleGeometry(0.11, 0.46, 4, 7), limbMat);
+      legF.position.set(s * 0.46, 0.36, 0.46);
+      root.add(legF);
+      limbs.push(legF);
+
+      const legB = new THREE.Mesh(new THREE.CapsuleGeometry(0.12, 0.48, 4, 7), limbMat);
+      legB.position.set(s * 0.48, 0.36, -0.44);
+      root.add(legB);
+      limbs.push(legB);
+    }
   }
 
   const isAquaticArchetype =
     archetype === 'reef_shark' || archetype === 'abyssal_eel' || archetype === 'sea_ray';
+  const isFlyingArchetype = archetype === 'sky_hunter';
   const shadow = new THREE.Mesh(
     new THREE.CircleGeometry(
       archetype === 'titan_grazer' || archetype === 'colossus_predator' ? 1.45 : archetype === 'predator' ? 1.15 : 0.82,
@@ -2417,7 +2960,7 @@ export function buildWildCreatureMesh(
     })
   );
   shadow.position.y = 0.025;
-  shadow.visible = !isAquaticArchetype;
+  shadow.visible = !isAquaticArchetype && !isFlyingArchetype;
   root.add(shadow);
 
   return { root, bodyMat, limbs };

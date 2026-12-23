@@ -14,12 +14,17 @@ import {
   saveStage1Session,
 } from './core/dnaContract';
 import { CoopSessionConfig, isValidRoomCode, sanitizeRoomCode } from './core/multiplayerTypes';
+import { PlayableSettlementId } from './core/factionsSystem';
 import {
+  DEFAULT_MQTT_COOP_SETTINGS,
   MqttCoopSessionConfig,
+  MqttCoopSettings,
   MqttRoomClient,
   MqttRoomStatusSnapshot,
+  MqttSettlementRecord,
   buildMqttPlayerMeta,
   clearMqttCoopSession,
+  createDefaultMqttSettlements,
   isValidMqttRoomCode,
   loadMqttCoopSession,
   normalizeMqttRoomCode,
@@ -27,6 +32,7 @@ import {
 } from './net/mqttRoom';
 import { CoopLobbyModal } from './components/CoopLobbyModal';
 import { CreatureBuilder } from './components/CreatureBuilder';
+import { SettlementPickerModal } from './components/SettlementPickerModal';
 import { StartScreen } from './components/StartScreen';
 import { WorldScene } from './components/WorldScene';
 
@@ -279,6 +285,18 @@ export default function App() {
   );
   const [mqttClient, setMqttClient] = useState<MqttRoomClient | null>(null);
   const [mqttStatus, setMqttStatus] = useState<MqttRoomStatusSnapshot | null>(null);
+  const [claimedSettlementId, setClaimedSettlementId] = useState<PlayableSettlementId | null>(null);
+  const claimedSettlementRef = useRef<PlayableSettlementId | null>(null);
+  claimedSettlementRef.current = claimedSettlementId;
+  const [settlementPickerOpen, setSettlementPickerOpen] = useState<boolean>(() =>
+    Boolean(boot.initialMqttCoop && !boot.importedFromUrl)
+  );
+  const [roomSettlements, setRoomSettlements] = useState<MqttSettlementRecord[]>(() =>
+    createDefaultMqttSettlements()
+  );
+  const [coopSettings, setCoopSettings] = useState<MqttCoopSettings>(() => ({
+    ...DEFAULT_MQTT_COOP_SETTINGS,
+  }));
 
   const [coopSession, setCoopSession] = useState<CoopSessionConfig | null>(null);
   const [coopModalOpen, setCoopModalOpen] = useState<boolean>(() =>
@@ -290,6 +308,10 @@ export default function App() {
     if (!mqttCoopConfig) {
       setMqttClient(null);
       setMqttStatus(null);
+      setClaimedSettlementId(null);
+      setSettlementPickerOpen(false);
+      setRoomSettlements(createDefaultMqttSettlements());
+      setCoopSettings({ ...DEFAULT_MQTT_COOP_SETTINGS });
       return;
     }
 
@@ -301,10 +323,22 @@ export default function App() {
       playerId: client.playerId,
     });
     setMqttClient(client);
+    setClaimedSettlementId(null);
+    if (screenRef.current === 'world') {
+      setSettlementPickerOpen(true);
+    }
 
     const unsub = client.subscribe({
       onStatus: (snap) => {
         setMqttStatus(snap);
+        setRoomSettlements(snap.settlements);
+        setCoopSettings(snap.coopSettings);
+      },
+      onSettlementsChanged: (list) => {
+        setRoomSettlements(list);
+      },
+      onSettingsChanged: (settings) => {
+        setCoopSettings(settings);
       },
     });
 
@@ -314,7 +348,9 @@ export default function App() {
       client.joinedAt,
       client.preferHost,
       activeSaveRef.current,
-      screenRef.current === 'editor'
+      screenRef.current === 'editor',
+      claimedSettlementRef.current ?? 'player',
+      Boolean(claimedSettlementRef.current)
     );
     void client.connect(initialMeta);
 
@@ -332,7 +368,7 @@ export default function App() {
     };
   }, [mqttCoopConfig?.roomCode, mqttCoopConfig?.playerName, mqttCoopConfig?.preferHost]);
 
-  // Keep teammates updated when entering/exiting 3D Editor (inEditor: true/false + real 3D parts/colors!)
+  // Keep teammates updated when entering/exiting 3D Editor (inEditor: true/false + real 3D parts/colors + claimed settlement!)
   useEffect(() => {
     if (!mqttClient) return;
     if (screen === 'editor' || screen === 'world') {
@@ -342,11 +378,24 @@ export default function App() {
         mqttClient.joinedAt,
         mqttClient.preferHost,
         activeSave,
-        screen === 'editor'
+        screen === 'editor',
+        claimedSettlementId ?? 'player',
+        Boolean(claimedSettlementId)
       );
       mqttClient.publishMeta(meta);
     }
-  }, [mqttClient, screen, activeSave.species, activeSave.palette, activeSave.parts, activeSave.posture, activeSave.eraIndex]);
+  }, [
+    mqttClient,
+    screen,
+    claimedSettlementId,
+    activeSave.species,
+    activeSave.palette,
+    activeSave.appearance,
+    activeSave.parts,
+    activeSave.internalOrgans,
+    activeSave.posture,
+    activeSave.eraIndex,
+  ]);
 
   useEffect(() => {
     if (screen === 'title') {
@@ -430,6 +479,8 @@ export default function App() {
       saveMqttCoopSession(normalized);
       setCoopSession(null);
       setCoopModalOpen(false);
+      setClaimedSettlementId(null);
+      setSettlementPickerOpen(!startInEditor);
       setMqttCoopConfig(normalized);
       if (screenRef.current === 'title') {
         const baseSave = existingSave ?? createPresetSave('amphibian');
@@ -453,11 +504,54 @@ export default function App() {
             mqttClient.joinedAt,
             mqttClient.preferHost,
             finalSave,
-            false
+            false,
+            claimedSettlementRef.current ?? 'player',
+            Boolean(claimedSettlementRef.current)
           )
         );
+        // When exiting 3D Editor into a co-op room without a claimed settlement yet (e.g. after Stage 1 Fish!),
+        // open the 1-click Settlement Picker Minimap so the player replaces a bot settlement!
+        if (!claimedSettlementRef.current) {
+          setSettlementPickerOpen(true);
+        }
       }
       setScreen('world');
+    },
+    [mqttClient]
+  );
+
+  const handleSelectCoopSettlement = useCallback(
+    (settlementId: PlayableSettlementId) => {
+      if (!mqttClient) return;
+      const ok = mqttClient.claimSettlement({
+        settlementId,
+        primaryColor: activeSaveRef.current.palette.primary,
+        secondaryColor: activeSaveRef.current.palette.secondary,
+        eraIndex: 0,
+        eraSubStage: 0,
+        resetToEra0: true,
+      });
+      if (!ok) return;
+      // Reset local settlement era & camp resources to fresh Era 0 when taking over a bot settlement,
+      // while keeping the player's customized creature parts, colors, and Stage 1 DNA bonus!
+      const resetSave: CreatureSaveData = {
+        ...activeSaveRef.current,
+        eraIndex: 0,
+        eraSubStage: 0,
+        campResources: { wood: 0, stone: 0, ore: 0 },
+      };
+      setActiveSave(resetSave);
+      saveCreatureToStorage(resetSave);
+      setClaimedSettlementId(settlementId);
+      setSettlementPickerOpen(false);
+    },
+    [mqttClient]
+  );
+
+  const handleUpdateCoopSettings = useCallback(
+    (partial: Partial<MqttCoopSettings>) => {
+      if (!mqttClient) return;
+      mqttClient.updateCoopSettings(partial);
     },
     [mqttClient]
   );
@@ -474,7 +568,9 @@ export default function App() {
             mqttClient.joinedAt,
             mqttClient.preferHost,
             currentSave,
-            true
+            true,
+            claimedSettlementRef.current ?? 'player',
+            Boolean(claimedSettlementRef.current)
           )
         );
       }
@@ -556,11 +652,34 @@ export default function App() {
           coopSession={coopSession}
           mqttClient={mqttClient}
           mqttStatus={mqttStatus}
+          mqttSettlementId={claimedSettlementId}
+          settlementPickerOpen={settlementPickerOpen}
+          roomSettlements={roomSettlements}
+          coopSettings={coopSettings}
+          onOpenSettlementPicker={() => setSettlementPickerOpen(true)}
+          onUpdateCoopSettings={handleUpdateCoopSettings}
           onSyncSave={setActiveSave}
           onOpenEditor={handleOpenEditorFromWorld}
           onBackToMenu={handleBackToMenu}
           onOpenCoopModal={() => setCoopModalOpen(true)}
           onLeaveCoop={handleLeaveCoop}
+        />
+      )}
+
+      {screen === 'world' && mqttClient && (
+        <SettlementPickerModal
+          open={settlementPickerOpen}
+          roomCode={mqttClient.roomCode}
+          localPlayerId={mqttClient.playerId}
+          isHost={Boolean(mqttStatus?.isHost ?? mqttClient.isHost())}
+          playerCount={mqttStatus?.playerCount ?? 1}
+          currentSettlementId={claimedSettlementId}
+          settlements={roomSettlements}
+          coopSettings={coopSettings}
+          canCancel={Boolean(claimedSettlementId)}
+          onCancel={() => setSettlementPickerOpen(false)}
+          onSelectSettlement={handleSelectCoopSettlement}
+          onUpdateCoopSettings={handleUpdateCoopSettings}
         />
       )}
 

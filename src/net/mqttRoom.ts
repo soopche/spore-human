@@ -1,12 +1,21 @@
 import type { MqttClient } from 'mqtt';
-import { CreaturePalette, CreatureSaveData } from '../core/dnaContract';
+import {
+  CreatureAppearance,
+  CreaturePalette,
+  CreatureSaveData,
+  normalizeAppearance,
+  syncPaletteWithAppearance,
+} from '../core/dnaContract';
 import { CampResources, EraIndex, EraSubStage } from '../core/erasCatalog';
-import { PlayableSettlementId } from '../core/factionsSystem';
+import { PLAYABLE_SETTLEMENTS, PlayableSettlementId, SquadClass } from '../core/factionsSystem';
 import {
   BodyPoseConfig,
   BodyPosture,
   DietType,
   EquippedPart,
+  INTERNAL_ORGANS_BY_ID,
+  InternalOrganId,
+  MAX_EQUIPPED_INTERNAL_ORGANS,
   PARTS_BY_ID,
   normalizeBodyPose,
 } from '../core/partsCatalog';
@@ -17,7 +26,7 @@ export const MQTT_PRIMARY_BROKER_URL = 'wss://broker.emqx.io:8084/mqtt';
 export const MQTT_FALLBACK_BROKER_URL = 'wss://broker.hivemq.com:8884/mqtt';
 export const MQTT_MAX_PLAYERS = 4;
 export const MQTT_CONNECT_TIMEOUT_MS = 5000;
-export const MQTT_STATE_SEND_INTERVAL_MS = 72; // ~13.9 Hz (within 12-15 Hz budget)
+export const MQTT_STATE_SEND_INTERVAL_MS = 90; // ~11.1 Hz (smooth interpolation with lower broker/JSON overhead)
 export const MQTT_PEER_STALE_MS = 8500;
 export const MQTT_COOP_SESSION_KEY = 'evo_shore_mqtt_coop_session_v1';
 
@@ -46,6 +55,21 @@ export interface MqttHostCandidate {
   preferHost: boolean;
 }
 
+export interface MqttCommanderMeta {
+  name: string;
+  color: string;
+  role: SquadClass;
+  level: number;
+  upgradeTier: number;
+}
+
+export interface MqttCommanderState {
+  x: number;
+  z: number;
+  yaw: number;
+  alive: boolean;
+}
+
 export interface MqttPlayerMeta {
   playerId: string;
   name: string;
@@ -53,15 +77,44 @@ export interface MqttPlayerMeta {
   preferHost: boolean;
   diet: DietType;
   palette: CreaturePalette;
+  appearance: CreatureAppearance;
   posture: BodyPosture;
   bodyPose: BodyPoseConfig;
   parts: EquippedPart[];
+  internalOrgans?: InternalOrganId[];
   meleeWeaponId: string;
   rangedWeaponId: string;
   eraIndex: EraIndex;
+  eraSubStage?: EraSubStage;
   inEditor: boolean;
   settlementId: PlayableSettlementId;
+  settlementClaimed?: boolean;
+  commander?: MqttCommanderMeta | null;
   updatedAt: number;
+}
+
+export interface MqttCoopSettings {
+  sharedWorldResources: boolean;
+  separateSettlements: boolean;
+  friendlyFire: boolean;
+  showTeammatesOnMap: boolean;
+}
+
+export const DEFAULT_MQTT_COOP_SETTINGS: MqttCoopSettings = {
+  sharedWorldResources: true,
+  separateSettlements: true,
+  friendlyFire: false,
+  showTeammatesOnMap: true,
+};
+
+export interface MqttSettlementRecord {
+  id: PlayableSettlementId;
+  ownerId: string | null;
+  ownerName: string | null;
+  primaryColor: string;
+  secondaryColor: string;
+  eraIndex: EraIndex;
+  eraSubStage: EraSubStage;
 }
 
 export interface MqttPlayerState {
@@ -77,6 +130,7 @@ export interface MqttPlayerState {
   era: EraIndex;
   vehicleId: string | null;
   inEditor: boolean;
+  commander?: MqttCommanderState | null;
   ts: number;
 }
 
@@ -89,14 +143,46 @@ export interface MqttWildSnapshotItem {
   state: string;
 }
 
+export interface MqttBossSnapshotItem {
+  id: string;
+  x: number;
+  z: number;
+  hp: number;
+  state: string;
+}
+
+export interface MqttFactionWallDelta {
+  id: string;
+  hp: number;
+  destroyed: boolean;
+}
+
+export interface MqttFactionSnapshotItem {
+  id: string;
+  eraIndex: EraIndex;
+  eraSubStage: EraSubStage;
+  relation: string;
+  lootCount: number;
+  conquestShieldTimer: number;
+  tributeRemainingTimer: number;
+  vassalTimer: number;
+  damagedWalls: MqttFactionWallDelta[];
+}
+
 export interface MqttWorldSnapshot {
   hostId: string;
   ts: number;
   timeOfDay: number;
   dayCount: number;
+  worldEscalationSec?: number;
+  worldEscalationTier?: number;
   eraIndex: EraIndex;
   eraSubStage: EraSubStage;
   campResources: CampResources;
+  settlements?: MqttSettlementRecord[];
+  coopSettings?: MqttCoopSettings;
+  factions?: MqttFactionSnapshotItem[];
+  bosses?: MqttBossSnapshotItem[];
   wild: MqttWildSnapshotItem[];
   fishAliveMask: boolean[];
   fruitsMask: boolean[];
@@ -156,6 +242,7 @@ export type MqttRoomEvent =
       vz: number;
       weaponId: string;
       era: EraIndex;
+      gravity?: number;
     }
   | {
       type: 'enemy_hit';
@@ -208,6 +295,58 @@ export type MqttRoomEvent =
       name: string;
       text: string;
       ts: number;
+    }
+  | {
+      type: 'settlement_claim';
+      fromId: string;
+      settlementId: PlayableSettlementId;
+      ownerName: string;
+      primaryColor: string;
+      secondaryColor: string;
+      eraIndex: EraIndex;
+      eraSubStage: EraSubStage;
+      resetToEra0: boolean;
+      ts: number;
+    }
+  | {
+      type: 'settlement_update';
+      fromId: string;
+      settlementId: PlayableSettlementId;
+      eraIndex: EraIndex;
+      eraSubStage: EraSubStage;
+      primaryColor: string;
+      secondaryColor: string;
+      byName: string;
+    }
+  | {
+      type: 'coop_settings';
+      fromId: string;
+      settings: MqttCoopSettings;
+      byName: string;
+    }
+  | {
+      type: 'pvp_hit';
+      fromId: string;
+      targetPlayerId: string;
+      damage: number;
+      fromName: string;
+    }
+  | {
+      type: 'wall_damage';
+      fromId: string;
+      ownerId: string;
+      wallId: string;
+      damage: number;
+      confirmedByHost?: boolean;
+      hpLeft?: number;
+      destroyed?: boolean;
+    }
+  | {
+      type: 'conquest_choice';
+      fromId: string;
+      factionId: string;
+      action: 'loot' | 'tribute' | 'vassal';
+      byName: string;
     };
 
 export interface MqttRoomStatusSnapshot {
@@ -223,6 +362,8 @@ export interface MqttRoomStatusSnapshot {
   playerCount: number;
   maxPlayers: number;
   editingPeers: string[];
+  settlements: MqttSettlementRecord[];
+  coopSettings: MqttCoopSettings;
 }
 
 export interface MqttRoomListener {
@@ -233,6 +374,8 @@ export interface MqttRoomListener {
   onWorldSnapshot?: (snapshot: MqttWorldSnapshot) => void;
   onEvent?: (event: MqttRoomEvent) => void;
   onHostChanged?: (hostId: string | null, isLocalHost: boolean) => void;
+  onSettlementsChanged?: (settlements: MqttSettlementRecord[]) => void;
+  onSettingsChanged?: (settings: MqttCoopSettings) => void;
 }
 
 export function normalizeMqttRoomCode(raw: unknown): string {
@@ -318,25 +461,155 @@ export function buildMqttPlayerMeta(
   preferHost: boolean,
   save: CreatureSaveData,
   inEditor: boolean,
-  settlementId: PlayableSettlementId = 'player'
+  settlementId: PlayableSettlementId = 'player',
+  settlementClaimed = false
 ): MqttPlayerMeta {
+  const appearance = normalizeAppearance(save.appearance, save.palette);
+  const palette = syncPaletteWithAppearance(save.palette, appearance);
+  const internalOrgans = (save.internalOrgans ?? [])
+    .filter((id) => Boolean(INTERNAL_ORGANS_BY_ID[id]))
+    .slice(0, MAX_EQUIPPED_INTERNAL_ORGANS);
+  const cmdMember = save.squad?.members?.find((m) => m.recruited && m.isCommander) ?? null;
+  const commander: MqttCommanderMeta | null = cmdMember
+    ? {
+        name: sanitizePlayerName(cmdMember.name || 'Полководец'),
+        color: isSafeHex(cmdMember.customColor, palette.primary),
+        role: cmdMember.role,
+        level: Math.max(1, Math.min(30, Math.floor(cmdMember.level || 1))),
+        upgradeTier: Math.max(0, Math.min(3, Math.floor(cmdMember.upgradeTier ?? 0))),
+      }
+    : null;
   return {
     playerId,
     name: sanitizePlayerName(playerName || save.species),
     joinedAt,
     preferHost,
     diet: save.diet,
-    palette: { ...save.palette },
+    palette,
+    appearance,
     posture: save.posture ?? 'aquatic',
     bodyPose: normalizeBodyPose(save.bodyPose),
-    parts: save.parts.slice(0, 10).map((p) => ({ ...p })),
+    parts: save.parts.slice(0, 12).map((p) => ({ ...p })),
+    internalOrgans,
     meleeWeaponId: save.skills?.melee?.equippedWeaponId ?? 'melee_claws',
     rangedWeaponId: save.skills?.ranged?.equippedWeaponId ?? 'ranged_stone',
     eraIndex: save.eraIndex,
+    eraSubStage: save.eraSubStage ?? 0,
     inEditor,
     settlementId,
+    settlementClaimed,
+    commander,
     updatedAt: Date.now(),
   };
+}
+
+const VALID_SETTLEMENT_IDS: PlayableSettlementId[] = PLAYABLE_SETTLEMENTS.map((s) => s.id);
+
+export function isValidSettlementId(raw: unknown): raw is PlayableSettlementId {
+  return typeof raw === 'string' && VALID_SETTLEMENT_IDS.includes(raw as PlayableSettlementId);
+}
+
+export function sanitizeCoopSettings(raw: unknown): MqttCoopSettings {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_MQTT_COOP_SETTINGS };
+  const r = raw as Record<string, unknown>;
+  return {
+    sharedWorldResources:
+      typeof r.sharedWorldResources === 'boolean'
+        ? r.sharedWorldResources
+        : DEFAULT_MQTT_COOP_SETTINGS.sharedWorldResources,
+    separateSettlements:
+      typeof r.separateSettlements === 'boolean'
+        ? r.separateSettlements
+        : DEFAULT_MQTT_COOP_SETTINGS.separateSettlements,
+    friendlyFire:
+      typeof r.friendlyFire === 'boolean'
+        ? r.friendlyFire
+        : DEFAULT_MQTT_COOP_SETTINGS.friendlyFire,
+    showTeammatesOnMap:
+      typeof r.showTeammatesOnMap === 'boolean'
+        ? r.showTeammatesOnMap
+        : DEFAULT_MQTT_COOP_SETTINGS.showTeammatesOnMap,
+  };
+}
+
+export function createDefaultMqttSettlements(): MqttSettlementRecord[] {
+  return PLAYABLE_SETTLEMENTS.map((slot) => ({
+    id: slot.id,
+    ownerId: null,
+    ownerName: null,
+    primaryColor: slot.primaryColor,
+    secondaryColor: slot.secondaryColor,
+    eraIndex: slot.id === 'player' ? 0 : 1,
+    eraSubStage: 0,
+  }));
+}
+
+export function applySettlementClaim(
+  settlements: MqttSettlementRecord[],
+  claim: {
+    settlementId: PlayableSettlementId;
+    ownerId: string;
+    ownerName: string;
+    primaryColor: string;
+    secondaryColor: string;
+    eraIndex: EraIndex;
+    eraSubStage: EraSubStage;
+    resetToEra0: boolean;
+  }
+): { next: MqttSettlementRecord[]; accepted: boolean } {
+  const target = settlements.find((s) => s.id === claim.settlementId);
+  if (!target) return { next: settlements, accepted: false };
+  // Prevent overwriting a settlement already occupied by another human player
+  if (target.ownerId && target.ownerId !== claim.ownerId) {
+    return { next: settlements, accepted: false };
+  }
+  const next = settlements.map((s) => {
+    // Release any previous settlement held by this same player
+    if (s.ownerId === claim.ownerId && s.id !== claim.settlementId) {
+      const def = PLAYABLE_SETTLEMENTS.find((p) => p.id === s.id);
+      return {
+        ...s,
+        ownerId: null,
+        ownerName: null,
+        primaryColor: def?.primaryColor ?? s.primaryColor,
+        secondaryColor: def?.secondaryColor ?? s.secondaryColor,
+        eraIndex: (s.id === 'player' ? 0 : 1) as EraIndex,
+        eraSubStage: 0 as EraSubStage,
+      };
+    }
+    if (s.id === claim.settlementId) {
+      return {
+        ...s,
+        ownerId: claim.ownerId,
+        ownerName: sanitizePlayerName(claim.ownerName),
+        primaryColor: isSafeHex(claim.primaryColor, s.primaryColor),
+        secondaryColor: isSafeHex(claim.secondaryColor, s.secondaryColor),
+        eraIndex: (claim.resetToEra0 ? 0 : claim.eraIndex) as EraIndex,
+        eraSubStage: (claim.resetToEra0 ? 0 : claim.eraSubStage) as EraSubStage,
+      };
+    }
+    return s;
+  });
+  return { next, accepted: true };
+}
+
+export function releasePlayerSettlement(
+  settlements: MqttSettlementRecord[],
+  playerId: string
+): MqttSettlementRecord[] {
+  return settlements.map((s) => {
+    if (s.ownerId !== playerId) return s;
+    const def = PLAYABLE_SETTLEMENTS.find((p) => p.id === s.id);
+    return {
+      ...s,
+      ownerId: null,
+      ownerName: null,
+      primaryColor: def?.primaryColor ?? s.primaryColor,
+      secondaryColor: def?.secondaryColor ?? s.secondaryColor,
+      eraIndex: (s.id === 'player' ? 0 : 1) as EraIndex,
+      eraSubStage: 0 as EraSubStage,
+    };
+  });
 }
 
 export function saveMqttCoopSession(config: MqttCoopSessionConfig): void {
@@ -395,7 +668,7 @@ function isSafeHex(val: unknown, fb: string): string {
 function sanitizeIncomingParts(raw: unknown): EquippedPart[] {
   if (!Array.isArray(raw)) return [];
   const out: EquippedPart[] = [];
-  for (const item of raw.slice(0, 10)) {
+  for (const item of raw.slice(0, 12)) {
     if (!item || typeof item !== 'object') continue;
     const r = item as Record<string, unknown>;
     const partId = typeof r.partId === 'string' ? r.partId : '';
@@ -439,17 +712,64 @@ export function sanitizeIncomingMeta(raw: unknown): MqttPlayerMeta | null {
   if (!playerId) return null;
 
   const palRaw = (r.palette && typeof r.palette === 'object' ? r.palette : {}) as Record<string, unknown>;
-  const validPatterns = ['spots', 'stripes', 'scales', 'camo', 'tribal', 'biolum'];
+  const validPatterns = ['solid', 'spots', 'stripes', 'gradient', 'biolum', 'scales', 'camo', 'tribal'];
   const validEyes = ['round', 'slit', 'glow', 'ringed'];
   const validPostures: BodyPosture[] = ['aquatic', 'quadruped', 'raptor', 'arched', 'upright'];
   const validDiets: DietType[] = ['carnivore', 'herbivore', 'omnivore'];
   const parts = sanitizeIncomingParts(r.parts);
   if (parts.length === 0) return null;
 
+  const basePalette: CreaturePalette = {
+    primary: isSafeHex(palRaw.primary, '#38bdf8'),
+    secondary: isSafeHex(palRaw.secondary, '#f59e0b'),
+    patternColor: isSafeHex(palRaw.patternColor, isSafeHex(palRaw.secondary, '#f59e0b')),
+    belly: isSafeHex(palRaw.belly, '#e0f2fe'),
+    limbs: isSafeHex(palRaw.limbs, '#0284c7'),
+    eyeIris: isSafeHex(palRaw.eyeIris, '#0f172a'),
+    pattern: validPatterns.includes(palRaw.pattern as string)
+      ? (palRaw.pattern as CreaturePalette['pattern'])
+      : 'solid',
+    eyeStyle: validEyes.includes(palRaw.eyeStyle as string)
+      ? (palRaw.eyeStyle as CreaturePalette['eyeStyle'])
+      : 'round',
+  };
+  const appearance = normalizeAppearance(r.appearance, basePalette);
+  const syncedPalette = syncPaletteWithAppearance(basePalette, appearance);
+
+  const internalOrgans: InternalOrganId[] = Array.isArray(r.internalOrgans)
+    ? Array.from(
+        new Set(
+          r.internalOrgans.filter(
+            (id): id is InternalOrganId =>
+              typeof id === 'string' && Boolean(INTERNAL_ORGANS_BY_ID[id as InternalOrganId])
+          )
+        )
+      ).slice(0, MAX_EQUIPPED_INTERNAL_ORGANS)
+    : [];
+
   const eraNum =
     typeof r.eraIndex === 'number' && Number.isFinite(r.eraIndex)
       ? (Math.max(0, Math.min(5, Math.floor(r.eraIndex))) as EraIndex)
       : 0;
+
+  const validRoles: SquadClass[] = ['infantry', 'archer', 'gatherer', 'guardian'];
+  let commander: MqttCommanderMeta | null = null;
+  if (r.commander && typeof r.commander === 'object' && !Array.isArray(r.commander)) {
+    const cr = r.commander as Record<string, unknown>;
+    commander = {
+      name: sanitizePlayerName(cr.name || 'Полководец'),
+      color: isSafeHex(cr.color, syncedPalette.primary),
+      role: validRoles.includes(cr.role as SquadClass) ? (cr.role as SquadClass) : 'guardian',
+      level:
+        typeof cr.level === 'number' && Number.isFinite(cr.level)
+          ? Math.max(1, Math.min(30, Math.floor(cr.level)))
+          : 1,
+      upgradeTier:
+        typeof cr.upgradeTier === 'number' && Number.isFinite(cr.upgradeTier)
+          ? Math.max(0, Math.min(3, Math.floor(cr.upgradeTier)))
+          : 0,
+    };
+  }
 
   return {
     playerId,
@@ -457,22 +777,12 @@ export function sanitizeIncomingMeta(raw: unknown): MqttPlayerMeta | null {
     joinedAt: typeof r.joinedAt === 'number' && Number.isFinite(r.joinedAt) ? r.joinedAt : Date.now(),
     preferHost: Boolean(r.preferHost),
     diet: validDiets.includes(r.diet as DietType) ? (r.diet as DietType) : 'omnivore',
-    palette: {
-      primary: isSafeHex(palRaw.primary, '#38bdf8'),
-      secondary: isSafeHex(palRaw.secondary, '#f59e0b'),
-      belly: isSafeHex(palRaw.belly, '#e0f2fe'),
-      limbs: isSafeHex(palRaw.limbs, '#0284c7'),
-      eyeIris: isSafeHex(palRaw.eyeIris, '#0f172a'),
-      pattern: validPatterns.includes(palRaw.pattern as string)
-        ? (palRaw.pattern as CreaturePalette['pattern'])
-        : 'spots',
-      eyeStyle: validEyes.includes(palRaw.eyeStyle as string)
-        ? (palRaw.eyeStyle as CreaturePalette['eyeStyle'])
-        : 'round',
-    },
+    palette: syncedPalette,
+    appearance,
     posture: validPostures.includes(r.posture as BodyPosture) ? (r.posture as BodyPosture) : 'aquatic',
     bodyPose: normalizeBodyPose(r.bodyPose),
     parts,
+    internalOrgans,
     meleeWeaponId:
       typeof r.meleeWeaponId === 'string' && r.meleeWeaponId.length <= 36
         ? r.meleeWeaponId
@@ -482,8 +792,11 @@ export function sanitizeIncomingMeta(raw: unknown): MqttPlayerMeta | null {
         ? r.rangedWeaponId
         : 'ranged_stone',
     eraIndex: eraNum,
+    eraSubStage: r.eraSubStage === 1 ? 1 : 0,
     inEditor: Boolean(r.inEditor),
-    settlementId: 'player',
+    settlementId: isValidSettlementId(r.settlementId) ? r.settlementId : 'player',
+    settlementClaimed: Boolean(r.settlementClaimed),
+    commander,
     updatedAt: Date.now(),
   };
 }
@@ -500,6 +813,17 @@ export function sanitizeIncomingState(raw: unknown): MqttPlayerState | null {
   const num = (v: unknown, fb: number, min: number, max: number) =>
     typeof v === 'number' && Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fb;
 
+  let commander: MqttCommanderState | null = null;
+  if (r.commander && typeof r.commander === 'object' && !Array.isArray(r.commander)) {
+    const cs = r.commander as Record<string, unknown>;
+    commander = {
+      x: clampWorldCoord(cs.x, 0),
+      z: clampWorldCoord(cs.z, 0),
+      yaw: num(cs.yaw, 0, -Math.PI * 8, Math.PI * 8),
+      alive: Boolean(cs.alive),
+    };
+  }
+
   const maxHp = num(r.maxHp, 100, 1, 9999);
   return {
     playerId,
@@ -514,7 +838,60 @@ export function sanitizeIncomingState(raw: unknown): MqttPlayerState | null {
     era: Math.max(0, Math.min(5, Math.floor(num(r.era, 0, 0, 5)))) as EraIndex,
     vehicleId: typeof r.vehicleId === 'string' && r.vehicleId.length <= 32 ? r.vehicleId : null,
     inEditor: Boolean(r.inEditor),
+    commander,
     ts: typeof r.ts === 'number' && Number.isFinite(r.ts) ? r.ts : Date.now(),
+  };
+}
+
+export function sanitizeWorldSnapshotPayload(raw: unknown): MqttWorldSnapshot | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.hostId !== 'string' || r.hostId.length < 2 || r.hostId.length > 48) return null;
+
+  const num = (v: unknown, fb: number, min: number, max: number) =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fb;
+
+  const factions: MqttFactionSnapshotItem[] | undefined = Array.isArray(r.factions)
+    ? r.factions
+        .filter((f): f is Record<string, unknown> => Boolean(f && typeof f === 'object' && !Array.isArray(f)))
+        .slice(0, 8)
+        .map((f) => ({
+          id: typeof f.id === 'string' ? f.id.slice(0, 32) : '',
+          eraIndex: Math.floor(num(f.eraIndex, 0, 0, 5)) as EraIndex,
+          eraSubStage: (f.eraSubStage === 1 ? 1 : 0) as EraSubStage,
+          relation: typeof f.relation === 'string' ? f.relation.slice(0, 24) : 'neutral',
+          lootCount: Math.floor(num(f.lootCount, 0, 0, 10)),
+          conquestShieldTimer: num(f.conquestShieldTimer, 0, 0, 3600),
+          tributeRemainingTimer: num(f.tributeRemainingTimer, 0, 0, 3600),
+          vassalTimer: num(f.vassalTimer, 0, 0, 3600),
+          damagedWalls: Array.isArray(f.damagedWalls)
+            ? f.damagedWalls
+                .filter((w): w is Record<string, unknown> => Boolean(w && typeof w === 'object'))
+                .slice(0, 32)
+                .map((w) => ({
+                  id: typeof w.id === 'string' ? w.id.slice(0, 64) : '',
+                  hp: Math.floor(num(w.hp, 0, 0, 99999)),
+                  destroyed: Boolean(w.destroyed),
+                }))
+                .filter((w) => w.id.length > 0)
+            : [],
+        }))
+        .filter((f) => f.id.length > 0)
+    : undefined;
+
+  return {
+    ...(r as unknown as MqttWorldSnapshot),
+    hostId: r.hostId,
+    ts: num(r.ts, Date.now(), 0, Number.MAX_SAFE_INTEGER),
+    timeOfDay: num(r.timeOfDay, 0.35, 0, 1),
+    dayCount: Math.floor(num(r.dayCount, 1, 1, 99999)),
+    worldEscalationSec:
+      typeof r.worldEscalationSec === 'number' ? num(r.worldEscalationSec, 0, 0, 999999) : undefined,
+    worldEscalationTier:
+      typeof r.worldEscalationTier === 'number' ? Math.floor(num(r.worldEscalationTier, 0, 0, 99)) : undefined,
+    eraIndex: Math.floor(num(r.eraIndex, 0, 0, 5)) as EraIndex,
+    eraSubStage: r.eraSubStage === 1 ? 1 : 0,
+    factions,
   };
 }
 
@@ -554,6 +931,9 @@ export class MqttRoomClient {
   private latestLocalMeta: MqttPlayerMeta | null = null;
   private peers = new Map<string, TrackedPeer>();
   private currentHostId: string | null = null;
+  private settlements: MqttSettlementRecord[] = createDefaultMqttSettlements();
+  private coopSettings: MqttCoopSettings = { ...DEFAULT_MQTT_COOP_SETTINGS };
+  private latestWorldSnapshot: MqttWorldSnapshot | null = null;
   private listeners = new Set<MqttRoomListener>();
 
   constructor(config: MqttCoopSessionConfig) {
@@ -573,6 +953,11 @@ export class MqttRoomClient {
   public subscribe(listener: MqttRoomListener): () => void {
     this.listeners.add(listener);
     listener.onStatus?.(this.getStatusSnapshot());
+    listener.onSettlementsChanged?.(this.getSettlements());
+    listener.onSettingsChanged?.(this.getCoopSettings());
+    if (this.latestWorldSnapshot && !this.isHost()) {
+      listener.onWorldSnapshot?.(this.latestWorldSnapshot);
+    }
     for (const peer of this.peers.values()) {
       if (peer.meta) listener.onPeerMeta?.(peer.meta);
       if (peer.state) listener.onPeerState?.(peer.state);
@@ -588,6 +973,114 @@ export class MqttRoomClient {
 
   public getHostId(): string | null {
     return this.currentHostId;
+  }
+
+  public getSettlements(): MqttSettlementRecord[] {
+    return this.settlements.map((s) => ({ ...s }));
+  }
+
+  public getCoopSettings(): MqttCoopSettings {
+    return { ...this.coopSettings };
+  }
+
+  public getLatestWorldSnapshot(): MqttWorldSnapshot | null {
+    return this.latestWorldSnapshot;
+  }
+
+  public claimSettlement(opts: {
+    settlementId: PlayableSettlementId;
+    primaryColor: string;
+    secondaryColor: string;
+    eraIndex?: EraIndex;
+    eraSubStage?: EraSubStage;
+    resetToEra0: boolean;
+  }): boolean {
+    const eraIndex = (opts.resetToEra0 ? 0 : opts.eraIndex ?? 0) as EraIndex;
+    const eraSubStage = (opts.resetToEra0 ? 0 : opts.eraSubStage ?? 0) as EraSubStage;
+    const res = applySettlementClaim(this.settlements, {
+      settlementId: opts.settlementId,
+      ownerId: this.playerId,
+      ownerName: this.playerName,
+      primaryColor: opts.primaryColor,
+      secondaryColor: opts.secondaryColor,
+      eraIndex,
+      eraSubStage,
+      resetToEra0: opts.resetToEra0,
+    });
+    if (!res.accepted) return false;
+    this.settlements = res.next;
+    if (this.latestLocalMeta) {
+      this.latestLocalMeta = {
+        ...this.latestLocalMeta,
+        settlementId: opts.settlementId,
+        settlementClaimed: true,
+        eraIndex,
+        eraSubStage,
+        updatedAt: Date.now(),
+      };
+      this.publishMeta(this.latestLocalMeta);
+    }
+    this.publishEvent({
+      type: 'settlement_claim',
+      fromId: this.playerId,
+      settlementId: opts.settlementId,
+      ownerName: this.playerName,
+      primaryColor: opts.primaryColor,
+      secondaryColor: opts.secondaryColor,
+      eraIndex,
+      eraSubStage,
+      resetToEra0: opts.resetToEra0,
+      ts: Date.now(),
+    });
+    this.emitSettlements();
+    this.emitStatus();
+    return true;
+  }
+
+  public updateSettlementProgress(opts: {
+    settlementId: PlayableSettlementId;
+    eraIndex: EraIndex;
+    eraSubStage: EraSubStage;
+    primaryColor: string;
+    secondaryColor: string;
+  }): void {
+    this.settlements = this.settlements.map((s) =>
+      s.id === opts.settlementId
+        ? {
+            ...s,
+            ownerId: this.playerId,
+            ownerName: this.playerName,
+            eraIndex: opts.eraIndex,
+            eraSubStage: opts.eraSubStage,
+            primaryColor: isSafeHex(opts.primaryColor, s.primaryColor),
+            secondaryColor: isSafeHex(opts.secondaryColor, s.secondaryColor),
+          }
+        : s
+    );
+    this.publishEvent({
+      type: 'settlement_update',
+      fromId: this.playerId,
+      settlementId: opts.settlementId,
+      eraIndex: opts.eraIndex,
+      eraSubStage: opts.eraSubStage,
+      primaryColor: opts.primaryColor,
+      secondaryColor: opts.secondaryColor,
+      byName: this.playerName,
+    });
+    this.emitSettlements();
+    this.emitStatus();
+  }
+
+  public updateCoopSettings(partial: Partial<MqttCoopSettings>): void {
+    this.coopSettings = sanitizeCoopSettings({ ...this.coopSettings, ...partial });
+    this.publishEvent({
+      type: 'coop_settings',
+      fromId: this.playerId,
+      settings: this.getCoopSettings(),
+      byName: this.playerName,
+    });
+    this.emitSettings();
+    this.emitStatus();
   }
 
   public getStatusSnapshot(): MqttRoomStatusSnapshot {
@@ -610,6 +1103,8 @@ export class MqttRoomClient {
       playerCount: Math.min(MQTT_MAX_PLAYERS, 1 + this.peers.size),
       maxPlayers: MQTT_MAX_PLAYERS,
       editingPeers,
+      settlements: this.getSettlements(),
+      coopSettings: this.getCoopSettings(),
     };
   }
 
@@ -758,12 +1253,14 @@ export class MqttRoomClient {
       for (const [pid, peer] of this.peers.entries()) {
         if (now - peer.lastSeen > MQTT_PEER_STALE_MS) {
           this.peers.delete(pid);
+          this.settlements = releasePlayerSettlement(this.settlements, pid);
           removedAny = true;
           this.notifyPeerLeft(pid, peer.meta?.name ?? peer.name);
         }
       }
       if (removedAny) {
         this.recomputeHost(true);
+        this.emitSettlements();
         this.emitStatus();
       }
 
@@ -803,6 +1300,22 @@ export class MqttRoomClient {
         meta,
         state: existing?.state ?? null,
       });
+      if (meta.settlementClaimed && isValidSettlementId(meta.settlementId)) {
+        const res = applySettlementClaim(this.settlements, {
+          settlementId: meta.settlementId,
+          ownerId: meta.playerId,
+          ownerName: meta.name,
+          primaryColor: meta.palette.primary,
+          secondaryColor: meta.palette.secondary,
+          eraIndex: meta.eraIndex,
+          eraSubStage: meta.eraSubStage ?? 0,
+          resetToEra0: false,
+        });
+        if (res.accepted) {
+          this.settlements = res.next;
+          this.emitSettlements();
+        }
+      }
       if (isNew) {
         this.recomputeHost(true);
       }
@@ -845,9 +1358,18 @@ export class MqttRoomClient {
     }
 
     if (sub === 'world/snapshot') {
-      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return;
-      const snap = payload as MqttWorldSnapshot;
+      const snap = sanitizeWorldSnapshotPayload(payload);
+      if (!snap) return;
       if (snap.hostId === this.playerId) return;
+      this.latestWorldSnapshot = snap;
+      if (Array.isArray(snap.settlements) && snap.settlements.length > 0) {
+        this.mergeIncomingSettlements(snap.settlements);
+      }
+      if (snap.coopSettings) {
+        this.coopSettings = sanitizeCoopSettings(snap.coopSettings);
+        this.emitSettings();
+      }
+      this.emitStatus();
       for (const l of this.listeners) l.onWorldSnapshot?.(snap);
       return;
     }
@@ -899,10 +1421,58 @@ export class MqttRoomClient {
         const existing = this.peers.get(ev.fromId);
         if (existing) {
           this.peers.delete(ev.fromId);
+          this.settlements = releasePlayerSettlement(this.settlements, ev.fromId);
           this.recomputeHost(true);
           this.notifyPeerLeft(ev.fromId, existing.meta?.name ?? existing.name);
+          this.emitSettlements();
           this.emitStatus();
         }
+      } else if (ev.type === 'settlement_claim') {
+        const peer = this.peers.get(ev.fromId);
+        if (peer) peer.lastSeen = now;
+        if (isValidSettlementId(ev.settlementId)) {
+          const res = applySettlementClaim(this.settlements, {
+            settlementId: ev.settlementId,
+            ownerId: ev.fromId,
+            ownerName: ev.ownerName,
+            primaryColor: ev.primaryColor,
+            secondaryColor: ev.secondaryColor,
+            eraIndex: ev.eraIndex,
+            eraSubStage: ev.eraSubStage,
+            resetToEra0: Boolean(ev.resetToEra0),
+          });
+          if (res.accepted) {
+            this.settlements = res.next;
+            this.emitSettlements();
+            this.emitStatus();
+          }
+        }
+      } else if (ev.type === 'settlement_update') {
+        const peer = this.peers.get(ev.fromId);
+        if (peer) peer.lastSeen = now;
+        if (isValidSettlementId(ev.settlementId)) {
+          this.settlements = this.settlements.map((s) =>
+            s.id === ev.settlementId && (!s.ownerId || s.ownerId === ev.fromId)
+              ? {
+                  ...s,
+                  ownerId: ev.fromId,
+                  ownerName: sanitizePlayerName(ev.byName),
+                  eraIndex: Math.max(0, Math.min(5, Math.round(ev.eraIndex))) as EraIndex,
+                  eraSubStage: ev.eraSubStage === 1 ? 1 : 0,
+                  primaryColor: isSafeHex(ev.primaryColor, s.primaryColor),
+                  secondaryColor: isSafeHex(ev.secondaryColor, s.secondaryColor),
+                }
+              : s
+          );
+          this.emitSettlements();
+          this.emitStatus();
+        }
+      } else if (ev.type === 'coop_settings') {
+        const peer = this.peers.get(ev.fromId);
+        if (peer) peer.lastSeen = now;
+        this.coopSettings = sanitizeCoopSettings(ev.settings);
+        this.emitSettings();
+        this.emitStatus();
       } else if (ev.type === 'ping') {
         const peer = this.peers.get(ev.fromId);
         if (peer) peer.lastSeen = now;
@@ -922,6 +1492,33 @@ export class MqttRoomClient {
     }
   }
 
+  private mergeIncomingSettlements(incoming: MqttSettlementRecord[]): void {
+    const byId = new Map<PlayableSettlementId, MqttSettlementRecord>();
+    for (const rec of incoming) {
+      if (rec && isValidSettlementId(rec.id)) {
+        byId.set(rec.id, rec);
+      }
+    }
+    this.settlements = this.settlements.map((cur) => {
+      // Never lose local player's own claimed settlement from a slightly stale host snapshot
+      if (cur.ownerId === this.playerId) return cur;
+      const inc = byId.get(cur.id);
+      if (!inc) return cur;
+      // Ignore snapshot slots claiming local player if local player moved elsewhere
+      if (inc.ownerId === this.playerId) return cur;
+      return {
+        id: cur.id,
+        ownerId: typeof inc.ownerId === 'string' ? inc.ownerId : null,
+        ownerName: typeof inc.ownerName === 'string' ? sanitizePlayerName(inc.ownerName) : null,
+        primaryColor: isSafeHex(inc.primaryColor, cur.primaryColor),
+        secondaryColor: isSafeHex(inc.secondaryColor, cur.secondaryColor),
+        eraIndex: Math.max(0, Math.min(5, Math.round(Number(inc.eraIndex) || 0))) as EraIndex,
+        eraSubStage: inc.eraSubStage === 1 ? 1 : 0,
+      };
+    });
+    this.emitSettlements();
+  }
+
   public publishMeta(meta: MqttPlayerMeta): void {
     this.latestLocalMeta = { ...meta, playerId: this.playerId, updatedAt: Date.now() };
     this.playerName = this.latestLocalMeta.name;
@@ -929,9 +1526,19 @@ export class MqttRoomClient {
     this.emitStatus();
   }
 
+  private lastSentStateSig = '';
+
   public publishState(state: Omit<MqttPlayerState, 'playerId' | 'ts'>, force = false): void {
     const now = performance.now();
-    if (!force && now - this.lastStateSentAt < MQTT_STATE_SEND_INTERVAL_MS) return;
+    const dt = now - this.lastStateSentAt;
+    if (!force && dt < MQTT_STATE_SEND_INTERVAL_MS) return;
+    // Skip redundant unchanged idle state publishes while preserving a 450ms keepalive heartbeat
+    const cmdSig = state.commander
+      ? `${Math.round(state.commander.x * 10)},${Math.round(state.commander.z * 10)},${state.commander.alive ? 1 : 0}`
+      : '0';
+    const sig = `${Math.round(state.x * 10)},${Math.round(state.y * 10)},${Math.round(state.z * 10)},${Math.round(state.rotY * 20)},${state.mode},${state.anim},${Math.round(state.hp)},${state.era},${state.vehicleId ?? ''},${state.inEditor ? 1 : 0},${cmdSig}`;
+    if (!force && sig === this.lastSentStateSig && dt < 450) return;
+    this.lastSentStateSig = sig;
     this.lastStateSentAt = now;
     const payload: MqttPlayerState = {
       ...state,
@@ -945,9 +1552,12 @@ export class MqttRoomClient {
     if (!this.isHost()) return;
     const full: MqttWorldSnapshot = {
       ...snapshot,
+      settlements: snapshot.settlements ?? this.getSettlements(),
+      coopSettings: snapshot.coopSettings ?? this.getCoopSettings(),
       hostId: this.playerId,
       ts: Date.now(),
     };
+    this.latestWorldSnapshot = full;
     this.publishJson(buildMqttTopic(this.roomCode, 'world/snapshot'), full);
   }
 
@@ -1008,6 +1618,16 @@ export class MqttRoomClient {
   private emitStatus(): void {
     const snap = this.getStatusSnapshot();
     for (const l of this.listeners) l.onStatus?.(snap);
+  }
+
+  private emitSettlements(): void {
+    const list = this.getSettlements();
+    for (const l of this.listeners) l.onSettlementsChanged?.(list);
+  }
+
+  private emitSettings(): void {
+    const settings = this.getCoopSettings();
+    for (const l of this.listeners) l.onSettingsChanged?.(settings);
   }
 
   private notifyPeerLeft(pid: string, name?: string): void {

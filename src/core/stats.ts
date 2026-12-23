@@ -3,6 +3,8 @@ import {
   BodyPosture,
   DietType,
   EquippedPart,
+  INTERNAL_ORGANS_BY_ID,
+  InternalOrganId,
   PARTS_BY_ID,
   WEAPONS_BY_ID,
   WingFlightType,
@@ -60,10 +62,18 @@ export interface DerivedStats {
   flightLiftRatio: number; // wingLift / mass — determines true flight vs glide!
   flightCapability: FlightCapability;
   flightStaminaPerSec: number;
+  glideStaminaPerSec: number;
   canDoubleJump: boolean;
   canHover: boolean;
   hasUnderwaterBreathing: boolean;
   hasSpeechMouth: boolean;
+  hungerDrainMult: number;
+  thirstDrainMult: number;
+  fatigueDrainMult: number;
+  foodBenefitMult: number;
+  dayPhotosynthesis: boolean;
+  underwaterStaminaMult: number;
+  organDamageMult: number;
   posture: BodyPosture;
   diet: DietType;
 }
@@ -179,7 +189,8 @@ export function computeCreatureStats(
   parts: EquippedPart[],
   fallbackDiet: DietType = 'omnivore',
   bonusStats?: Partial<CoreStats>,
-  posture: BodyPosture = 'aquatic'
+  posture: BodyPosture = 'aquatic',
+  internalOrgans: InternalOrganId[] = []
 ): ComputedCreatureMetrics {
   const core: CoreStats = {
     physique: 6 + (bonusStats?.physique ?? 0),
@@ -248,6 +259,12 @@ export function computeCreatureStats(
       armLengthBonus += (len - 1.0) * 0.45;
       meleePartBonus += Math.round((wid - 1.0) * 4.5 + (scale - 1.0) * 3);
       rangedPartBonus += Math.round((len - 1.0) * 3.5);
+    } else if (def.slot === 'hands') {
+      extraMassFromMorph += (wid - 1.0) * 0.14 + (scale - 1.0) * 0.12;
+      meleePartBonus += Math.round((scale - 1.0) * 4 + (wid - 1.0) * 3.5);
+      rangedPartBonus += Math.round((len - 1.0) * 3);
+      harvestBonus += Math.max(0, (len - 1.0) * 0.18 + (scale - 1.0) * 0.12);
+      armor += Math.max(0, Math.round((wid - 1.0) * 2.5));
     } else if (def.slot === 'tail') {
       extraMassFromMorph += (wid - 1.0) * 0.18 + (len - 1.0) * 0.12;
       swimBonus += (len - 1.0) * 3.2 + (wid - 1.0) * 1.8;
@@ -330,6 +347,83 @@ export function computeCreatureStats(
     biteRangeBonus += 0.3;
   }
 
+  // Apply Internal Organs (4 Stage-1 carried-over organs + 8 land evolution organs)
+  let flatHpBonus = 0;
+  let extraHpRegen = 0;
+  let massMult = 1.0;
+  let wingLiftMult = 1.0;
+  let sprintSpeedBonusMult = 1.0;
+  let attackSpeedBonusMult = 1.0;
+  let hungerDrainMult = 1.0;
+  let thirstDrainMult = 1.0;
+  let fatigueDrainMult = 1.0;
+  let foodBenefitMult = 1.0;
+  let dayPhotosynthesis = false;
+  let underwaterStaminaMult = 1.0;
+  let organDamageMult = 1.0;
+  let extraSquadSlots = 0;
+
+  const uniqueOrgans = Array.from(new Set(internalOrgans)).filter((id) => Boolean(INTERNAL_ORGANS_BY_ID[id]));
+  for (const organId of uniqueOrgans) {
+    switch (organId) {
+      case 'organ_regen_gland':
+        extraHpRegen += 1.65;
+        core.health += 2;
+        break;
+      case 'organ_chloroplast':
+        dayPhotosynthesis = true;
+        core.stamina += 2;
+        extraHpRegen += 0.35;
+        break;
+      case 'organ_bio_heart':
+        flatHpBonus += 42;
+        fatigueDrainMult *= 0.78;
+        core.stamina += 2;
+        break;
+      case 'organ_air_sac':
+        underwaterStaminaMult *= 0.55;
+        swimBonus += 4;
+        massMult *= 0.88;
+        break;
+      case 'organ_venom_sac':
+        organDamageMult *= 1.2;
+        bleedChance += 0.15;
+        break;
+      case 'organ_iron_stomach':
+        hungerDrainMult *= 0.7;
+        foodBenefitMult *= 1.35;
+        break;
+      case 'organ_adrenal_gland':
+        sprintSpeedBonusMult *= 1.16;
+        attackSpeedBonusMult *= 1.14;
+        core.agility += 2;
+        break;
+      case 'organ_water_reservoir':
+        thirstDrainMult *= 0.62;
+        core.health += 2;
+        break;
+      case 'organ_neural_cortex':
+        core.intellect += 4;
+        core.leadership += 2;
+        techBonus += 2;
+        break;
+      case 'organ_hollow_bones':
+        massMult *= 0.78;
+        wingLiftMult *= 1.22;
+        jumpBonus += 1.6;
+        break;
+      case 'organ_blubber_layer':
+        armor += 8;
+        flatHpBonus += 32;
+        blockBonus += 0.15;
+        break;
+      case 'organ_pheromone_gland':
+        core.leadership += 3;
+        extraSquadSlots += 1;
+        break;
+    }
+  }
+
   core.physique = Math.max(3, core.physique);
   core.agility = Math.max(3, core.agility);
   core.stamina = Math.max(3, core.stamina);
@@ -338,39 +432,41 @@ export function computeCreatureStats(
   core.leadership = Math.max(2, core.leadership);
 
   const mass = Math.max(
-    0.55,
-    1.0 + core.physique * 0.068 + armor * 0.018 + extraMassFromMorph
+    0.48,
+    (1.0 + core.physique * 0.068 + armor * 0.018 + extraMassFromMorph) * massMult
   );
+  wingLift *= wingLiftMult;
 
   // Heavy creatures move noticeably slower; light nimble builds move quicker
-  const massSpeedFactor = Math.max(0.68, Math.min(1.16, 1.1 - (mass - 1.35) * 0.11));
+  const massSpeedFactor = Math.max(0.68, Math.min(1.18, 1.1 - (mass - 1.35) * 0.11));
 
   // Calm, deliberate early-game movement pacing; scales up smoothly as player invests in Agility & runner legs!
-  const maxHp = 85 + core.health * 9 + core.physique * 2;
-  const hpRegenPerSec = 0.5 + core.health * 0.065;
+  const maxHp = 85 + core.health * 9 + core.physique * 2 + flatHpBonus;
+  const hpRegenPerSec = Math.round((0.5 + core.health * 0.065 + extraHpRegen) * 100) / 100;
   const maxStamina = 72 + core.stamina * 7;
   const staminaRegenPerSec = 10.5 + core.stamina * 0.82;
   const agiOverBase = Math.max(0, core.agility - 8);
   const walkSpeed =
     Math.round((2.65 + agiOverBase * 0.165) * legLengthMult * massSpeedFactor * postureWalkMult * 100) / 100;
-  const sprintSpeed = Math.round(walkSpeed * 1.42 * 100) / 100;
+  const sprintSpeed = Math.round(walkSpeed * 1.42 * sprintSpeedBonusMult * 100) / 100;
   const sprintStaminaMult = Math.max(0.45, 1 - Math.min(0.5, sprintEfficiency));
   const swimSpeed =
     Math.round((2.55 + agiOverBase * 0.135 + swimBonus * 0.125) * postureSwimMult * 100) / 100;
   // Attack & fire rate starts slower (~0.72x in Era 0-1) and speeds up with Agility upgrades!
-  const attackSpeedMult = Math.round(Math.max(0.68, Math.min(1.45, 0.72 + agiOverBase * 0.028)) * 100) / 100;
+  const attackSpeedMult =
+    Math.round(Math.max(0.68, Math.min(1.6, (0.72 + agiOverBase * 0.028) * attackSpeedBonusMult)) * 100) / 100;
   const jumpForce = Math.max(5.8, (7.0 + core.agility * 0.09 + jumpBonus) * Math.max(0.78, 1.08 - (mass - 1.4) * 0.08));
 
   // Reduced base damage (~48% lower overall) for tactical pack combat
   const meleeBaseDamage = Math.max(
     3,
-    Math.round((meleePartBonus * 0.56 + core.physique * 0.52) * postureMeleeMult)
+    Math.round((meleePartBonus * 0.56 + core.physique * 0.52) * postureMeleeMult * organDamageMult)
   );
   const rangedBaseDamage = Math.max(
     3,
-    Math.round((rangedPartBonus * 0.56 + core.agility * 0.36 + core.intellect * 0.24) * postureRangedMult)
+    Math.round((rangedPartBonus * 0.56 + core.agility * 0.36 + core.intellect * 0.24) * postureRangedMult * organDamageMult)
   );
-  const maxSquadSize = Math.max(1, Math.min(8, Math.floor(core.leadership / 2.4)));
+  const maxSquadSize = Math.max(1, Math.min(8, Math.floor(core.leadership / 2.4) + extraSquadSlots));
 
   // Wing lift vs body weight physics!
   const flightLiftRatio = wingType === 'none' ? 0 : Math.round((wingLift / Math.max(0.7, mass)) * 100) / 100;
@@ -393,11 +489,19 @@ export function computeCreatureStats(
     flightLiftRatio >= 0.52 &&
     (wingType === 'feathered' || wingType === 'eagle' || wingType === 'dragon' || wingType === 'dragonfly');
   const canHover = flightCapability === 'hover';
-  // Stamina drain responds directly to weight vs wing lift ratio
+  // Flight is a costly tactical luxury: holding Space drains stamina 3x faster so unupgraded builds can only clear walls/gaps,
+  // while heavily upgraded Stamina + Agility + high-tier wings still allow long flights!
   const flightStaminaPerSec =
     wingType === 'none'
       ? 0
-      : Math.max(5.0, Math.min(34, (mass * 14.2) / Math.max(0.45, wingLift + core.agility * 0.04)));
+      : Math.round(
+          Math.max(
+            52,
+            Math.min(132, (mass * 85.5) / Math.max(0.55, wingLift + core.agility * 0.045 + core.stamina * 0.025))
+          ) * 10
+        ) / 10;
+  const glideStaminaPerSec =
+    wingType === 'none' ? 0 : Math.round(Math.max(28, Math.min(68, flightStaminaPerSec * 0.5)) * 10) / 10;
 
   return {
     core,
@@ -415,9 +519,9 @@ export function computeCreatureStats(
       mass: Math.round(mass * 100) / 100,
       armor,
       armorPierce: Math.min(0.75, armorPierce),
-      bleedChance: Math.min(0.8, bleedChance),
+      bleedChance: Math.min(0.85, bleedChance),
       knockbackMult: 1 + knockbackBonus,
-      blockReduction: Math.min(0.5, blockBonus + armor * 0.012),
+      blockReduction: Math.min(0.55, blockBonus + armor * 0.012),
       slopeStability: Math.min(1, slopeStability),
       biteRangeBonus: biteRangeBonus + Math.max(0, armLengthBonus),
       harvestBonus,
@@ -432,10 +536,18 @@ export function computeCreatureStats(
       flightLiftRatio,
       flightCapability,
       flightStaminaPerSec,
+      glideStaminaPerSec,
       canDoubleJump,
       canHover,
       hasUnderwaterBreathing,
       hasSpeechMouth,
+      hungerDrainMult: Math.round(hungerDrainMult * 100) / 100,
+      thirstDrainMult: Math.round(thirstDrainMult * 100) / 100,
+      fatigueDrainMult: Math.round(fatigueDrainMult * 100) / 100,
+      foodBenefitMult: Math.round(foodBenefitMult * 100) / 100,
+      dayPhotosynthesis,
+      underwaterStaminaMult: Math.round(underwaterStaminaMult * 100) / 100,
+      organDamageMult: Math.round(organDamageMult * 100) / 100,
       posture,
       diet,
     },
@@ -493,51 +605,52 @@ export function applyFoodEffect(
   foodType: 'fruit' | 'fish' | 'meat',
   diet: DietType,
   maxHp: number,
-  harvestBonus = 0
+  harvestBonus = 0,
+  foodBenefitMult = 1
 ): { needs: NeedsState; nutrition: number; healQueued: number; message: string } {
   let nutrition = 24;
   let hpHot = 12;
   let message = 'Вкусно!';
-  const bonusMult = 1 + Math.min(0.45, harvestBonus);
+  const bonusMult = (1 + Math.min(0.45, harvestBonus)) * Math.max(0.8, foodBenefitMult);
 
   if (foodType === 'fruit') {
     if (diet === 'herbivore') {
       nutrition = Math.round(36 * bonusMult);
-      hpHot = 20;
+      hpHot = Math.round(20 * Math.max(1, foodBenefitMult));
       message = `Сочный плод (+${nutrition} сытости, плавно +${hpHot} HP)`;
     } else if (diet === 'omnivore') {
       nutrition = Math.round(26 * bonusMult);
-      hpHot = 15;
+      hpHot = Math.round(15 * Math.max(1, foodBenefitMult));
       message = `Сладкий фрукт (+${nutrition} сытости, плавно +${hpHot} HP)`;
     } else {
-      nutrition = 12;
-      hpHot = 6;
-      message = `Хищнику мало фруктов (+12 сытости, плавно +${hpHot} HP)`;
+      nutrition = Math.round(12 * Math.max(1, foodBenefitMult));
+      hpHot = Math.round(6 * Math.max(1, foodBenefitMult));
+      message = `Хищнику мало фруктов (+${nutrition} сытости, плавно +${hpHot} HP)`;
     }
   } else {
     if (diet === 'carnivore') {
-      nutrition = 38;
-      hpHot = 22;
+      nutrition = Math.round(38 * Math.max(1, foodBenefitMult));
+      hpHot = Math.round(22 * Math.max(1, foodBenefitMult));
       message =
         foodType === 'fish'
-          ? `Свежая рыба (+38 сытости, плавно +${hpHot} HP)`
-          : `Добыча (+38 сытости, плавно +${hpHot} HP)`;
+          ? `Свежая рыба (+${nutrition} сытости, плавно +${hpHot} HP)`
+          : `Добыча (+${nutrition} сытости, плавно +${hpHot} HP)`;
     } else if (diet === 'omnivore') {
-      nutrition = Math.round(28 * (foodType === 'fish' ? bonusMult : 1));
-      hpHot = 16;
+      nutrition = Math.round(28 * (foodType === 'fish' ? bonusMult : Math.max(1, foodBenefitMult)));
+      hpHot = Math.round(16 * Math.max(1, foodBenefitMult));
       message =
         foodType === 'fish'
           ? `Рыба (+${nutrition} сытости, плавно +${hpHot} HP)`
-          : `Сытное мясо (+28 сытости, плавно +${hpHot} HP)`;
+          : `Сытное мясо (+${nutrition} сытости, плавно +${hpHot} HP)`;
     } else {
-      nutrition = 11;
-      hpHot = 5;
-      message = `Травоядному тяжело есть мясо (+11 сытости, плавно +${hpHot} HP)`;
+      nutrition = Math.round(11 * Math.max(1, foodBenefitMult));
+      hpHot = Math.round(5 * Math.max(1, foodBenefitMult));
+      message = `Травоядному тяжело есть мясо (+${nutrition} сытости, плавно +${hpHot} HP)`;
     }
   }
 
   // Cap the queued over-time heal pool so rapid eating cannot instantly burst HP to full
-  const MAX_FOOD_HEAL_POOL = 28;
+  const MAX_FOOD_HEAL_POOL = Math.round(28 * Math.max(1, foodBenefitMult));
   const currentPool = Math.max(0, needs.foodHealBuffer ?? 0);
   const nextPool = Math.min(MAX_FOOD_HEAL_POOL, currentPool + hpHot);
   const healQueued = Math.max(0, Math.round((nextPool - currentPool) * 10) / 10);
@@ -608,31 +721,116 @@ export function applySleepRecovery(
   };
 }
 
+export const FLIGHT_FALL_STAMINA_THRESHOLD = 10;
+
+export interface FlightExhaustionResult {
+  exhausted: boolean;
+  canFly: boolean;
+  canGlide: boolean;
+  triggeredFall: boolean;
+}
+
+/**
+ * Pure airborne stamina exhaustion rule:
+ * - The instant stamina hits <= 10 while airborne, flight AND gliding lock out immediately (full gravity drop!).
+ * - Exhaustion clears only once back on solid ground or swimming in water (prevents mid-air micro-flapping).
+ */
+export function stepFlightExhaustion(params: {
+  stamina: number;
+  isGrounded: boolean;
+  isSwimming: boolean;
+  wasExhausted: boolean;
+  hasWings: boolean;
+  wantRise: boolean;
+  capability: FlightCapability;
+}): FlightExhaustionResult {
+  if (params.isGrounded || params.isSwimming) {
+    return { exhausted: false, canFly: false, canGlide: false, triggeredFall: false };
+  }
+  if (!params.hasWings || params.capability === 'none') {
+    return { exhausted: false, canFly: false, canGlide: false, triggeredFall: false };
+  }
+  if (params.stamina <= FLIGHT_FALL_STAMINA_THRESHOLD) {
+    return {
+      exhausted: true,
+      canFly: false,
+      canGlide: false,
+      triggeredFall: !params.wasExhausted,
+    };
+  }
+  if (params.wasExhausted) {
+    return {
+      exhausted: true,
+      canFly: false,
+      canGlide: false,
+      triggeredFall: false,
+    };
+  }
+  const canFly = params.wantRise && params.capability !== 'glide_only';
+  const canGlide = params.wantRise && params.capability === 'glide_only';
+  return { exhausted: false, canFly, canGlide, triggeredFall: false };
+}
+
 export function tickNeeds(
   needs: NeedsState,
   dt: number,
   derived: DerivedStats,
-  opts: { isSprinting: boolean; isSwimming: boolean; isUnderwater: boolean; isFlying?: boolean }
+  opts: {
+    isSprinting: boolean;
+    isSwimming: boolean;
+    isUnderwater: boolean;
+    isFlying?: boolean;
+    isGliding?: boolean;
+    isAirborne?: boolean;
+    isDaytime?: boolean;
+  }
 ): NeedsState {
-  const activityMult = opts.isFlying ? 1.75 : opts.isSprinting ? 1.65 : opts.isSwimming ? 1.3 : 1.0;
+  const activityMult = opts.isFlying
+    ? 2.45
+    : opts.isGliding
+      ? 1.75
+      : opts.isSprinting
+        ? 1.65
+        : opts.isSwimming
+          ? 1.3
+          : 1.0;
+  const isSunnyDay = opts.isDaytime !== false;
+  const photoActive = Boolean(derived.dayPhotosynthesis && isSunnyDay && !opts.isUnderwater);
 
   // Higher hunger demand so foraging, hunting, and eating to heal are core survival pillars
-  const hunger = Math.max(0, needs.hunger - dt * 0.68 * activityMult);
-  const thirst = Math.max(0, needs.thirst - dt * 0.38 * activityMult);
-  const fatigue = Math.min(100, needs.fatigue + dt * 0.26 * activityMult);
+  const hungerMult = derived.hungerDrainMult ?? 1;
+  const thirstMult = derived.thirstDrainMult ?? 1;
+  const fatigueMult = derived.fatigueDrainMult ?? 1;
+  const underwaterMult = derived.underwaterStaminaMult ?? 1;
+
+  let hunger = Math.max(0, needs.hunger - dt * 0.68 * activityMult * hungerMult);
+  if (photoActive) {
+    hunger = Math.min(100, hunger + dt * 0.55);
+  }
+  const thirst = Math.max(0, needs.thirst - dt * 0.38 * activityMult * thirstMult);
+  const fatigue = Math.min(100, needs.fatigue + dt * 0.26 * activityMult * fatigueMult);
 
   const effMaxStamina = getEffectiveMaxStamina(derived.maxStamina, fatigue);
   let stamina = needs.stamina;
 
   if (opts.isFlying) {
     stamina = Math.max(0, stamina - dt * derived.flightStaminaPerSec);
+  } else if (opts.isGliding) {
+    stamina = Math.max(0, stamina - dt * derived.glideStaminaPerSec);
+  } else if (opts.isAirborne && !opts.isSwimming) {
+    // Zero passive stamina regeneration while airborne — stops mid-air Space-tapping exploits!
+    stamina = Math.max(0, stamina);
   } else if (opts.isSprinting) {
     stamina = Math.max(0, stamina - dt * 13 * derived.sprintStaminaMult);
   } else if (opts.isUnderwater && !derived.hasUnderwaterBreathing) {
-    stamina = Math.max(0, stamina - dt * 4.8);
+    stamina = Math.max(0, stamina - dt * 4.8 * underwaterMult);
   } else {
     const waterBoost = opts.isSwimming && derived.hasUnderwaterBreathing ? 1.45 : 1.0;
-    stamina = Math.min(effMaxStamina, stamina + dt * derived.staminaRegenPerSec * waterBoost);
+    const photoStaminaBonus = photoActive ? 3.2 : 0;
+    stamina = Math.min(
+      effMaxStamina,
+      stamina + dt * (derived.staminaRegenPerSec * waterBoost + photoStaminaBonus)
+    );
   }
   stamina = Math.min(effMaxStamina, stamina);
 
@@ -646,7 +844,10 @@ export function tickNeeds(
     foodHealBuffer = Math.max(0, foodHealBuffer - dt * 2.5);
   } else {
     if (hunger > 45 && thirst > 40 && fatigue < 80) {
-      hp = Math.min(derived.maxHp, hp + dt * derived.hpRegenPerSec);
+      const photoHeal = photoActive ? 0.6 : 0;
+      hp = Math.min(derived.maxHp, hp + dt * (derived.hpRegenPerSec + photoHeal));
+    } else if (photoActive) {
+      hp = Math.min(derived.maxHp, hp + dt * 0.45);
     }
     // Gradual over-time healing from eaten food (~3.2 HP/sec)
     if (foodHealBuffer > 0) {

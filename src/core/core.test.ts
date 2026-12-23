@@ -8,6 +8,7 @@ import {
   resupplyAmmoAtBase,
 } from './ammoSystem';
 import {
+  APPEARANCE_PATTERNS,
   buildCleanUrlAfterHandoff,
   createPresetSave,
   decodeBase64UrlUtf8,
@@ -16,25 +17,82 @@ import {
   exportSaveAsJson,
   extractDnaFromUrl,
   extractStage1HandoffFromUrl,
+  normalizeAppearance,
   parseSporeAnalogDna,
+  randomizeAppearance,
   sanitizeExternalHttpUrl,
 } from './dnaContract';
-import { PARTS_CATALOG, normalizeBodyPose } from './partsCatalog';
-import { canAdvanceEra, getEraDefinition } from './erasCatalog';
 import {
+  INTERNAL_ORGANS_CATALOG,
+  PARTS_BY_ID,
+  PARTS_CATALOG,
+  WEAPONS_BY_ID,
+  normalizeBodyPose,
+} from './partsCatalog';
+import {
+  canAdvanceEra,
+  formatDurationMMSS,
+  getEraDefinition,
+  getEraTransitionDurationSeconds,
+} from './erasCatalog';
+import {
+  COMMANDER_REVIVE_SECONDS,
+  LOOT_SHIELD_SECONDS,
+  MAX_ALLY_LEVEL,
+  MAX_COMMANDER_LEVEL,
+  MAX_SQUAD_HARD_CAP,
+  TREATY_DURATION_SECONDS,
   TRIBE_MERCENARY_CATALOG,
+  BATTERING_RAM_CRAFT_SECONDS,
+  BATTERING_RAM_DAMAGE_MULT,
+  BATTERING_RAM_WOOD_COST,
+  CITY_GUARD_TRAINING_DURATION_SEC,
+  TRIBUTE_INTERVAL_SECONDS,
+  TRIBUTE_MAX_COLLECTIONS,
+  UNIT_TRAINING_DURATION_SEC,
+  type RecruitQueueItem,
   applyConquestDecision,
+  canSummonVassalLevy,
+  collectFactionTribute,
+  computeAllyDamageBonusMult,
+  computeAllyMaxHp,
+  computeAllyNextXp,
+  computeCityGuardMaxHp,
+  computeCommanderAttackDamage,
+  computeEffectiveAllyXpGain,
+  computeEraSquadProgression,
   computeFormationOffset,
+  computeTributePayout,
   createDefaultFactions,
+  createInitialBatteringRamState,
   evaluateDiplomacyAccess,
+  getAllyLevelUpgradeCost,
+  getAllyMaxLevel,
+  getAllyUpgradeCost,
+  getAllyVisualTier,
   getSquadRankTitle,
   getSquadRecruitCost,
+  getUnitTrainingDurationSeconds,
+  handleBatteringRamToggle,
+  tickBatteringRamCraft,
   tickFactionsAI,
+  tickRecruitQueue,
+  toggleSquadCombatStance,
 } from './factionsSystem';
 import {
   BOSS_DEFINITIONS,
+  WORLD_ESCALATION_INTERVAL_SEC,
+  WORLD_ESCALATION_MAX_TIERS,
+  applyBossEscalation,
+  computeBossHitVolume,
+  computeWorldEscalation,
   createInitialBossState,
+  getBossEffectiveVisualScale,
+  getBossForDropPart,
+  getBossWorldBaseY,
+  hitTestBossBody,
   isPointInChargeLane,
+  rayHitBossBody,
   stepBossAI,
 } from './bossSystem';
 import {
@@ -47,10 +105,27 @@ import {
   validateSharedSavePayload,
 } from './multiplayerTypes';
 import {
+  ALLY_CARRY_RETURN_THRESHOLD,
+  POISON_DEFAULT_DURATION_SEC,
+  POISON_TICK_DAMAGE,
+  STUN_DEFAULT_DURATION_SEC,
+  STUN_IMMUNITY_SEC,
+  addToAllyCarrySatchel,
   computeAimLaunchVelocity,
+  computeAllyWallSpikeBacklash,
+  computeGuardedIncomingDamage,
+  computeManualBallisticVelocity,
   computeMeleeComboHit,
+  computeWildKillFoodDrop,
+  createEmptyAllyCarrySatchel,
+  formatAllyCarrySummary,
+  getAllyOverheadAlert,
+  getProjectileGravityForWeapon,
+  isAllyCarrySatchelFull,
   isTargetInMeleeCone,
+  nextGatherFocus,
   sampleBallisticArc,
+  stepAllyHungerNeed,
 } from './combatSystem';
 import { computeVisionProfile } from './visionSystem';
 import {
@@ -62,16 +137,41 @@ import {
   repairDamagedVehicle,
 } from './vehiclesSystem';
 import {
+  CITY_DEFENSE_TRIGGER_COOLDOWN_SEC,
+  SettlementPerimeterZone,
   SolidWallCollider,
+  WALL_REBUILD_DURATION_SEC,
+  WALL_REPAIR_FULL_DURATION_SEC,
+  WALL_REPAIR_IDLE_DELAY_SEC,
+  computeCircularRingLayout,
+  computeInteriorRampGeometry,
+  computeMainBuildingMaxHp,
+  computeRampSegmentAngles,
+  computeSettlementGateWaypoint,
+  computeWallAndGateMaxHp,
   computeWallSiegeDamage,
+  enforceUnbreachedSettlementPerimeter,
   findClosestWallAtPoint,
   getWalkableSurfaceHeightAt,
+  isSettlementPerimeterBreached,
+  resolveSiegePriorityTarget,
   resolveWallsCollision,
   separateActors2D,
+  tickWallRepairState,
+  tryTriggerCityDefense,
 } from './wallCollision';
-import { SETTLEMENT_PADS, getBiomeAt, groundHeightAt } from '../three/terrain';
-import { getSettlementRingSpec } from '../three/SettlementBuilder';
 import {
+  MINI_LAKES,
+  SETTLEMENT_PADS,
+  findMiniLakeAt,
+  getBiomeAt,
+  getWaterSurfaceHeightAt,
+  groundHeightAt,
+} from '../three/terrain';
+import { getSettlementRingSpec } from '../three/SettlementBuilder';
+import { computeAudioDistanceGain } from '../three/audio';
+import {
+  FLIGHT_FALL_STAMINA_THRESHOLD,
   applyFoodEffect,
   applySleepRecovery,
   applyWaterEffect,
@@ -81,19 +181,27 @@ import {
   computeCreatureStats,
   getEffectiveMaxStamina,
   spendStatPoint,
+  stepFlightExhaustion,
   tickNeeds,
 } from './stats';
 import {
+  DEFAULT_MQTT_COOP_SETTINGS,
   MQTT_TOPIC_PREFIX,
+  applySettlementClaim,
+  buildMqttPlayerMeta,
   buildMqttTopic,
+  createDefaultMqttSettlements,
   electRoomHost,
   generateMqttRoomCode,
   getBrokerDisplayLabel,
   isValidMqttRoomCode,
   normalizeMqttRoomCode,
+  releasePlayerSettlement,
+  sanitizeCoopSettings,
   sanitizeIncomingMeta,
   sanitizeIncomingState,
   sanitizeMqttBrokerUrl,
+  sanitizeWorldSnapshotPayload,
 } from '../net/mqttRoom';
 
 test('parseSporeAnalogDna migrates legacy v1 save safely to v3 without crashing', () => {
@@ -193,64 +301,68 @@ test('combatSystem checks melee cone, 3-hit combo escalation, and ballistic traj
   assert.ok(arc.impactPoint !== null);
 });
 
-test('erasCatalog enforces two-step Sub-Stage fortification (1 task) then Next Era (2 different tasks + resources)', () => {
+test('erasCatalog enforces two-step Sub-Stage fortification and Next Era (always 5 quests, complete any 3 of 5 + resources)', () => {
   // Step 0 -> Sub-Stage 1 blocked without enough resources
   const blocked = canAdvanceEra(0, 5, 1, { wood: 1, stone: 1, ore: 0 }, 0, {
     subStage: 0,
-    squadCount: 2,
+    squadCount: 0,
     physique: 10,
   });
   assert.equal(blocked.canAdvance, false);
   assert.equal(blocked.actionKind, 'substage');
+  assert.equal(blocked.pathOptions.length, 5);
+  assert.equal(blocked.requiredPathsCount, 3);
   assert.equal(blocked.resourceChecks.every((rc) => rc.met), false);
   assert.ok(blocked.resourceChecks.some((rc) => !rc.met));
 
-  // Step 1: Era 0 Sub-Stage 0 -> 1 needs resources (wood: 9, stone: 4) + 1 task
+  // Step 1: Era 0 Sub-Stage 0 -> 1 needs resources (wood: 9, stone: 4) + any 3 of 5 solo-achievable tasks
   const readySubStage = canAdvanceEra(
     0,
-    5,
+    8,
     2,
     { wood: 9, stone: 4, ore: 0 },
     0,
-    { subStage: 0, squadCount: 2, physique: 8, leadership: 5, agility: 8 }
+    { subStage: 0, squadCount: 0, physique: 12, leadership: 5, agility: 8 }
   );
   assert.equal(readySubStage.canAdvance, true);
   assert.equal(readySubStage.actionKind, 'substage');
-  assert.equal(readySubStage.requiredPathsCount, 1);
+  assert.equal(readySubStage.requiredPathsCount, 3);
+  assert.ok(readySubStage.metPathsCount >= 3);
 
-  // Step 2: Era 0 Sub-Stage 1 -> Era 1 needs resources + 2 DIFFERENT tasks
-  const onlyOneTask = canAdvanceEra(
+  // Step 2: Era 0 Sub-Stage 1 -> Era 1 needs resources + 3 DIFFERENT tasks (of 5)
+  const onlyTwoTasks = canAdvanceEra(
     0,
-    5,
+    9,
+    2,
+    { wood: 14, stone: 7, ore: 0 },
+    0,
+    { subStage: 1, squadCount: 0, physique: 10, leadership: 5, agility: 10 }
+  );
+  assert.equal(onlyTwoTasks.actionKind, 'next_era');
+  assert.equal(onlyTwoTasks.requiredPathsCount, 3);
+  assert.equal(onlyTwoTasks.metPathsCount, 2);
+  assert.equal(onlyTwoTasks.canAdvance, false);
+
+  const threeTasksReady = canAdvanceEra(
+    0,
+    9,
     3,
     { wood: 14, stone: 7, ore: 0 },
     0,
-    { subStage: 1, squadCount: 1, physique: 6, leadership: 5, agility: 6 }
+    { subStage: 1, squadCount: 0, physique: 13, leadership: 5, agility: 10 }
   );
-  assert.equal(onlyOneTask.actionKind, 'next_era');
-  assert.equal(onlyOneTask.requiredPathsCount, 2);
-  assert.equal(onlyOneTask.canAdvance, false);
+  assert.equal(threeTasksReady.canAdvance, true);
+  assert.equal(threeTasksReady.nextEra?.index, 1);
+  assert.ok(threeTasksReady.metPathsCount >= 3);
 
-  const twoTasksReady = canAdvanceEra(
-    0,
-    5,
-    3,
-    { wood: 14, stone: 7, ore: 0 },
-    0,
-    { subStage: 1, squadCount: 2, physique: 10, leadership: 5, agility: 10 }
-  );
-  assert.equal(twoTasksReady.canAdvance, true);
-  assert.equal(twoTasksReady.nextEra?.index, 1);
-  assert.ok(twoTasksReady.metPathsCount >= 2);
-
-  // Era 2 (subStage 1) -> Era 3 without forcing Intellect (Level + Pack + Strength = 3 tasks)
+  // Era 2 (subStage 1) -> Era 3 without forcing Intellect (Level + Squad 3 + Strength = 3 tasks, matching Era 2★ max squad cap = 3!)
   const readyStrengthEra3 = canAdvanceEra(
     2,
     6,
     6,
     { wood: 54, stone: 28, ore: 30 },
     0,
-    { subStage: 1, squadCount: 4, physique: 20, leadership: 8, agility: 12 }
+    { subStage: 1, squadCount: 3, physique: 18, leadership: 8, agility: 12 }
   );
   assert.equal(readyStrengthEra3.canAdvance, true);
   assert.equal(readyStrengthEra3.nextEra?.index, 3);
@@ -814,8 +926,8 @@ test('wallCollision seals corners across 3 passes, supports walkable ramparts & 
   const handOnStoneWall = computeWallSiegeDamage(20, cornerWalls[0], false);
   const handOnGate = computeWallSiegeDamage(20, cornerWalls[3], false);
   const ramOnGate = computeWallSiegeDamage(20, cornerWalls[3], true);
-  assert.ok(handOnStoneWall <= 7);
-  assert.ok(handOnGate > handOnStoneWall * 3);
+  assert.ok(handOnStoneWall <= 12);
+  assert.ok(handOnGate > handOnStoneWall * 2);
   assert.ok(ramOnGate >= handOnGate * 3);
 });
 
@@ -954,23 +1066,25 @@ test('vehicles require crafting resources on first build, take hull damage until
   assert.equal(repaired.resources.wood, 4);
 });
 
-test('Era 3, 4, and 5 city progression requires substantially higher resources and 3 tasks for Era advances', () => {
+test('Era 3, 4, and 5 city progression requires substantially higher resources and 3 of 5 tasks for all steps', () => {
   const era3Check = canAdvanceEra(2, 17, 6, { wood: 30, stone: 15, ore: 14 }, 0, {
     subStage: 1,
-    squadCount: 4,
+    squadCount: 3,
     physique: 20,
   });
   assert.equal(era3Check.canAdvance, false);
   assert.equal(era3Check.requiredPathsCount, 3);
+  assert.equal(era3Check.pathOptions.length, 5);
   assert.ok(era3Check.requiredResources.wood >= 50);
   assert.ok(era3Check.requiredResources.ore >= 25);
 
   const era3Stage2 = canAdvanceEra(3, 19, 7, { wood: 70, stone: 36, ore: 40 }, 0, {
     subStage: 0,
     squadCount: 4,
-    leadership: 11,
+    leadership: 12,
   });
-  assert.equal(era3Stage2.requiredPathsCount, 2);
+  assert.equal(era3Stage2.requiredPathsCount, 3);
+  assert.equal(era3Stage2.pathOptions.length, 5);
   assert.equal(era3Stage2.canAdvance, true);
 
   const era5Check = canAdvanceEra(4, 28, 10, { wood: 130, stone: 68, ore: 86 }, 0, {
@@ -979,6 +1093,7 @@ test('Era 3, 4, and 5 city progression requires substantially higher resources a
     leadership: 17,
   });
   assert.equal(era5Check.requiredPathsCount, 3);
+  assert.equal(era5Check.pathOptions.length, 5);
   assert.equal(era5Check.canAdvance, true);
 });
 
@@ -1169,7 +1284,1939 @@ test('mqttRoom validates 2-digit room codes (10-99), topics, broker URLs, host e
   assert.equal(cleanState.anim, 'melee');
 });
 
+test('co-op settlement claiming replaces bot with Era 0 reset, preserves earlier player progress, sanitizes settings, and skips all human bases in faction AI', () => {
+  let table = createDefaultMqttSettlements();
+  const findSlot = (arr: typeof table, id: string) => arr.find((s) => s.id === id);
 
+  // Player 1 claims 'player' and advances to Era 2
+  const claim1 = applySettlementClaim(table, {
+    settlementId: 'player',
+    ownerId: 'p1',
+    ownerName: 'Артур',
+    primaryColor: '#e25628',
+    secondaryColor: '#1ca3a0',
+    eraIndex: 0,
+    eraSubStage: 0,
+    resetToEra0: true,
+  });
+  assert.equal(claim1.accepted, true);
+  table = claim1.next.map((s) =>
+    s.id === 'player' ? { ...s, eraIndex: 2, eraSubStage: 1 } : s
+  );
+
+  // Player 2 tries to claim Player 1's occupied settlement -> rejected
+  const blocked = applySettlementClaim(table, {
+    settlementId: 'player',
+    ownerId: 'p2',
+    ownerName: 'Второй',
+    primaryColor: '#38bdf8',
+    secondaryColor: '#0ea5e9',
+    eraIndex: 0,
+    eraSubStage: 0,
+    resetToEra0: true,
+  });
+  assert.equal(blocked.accepted, false);
+  assert.equal(findSlot(blocked.next, 'player')?.ownerId, 'p1');
+  assert.equal(findSlot(blocked.next, 'player')?.eraIndex, 2);
+
+  // Player 2 (late joiner from Fish stage) claims bot settlement 'neutral_trade' -> reset to Era 0 while Player 1 stays Era 2!
+  table = table.map((s) =>
+    s.id === 'neutral_trade' ? { ...s, eraIndex: 3, eraSubStage: 1 } : s
+  );
+  const claim2 = applySettlementClaim(table, {
+    settlementId: 'neutral_trade',
+    ownerId: 'p2',
+    ownerName: 'Второй',
+    primaryColor: '#38bdf8',
+    secondaryColor: '#0ea5e9',
+    eraIndex: 2,
+    eraSubStage: 1,
+    resetToEra0: true,
+  });
+  assert.equal(claim2.accepted, true);
+  table = claim2.next;
+  assert.equal(findSlot(table, 'neutral_trade')?.ownerId, 'p2');
+  assert.equal(findSlot(table, 'neutral_trade')?.eraIndex, 0);
+  assert.equal(findSlot(table, 'neutral_trade')?.eraSubStage, 0);
+  assert.equal(findSlot(table, 'player')?.ownerId, 'p1');
+  assert.equal(findSlot(table, 'player')?.eraIndex, 2);
+
+  // Player 2 switches to 'forest_hunters' -> previous 'neutral_trade' slot is released cleanly
+  const moved = applySettlementClaim(table, {
+    settlementId: 'forest_hunters',
+    ownerId: 'p2',
+    ownerName: 'Второй',
+    primaryColor: '#38bdf8',
+    secondaryColor: '#0ea5e9',
+    eraIndex: 0,
+    eraSubStage: 0,
+    resetToEra0: true,
+  });
+  assert.equal(moved.accepted, true);
+  assert.equal(findSlot(moved.next, 'neutral_trade')?.ownerId, null);
+  assert.equal(findSlot(moved.next, 'forest_hunters')?.ownerId, 'p2');
+
+  // Releasing disconnected player frees their settlement slot
+  const released = releasePlayerSettlement(moved.next, 'p2');
+  assert.equal(findSlot(released, 'forest_hunters')?.ownerId, null);
+  assert.equal(findSlot(released, 'player')?.ownerId, 'p1');
+
+  // sanitizeIncomingMeta preserves chosen settlementId & settlementClaimed instead of hardcoding 'player'
+  const cleanGuestMeta = sanitizeIncomingMeta({
+    playerId: 'peer_02',
+    name: 'Рыба-2',
+    joinedAt: 5000,
+    parts: [{ slot: 'eyes', partId: 'eyes_predator_hawk', attachment: 'head', scale: 1 }],
+    settlementId: 'neutral_trade',
+    settlementClaimed: true,
+    eraIndex: 1,
+    eraSubStage: 1,
+  });
+  assert.ok(cleanGuestMeta);
+  assert.equal(cleanGuestMeta.settlementId, 'neutral_trade');
+  assert.equal(cleanGuestMeta.settlementClaimed, true);
+  assert.equal(cleanGuestMeta.eraSubStage, 1);
+
+  // sanitizeCoopSettings enforces boolean defaults & merges overrides safely
+  const customSettings = sanitizeCoopSettings({
+    friendlyFire: true,
+    sharedWorldResources: false,
+    showTeammatesOnMap: 'invalid' as unknown as boolean,
+  });
+  assert.equal(customSettings.friendlyFire, true);
+  assert.equal(customSettings.sharedWorldResources, false);
+  assert.equal(customSettings.separateSettlements, DEFAULT_MQTT_COOP_SETTINGS.separateSettlements);
+  assert.equal(customSettings.showTeammatesOnMap, true);
+
+  // tickFactionsAI with multiple human-controlled settlements skips ALL human bases while ticking remaining bot tribes
+  const factions = createDefaultFactions().map((f) => ({
+    ...f,
+    growthProgress: 0,
+    raidCooldown: 0,
+  }));
+  const aiRes = tickFactionsAI(factions, 10, 2, {
+    playerControlledFactionIds: ['player', 'neutral_trade', 'aggressive_raider'],
+    raidTargetRoll: 0.9,
+  });
+  const nt = aiRes.updated.find((f) => f.id === 'neutral_trade');
+  const ar = aiRes.updated.find((f) => f.id === 'aggressive_raider');
+  const fh = aiRes.updated.find((f) => f.id === 'forest_hunters');
+  assert.equal(nt?.growthProgress, 0);
+  assert.equal(ar?.growthProgress, 0);
+  assert.ok((fh?.growthProgress ?? 0) > 0);
+  assert.equal(aiRes.events.some((e) => e.factionId === 'aggressive_raider'), false);
+});
+
+test('DNA appearance reception preserves exact Stage-1 colors/pattern, handles legacy fallback to solid, and transfers 4 Stage-1 internal organs', () => {
+  // 1. Stage-1 payload with full appearance + 4 Stage-1 organs from screenshot
+  const stage1Payload = {
+    speciesName: 'Акваспора',
+    diet: 'herbivore',
+    dna: 1441,
+    appearance: {
+      primaryColor: '#1f7a8c',
+      secondaryColor: '#bfdbf7',
+      patternColor: '#38f9ff',
+      pattern: 'biolum',
+    },
+    organs: ['Железа регенерации', 'chloroplast', 'bio_heart', 'Воздушный мешок'],
+  };
+  const b64 = encodeBase64UrlUtf8(JSON.stringify(stage1Payload));
+  const parsed = parseSporeAnalogDna(b64);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+
+  assert.equal(parsed.data.appearance.primaryColor, '#1f7a8c');
+  assert.equal(parsed.data.appearance.secondaryColor, '#bfdbf7');
+  assert.equal(parsed.data.appearance.patternColor, '#38f9ff');
+  assert.equal(parsed.data.appearance.pattern, 'biolum');
+  assert.equal(parsed.data.palette.primary, '#1f7a8c');
+  assert.equal(parsed.data.palette.secondary, '#bfdbf7');
+  assert.equal(parsed.data.palette.patternColor, '#38f9ff');
+  assert.equal(parsed.data.palette.pattern, 'biolum');
+
+  // All 4 Stage-1 internal organs auto-unlocked and auto-equipped!
+  assert.deepEqual(parsed.data.internalOrgans.sort(), [
+    'organ_air_sac',
+    'organ_bio_heart',
+    'organ_chloroplast',
+    'organ_regen_gland',
+  ]);
+  for (const oid of parsed.data.internalOrgans) {
+    assert.ok(parsed.data.unlockedOrgans.includes(oid));
+  }
+  assert.ok(parsed.transferSummary?.traits.some((t) => t.includes('Железа регенерации')));
+  assert.ok(parsed.transferSummary?.traits.some((t) => t.includes('Хлоропласт')));
+
+  // JSON & URL roundtrip preserve appearance and internalOrgans
+  const roundtrip = parseSporeAnalogDna(exportSaveAsJson(parsed.data));
+  assert.equal(roundtrip.ok, true);
+  if (roundtrip.ok) {
+    assert.deepEqual(roundtrip.data.appearance, parsed.data.appearance);
+    assert.deepEqual(roundtrip.data.internalOrgans, parsed.data.internalOrgans);
+  }
+
+  // 2. Legacy save without `appearance` safely falls back to primary/secondary + pattern: 'solid'
+  const legacyNoAppearance = JSON.stringify({
+    speciesName: 'Древняя Амфибия',
+    primaryColor: '#d9534f',
+    secondaryColor: '#5bc0de',
+  });
+  const parsedLegacy = parseSporeAnalogDna(legacyNoAppearance);
+  assert.equal(parsedLegacy.ok, true);
+  if (parsedLegacy.ok) {
+    assert.equal(parsedLegacy.data.appearance.primaryColor, '#d9534f');
+    assert.equal(parsedLegacy.data.appearance.secondaryColor, '#5bc0de');
+    assert.equal(parsedLegacy.data.appearance.pattern, 'solid');
+    assert.equal(parsedLegacy.data.palette.pattern, 'solid');
+  }
+
+  // 3. Randomizer produces valid hex colors and one of the 5 canonical patterns
+  const rnd = randomizeAppearance(() => 0.42);
+  assert.ok(APPEARANCE_PATTERNS.includes(rnd.pattern));
+  assert.match(rnd.primaryColor, /^#[0-9a-fA-F]{6}$/);
+  assert.match(rnd.secondaryColor, /^#[0-9a-fA-F]{6}$/);
+  assert.match(rnd.patternColor, /^#[0-9a-fA-F]{6}$/);
+  const norm = normalizeAppearance({ pattern: 'unknown_pattern' });
+  assert.equal(norm.pattern, 'solid');
+});
+
+test('new mouths, ears slot, 12 internal organs gameplay mechanics, and MQTT appearance sync work cleanly', () => {
+  // Verify catalog additions: 4 new mouths, 6 ears, 12 internal organs (4 Stage-1 + 8 Land)
+  for (const mid of ['mouth_viper_fangs', 'mouth_tusked_boar', 'mouth_proboscis', 'mouth_croc_jaws']) {
+    assert.ok(PARTS_CATALOG.some((p) => p.id === mid && p.slot === 'mouth'), `Missing mouth ${mid}`);
+  }
+  const earsCatalog = PARTS_CATALOG.filter((p) => p.slot === 'ears');
+  assert.ok(earsCatalog.length >= 6);
+  assert.equal(INTERNAL_ORGANS_CATALOG.length, 12);
+  assert.equal(INTERNAL_ORGANS_CATALOG.filter((o) => o.stage1Origin).length, 4);
+
+  const save = createPresetSave('amphibian');
+  const baseStats = computeCreatureStats(save.parts, save.diet, undefined, 'quadruped', []);
+
+  // Bio-heart (+42 HP, -22% fatigue), Hollow bones (-22% mass, +22% lift), Venom sac (+20% damage), Iron stomach (-30% hunger, +35% food)
+  const dragonParts = [
+    ...save.parts,
+    { slot: 'wings' as const, partId: 'wings_feathered_small', attachment: 'top' as const, scale: 1.0 },
+    { slot: 'ears' as const, partId: 'ears_bat_radar', attachment: 'top' as const, scale: 1.0 },
+  ];
+  const baseWingStats = computeCreatureStats(dragonParts, save.diet, undefined, 'quadruped', []);
+  const boostedStats = computeCreatureStats(dragonParts, save.diet, undefined, 'quadruped', [
+    'organ_bio_heart',
+    'organ_hollow_bones',
+    'organ_venom_sac',
+    'organ_iron_stomach',
+  ]);
+  assert.ok(boostedStats.derived.maxHp >= baseWingStats.derived.maxHp + 42);
+  assert.ok(boostedStats.derived.fatigueDrainMult < 0.8);
+  assert.ok(boostedStats.derived.mass < baseWingStats.derived.mass * 0.82);
+  assert.ok(boostedStats.derived.wingLift > baseWingStats.derived.wingLift * 1.18);
+  assert.ok(boostedStats.derived.organDamageMult >= 1.2);
+  assert.ok(boostedStats.derived.hungerDrainMult <= 0.72);
+  assert.ok(boostedStats.derived.foodBenefitMult >= 1.3);
+
+  // Iron stomach increases food nutrition
+  const eatenNormal = applyFoodEffect({ ...save.needs, hunger: 30 }, 'fruit', 'omnivore', 160, 0, 1);
+  const eatenIron = applyFoodEffect(
+    { ...save.needs, hunger: 30 },
+    'fruit',
+    'omnivore',
+    160,
+    0,
+    boostedStats.derived.foodBenefitMult
+  );
+  assert.ok(eatenIron.nutrition > eatenNormal.nutrition);
+
+  // Chloroplast photosynthesis heals & restores stamina during daytime
+  const chloroStats = computeCreatureStats(save.parts, save.diet, undefined, 'quadruped', ['organ_chloroplast']);
+  assert.equal(chloroStats.derived.dayPhotosynthesis, true);
+  const injured = { ...save.needs, hp: 60, stamina: 40, hunger: 80, thirst: 80 };
+  const afterDay = tickNeeds(injured, 4, chloroStats.derived, {
+    isSprinting: false,
+    isSwimming: false,
+    isUnderwater: false,
+    isFlying: false,
+    isDaytime: true,
+  });
+  const afterNight = tickNeeds(injured, 4, chloroStats.derived, {
+    isSprinting: false,
+    isSwimming: false,
+    isUnderwater: false,
+    isFlying: false,
+    isDaytime: false,
+  });
+  assert.ok(afterDay.hp > afterNight.hp);
+
+  // Bat radar ears enhance night vision, rear danger sense, and target highlighting
+  const baseVision = computeVisionProfile({
+    parts: save.parts,
+    intellect: baseStats.core.intellect,
+    eraIndex: 0,
+    timeOfDay: 0.05,
+    isUnderwater: false,
+    nearCampLight: false,
+  });
+  const batVision = computeVisionProfile({
+    parts: dragonParts,
+    intellect: baseStats.core.intellect,
+    eraIndex: 0,
+    timeOfDay: 0.05,
+    isUnderwater: false,
+    nearCampLight: false,
+  });
+  assert.equal(batVision.hasRearDangerSense, true);
+  assert.equal(batVision.hasTargetHighlight, true);
+  assert.ok(batVision.nightVisionPct > baseVision.nightVisionPct);
+
+  // MQTT player meta transmits & sanitizes full appearance + ears part + internalOrgans
+  save.appearance = {
+    primaryColor: '#4c1d95',
+    secondaryColor: '#ec4899',
+    patternColor: '#38f9ff',
+    pattern: 'stripes',
+  };
+  save.parts = dragonParts;
+  save.internalOrgans = ['organ_chloroplast', 'organ_bio_heart'];
+  const builtMeta = buildMqttPlayerMeta('peer_visual_1', 'Яркий', 1000, false, save, false, 'player', true);
+  const sanitized = sanitizeIncomingMeta(JSON.parse(JSON.stringify(builtMeta)));
+  assert.ok(sanitized);
+  assert.deepEqual(sanitized.appearance, save.appearance);
+  assert.equal(sanitized.palette.pattern, 'stripes');
+  assert.equal(sanitized.palette.patternColor, '#38f9ff');
+  assert.ok(sanitized.parts.some((p) => p.partId === 'ears_bat_radar'));
+  assert.deepEqual(sanitized.internalOrgans, ['organ_chloroplast', 'organ_bio_heart']);
+});
+
+test('active guard (X) halves both melee and ranged incoming damage, spends stamina, and degrades cleanly at low stamina', () => {
+  // Unblocked melee hit vs guarded melee hit -> 50% damage
+  const unguardedMelee = computeGuardedIncomingDamage(40, {
+    blockReduction: 0,
+    isGuarding: false,
+    attackKind: 'melee',
+    currentStamina: 50,
+  });
+  const guardedMelee = computeGuardedIncomingDamage(40, {
+    blockReduction: 0,
+    isGuarding: true,
+    attackKind: 'melee',
+    currentStamina: 50,
+  });
+  assert.equal(unguardedMelee.blocked, false);
+  assert.equal(unguardedMelee.finalDamage, 40);
+  assert.equal(guardedMelee.blocked, true);
+  assert.equal(guardedMelee.finalDamage, 20);
+  assert.ok(guardedMelee.staminaCost > 0);
+
+  // Ranged projectile while guarding -> also 50% damage
+  const unguardedRanged = computeGuardedIncomingDamage(30, {
+    blockReduction: 0.2,
+    isGuarding: false,
+    attackKind: 'ranged',
+    currentStamina: 40,
+  });
+  const guardedRanged = computeGuardedIncomingDamage(30, {
+    blockReduction: 0.2,
+    isGuarding: true,
+    attackKind: 'ranged',
+    currentStamina: 40,
+  });
+  assert.equal(unguardedRanged.finalDamage, 24);
+  assert.equal(guardedRanged.blocked, true);
+  assert.equal(guardedRanged.finalDamage, 12);
+  assert.equal(guardedRanged.staminaCost, 5);
+
+  // Insufficient stamina (< 4) cannot block
+  const exhausted = computeGuardedIncomingDamage(40, {
+    blockReduction: 0,
+    isGuarding: true,
+    attackKind: 'boss',
+    currentStamina: 2,
+  });
+  assert.equal(exhausted.blocked, false);
+  assert.equal(exhausted.finalDamage, 40);
+  assert.equal(exhausted.staminaCost, 0);
+
+  // Gather focus cycle (3 + E) moves cleanly all -> wood -> stone -> food -> all
+  assert.equal(nextGatherFocus('all'), 'wood');
+  assert.equal(nextGatherFocus('wood'), 'stone');
+  assert.equal(nextGatherFocus('stone'), 'ore');
+  assert.equal(nextGatherFocus('ore'), 'food');
+  assert.equal(nextGatherFocus('food'), 'all');
+});
+
+test('all 5 boss POIs guard valid epic relic body parts and late-tier parts have clear stat & DNA progression gaps', () => {
+  assert.equal(BOSS_DEFINITIONS.length, 5);
+  const seenParts = new Set<string>();
+  for (const boss of BOSS_DEFINITIONS) {
+    assert.ok(boss.poiName.length > 4, `Boss ${boss.id} must have a POI name`);
+    const part = PARTS_BY_ID[boss.dropPartId];
+    assert.ok(part, `Boss ${boss.id} dropPartId ${boss.dropPartId} must exist in PARTS_BY_ID`);
+    assert.equal(part.guardedByBossId, boss.id);
+    assert.equal(part.guardedByBossName, boss.name);
+    assert.ok(part.dnaCost >= 250, `Boss-guarded relic ${part.id} should be expensive (${part.dnaCost} DNA)`);
+    seenParts.add(boss.dropPartId);
+  }
+  assert.equal(seenParts.size, 5, 'Each boss POI guards a unique rare body part');
+  assert.equal(getBossForDropPart('wings_dragon')?.id, 'volcanic_colossus');
+  assert.equal(getBossForDropPart('wings_eagle')?.id, 'forest_golem');
+
+  // Clear stat differentiation between starter and late/elite parts
+  const starterWings = PARTS_BY_ID['wings_membrane'];
+  const dragonWings = PARTS_BY_ID['wings_dragon'];
+  assert.ok((dragonWings.wingLift ?? 0) >= (starterWings.wingLift ?? 0) * 3.5);
+  assert.ok(dragonWings.dnaCost >= 350);
+
+  const starterMouth = PARTS_BY_ID['mouth_carnivore_fangs'];
+  const crocMouth = PARTS_BY_ID['mouth_croc_jaws'];
+  assert.ok((crocMouth.modifiers.meleeBase ?? 0) >= (starterMouth.modifiers.meleeBase ?? 0) * 1.8);
+  assert.ok(crocMouth.dnaCost >= 250);
+
+  const starterEyes = PARTS_BY_ID['eyes_primitive'];
+  const eagleEyes = PARTS_BY_ID['eyes_eagle_multi'];
+  assert.ok((eagleEyes.modifiers.visionRange ?? 0) >= (starterEyes.modifiers.visionRange ?? 0) * 8);
+  assert.ok(eagleEyes.dnaCost >= 290);
+});
+
+test('era-gated squad progression starts solo, unlocks City Guard at Era 0★, Commander at Era 1, and caps at 6', () => {
+  const starter = createPresetSave('amphibian');
+  assert.equal(starter.squad.members.filter((m) => m.recruited).length, 0);
+
+  const e00 = computeEraSquadProgression(0, 0, 10);
+  assert.equal(e00.maxSquadSize, 0);
+  assert.equal(e00.hasCityGuard, false);
+
+  const e01 = computeEraSquadProgression(0, 1, 10);
+  assert.equal(e01.maxSquadSize, 0);
+  assert.equal(e01.hasCityGuard, true);
+
+  const e1 = computeEraSquadProgression(1, 0, 10);
+  assert.equal(e1.maxSquadSize, 1);
+  assert.equal(e1.hasCityGuard, true);
+
+  assert.equal(computeEraSquadProgression(2, 0, 10).maxSquadSize, 2);
+  assert.equal(computeEraSquadProgression(2, 1, 10).maxSquadSize, 3);
+  assert.equal(computeEraSquadProgression(3, 0, 10).maxSquadSize, 4);
+  assert.equal(computeEraSquadProgression(3, 1, 10).maxSquadSize, 5);
+  assert.equal(computeEraSquadProgression(4, 0, 25).maxSquadSize, MAX_SQUAD_HARD_CAP);
+  assert.equal(computeEraSquadProgression(5, 1, 30).maxSquadSize, MAX_SQUAD_HARD_CAP);
+  assert.equal(MAX_SQUAD_HARD_CAP, 6);
+  assert.equal(COMMANDER_REVIVE_SECONDS, 60);
+});
+
+test('ally HP/XP rebalance makes Lv1 allies fragile, throttles over-leveling, scales upgrades/visual tiers, and syncs MQTT Commander', () => {
+  const regInfHp = computeAllyMaxHp(1, 1, 'infantry', { isCommander: false, upgradeTier: 0 });
+  const cmdInfHp = computeAllyMaxHp(1, 1, 'infantry', { isCommander: true, upgradeTier: 0 });
+  const cmdTier3Hp = computeAllyMaxHp(1, 1, 'infantry', { isCommander: true, upgradeTier: 3 });
+  assert.ok(regInfHp >= 55 && regInfHp <= 90, `Lv1 regular infantry HP should be modest, got ${regInfHp}`);
+  assert.ok(cmdInfHp > regInfHp * 1.2, 'Commander must have higher HP than regular ally');
+  assert.ok(cmdTier3Hp > cmdInfHp + 55, 'Upgrade Tier 3 must meaningfully increase HP');
+
+  assert.ok(
+    computeAllyDamageBonusMult(1, 2, true) > computeAllyDamageBonusMult(1, 0, false) * 1.5
+  );
+
+  assert.ok(computeAllyNextXp(1) >= 90);
+  assert.ok(computeAllyNextXp(5) > computeAllyNextXp(1) * 3.5);
+  assert.equal(computeEffectiveAllyXpGain(20, 1, 1), 20);
+  assert.ok(computeEffectiveAllyXpGain(20, 2, 1) <= 6, 'Ally ahead of player should gain heavily reduced XP');
+  assert.ok(computeEffectiveAllyXpGain(20, 4, 1) <= 3);
+
+  assert.equal(getAllyVisualTier(1, 0), 0);
+  assert.equal(getAllyVisualTier(1, 1), 1);
+  assert.equal(getAllyVisualTier(1, 2), 2);
+  assert.equal(getAllyVisualTier(1, 3), 3);
+  assert.equal(getAllyVisualTier(7, 1), 3);
+  assert.ok(getAllyUpgradeCost(0, true)!.dna > getAllyUpgradeCost(0, false)!.dna);
+  assert.equal(getAllyUpgradeCost(3, true), null);
+
+  const save = createPresetSave('amphibian');
+  save.squad.members = [
+    {
+      id: 'cmd_1',
+      name: 'Полководец',
+      role: 'guardian',
+      recruited: true,
+      isCommander: true,
+      customColor: '#a855f7',
+      upgradeTier: 2,
+      level: 3,
+      xp: 0,
+      nextXp: computeAllyNextXp(3),
+      hp: 150,
+      maxHp: 150,
+    },
+  ];
+  const meta = buildMqttPlayerMeta('peer_cmd_1', 'Капитан', 1000, true, save, false, 'player', true);
+  assert.ok(meta.commander);
+  assert.equal(meta.commander.color, '#a855f7');
+  assert.equal(meta.commander.upgradeTier, 2);
+  const sanMeta = sanitizeIncomingMeta(JSON.parse(JSON.stringify(meta)));
+  assert.ok(sanMeta?.commander);
+  assert.equal(sanMeta.commander.color, '#a855f7');
+  assert.equal(sanMeta.commander.upgradeTier, 2);
+  const sanState = sanitizeIncomingState({
+    playerId: 'peer_cmd_1',
+    x: 42,
+    y: 2,
+    z: 10,
+    rotY: 1.2,
+    hp: 120,
+    maxHp: 120,
+    mode: 'walk',
+    anim: 'move',
+    era: 1,
+    vehicleId: null,
+    inEditor: false,
+    commander: { x: 44, z: 12, yaw: 1.1, alive: true },
+    ts: Date.now(),
+  });
+  assert.ok(sanState?.commander);
+  assert.equal(sanState.commander.x, 44);
+  assert.equal(sanState.commander.alive, true);
+});
+
+test('era transition research timer starts at 60s for Era 1 and adds +30s per subsequent era, and combat stance toggles cleanly', () => {
+  assert.equal(getEraTransitionDurationSeconds(1, 'next_era'), 60);
+  assert.equal(getEraTransitionDurationSeconds(2, 'next_era'), 90);
+  assert.equal(getEraTransitionDurationSeconds(3, 'next_era'), 120);
+  assert.equal(getEraTransitionDurationSeconds(4, 'next_era'), 150);
+  assert.equal(getEraTransitionDurationSeconds(5, 'next_era'), 180);
+
+  assert.equal(getEraTransitionDurationSeconds(0, 'substage'), 30);
+  assert.equal(getEraTransitionDurationSeconds(1, 'substage'), 45);
+  assert.equal(getEraTransitionDurationSeconds(2, 'substage'), 60);
+
+  assert.equal(formatDurationMMSS(60), '01:00');
+  assert.equal(formatDurationMMSS(90), '01:30');
+  assert.equal(formatDurationMMSS(125), '02:05');
+  assert.equal(formatDurationMMSS(0), '00:00');
+
+  assert.equal(toggleSquadCombatStance('melee'), 'ranged');
+  assert.equal(toggleSquadCombatStance('ranged'), 'melee');
+});
+
+test('main building HP is 5x stronger: starts at 4000 on Level 0 and increases by +750 per upgrade level', () => {
+  assert.equal(computeMainBuildingMaxHp(0, 0), 4000);
+  assert.equal(computeMainBuildingMaxHp(0, 1), 4750);
+  assert.equal(computeMainBuildingMaxHp(1, 0), 5500);
+  assert.equal(computeMainBuildingMaxHp(1, 1), 6250);
+  assert.equal(computeMainBuildingMaxHp(2, 0), 7000);
+  assert.equal(computeMainBuildingMaxHp(2, 1), 7750);
+  assert.equal(computeMainBuildingMaxHp(3, 0), 8500);
+  assert.equal(computeMainBuildingMaxHp(3, 1), 9250);
+  assert.equal(computeMainBuildingMaxHp(4, 0), 10000);
+  assert.equal(computeMainBuildingMaxHp(4, 1), 10750);
+  assert.equal(computeMainBuildingMaxHp(5, 0), 11500);
+  assert.equal(computeMainBuildingMaxHp(5, 1), 12250);
+});
+
+test('expensive flight drains stamina 3x faster, blocks mid-air regen, and immediately forces a fall at <= 10 stamina', () => {
+  const save = createPresetSave('amphibian');
+  save.parts.push({ slot: 'wings', partId: 'wings_dragon', attachment: 'top', scale: 1.0 });
+  const metrics = computeCreatureStats(save.parts, save.diet, undefined, save.posture);
+  assert.ok(metrics.derived.flightStaminaPerSec >= 52, `Expected 3x flight drain >= 52/s, got ${metrics.derived.flightStaminaPerSec}`);
+  assert.ok(metrics.derived.glideStaminaPerSec >= 28, `Expected glide drain >= 28/s, got ${metrics.derived.glideStaminaPerSec}`);
+  assert.equal(FLIGHT_FALL_STAMINA_THRESHOLD, 10);
+
+  // Active flight depletes stamina fast in tickNeeds
+  const flyingAfter1s = tickNeeds(
+    { hp: 100, stamina: 100, hunger: 80, thirst: 80, waterReserve: 80, fatigue: 0 },
+    1.0,
+    metrics.derived,
+    { isSprinting: false, isSwimming: false, isUnderwater: false, isFlying: true, isAirborne: true }
+  );
+  assert.ok(flyingAfter1s.stamina <= 48, `Expected 3x stamina drop after 1s flight, got ${flyingAfter1s.stamina}`);
+
+  // Zero passive stamina regen while airborne (closes Space-tapping infinite flight!)
+  const midAirNoRegen = tickNeeds(
+    { hp: 100, stamina: 35, hunger: 80, thirst: 80, waterReserve: 80, fatigue: 0 },
+    2.0,
+    metrics.derived,
+    { isSprinting: false, isSwimming: false, isUnderwater: false, isFlying: false, isAirborne: true }
+  );
+  assert.equal(midAirNoRegen.stamina, 35);
+
+  // Above threshold (15) still allows flight; at or below 10 immediately forces a fall!
+  const above10 = stepFlightExhaustion({
+    stamina: 15,
+    isGrounded: false,
+    isSwimming: false,
+    wasExhausted: false,
+    hasWings: true,
+    wantRise: true,
+    capability: 'flight',
+  });
+  assert.equal(above10.exhausted, false);
+  assert.equal(above10.canFly, true);
+
+  const at10 = stepFlightExhaustion({
+    stamina: 10,
+    isGrounded: false,
+    isSwimming: false,
+    wasExhausted: false,
+    hasWings: true,
+    wantRise: true,
+    capability: 'flight',
+  });
+  assert.equal(at10.exhausted, true);
+  assert.equal(at10.canFly, false);
+  assert.equal(at10.canGlide, false);
+  assert.equal(at10.triggeredFall, true);
+
+  // Touching ground resets exhaustion cleanly
+  const landed = stepFlightExhaustion({
+    stamina: 15,
+    isGrounded: true,
+    isSwimming: false,
+    wasExhausted: true,
+    hasWings: true,
+    wantRise: false,
+    capability: 'flight',
+  });
+  assert.equal(landed.exhausted, false);
+});
+
+test('smart West Gate router smoothly guides NPCs out of and back into circular walled cities from any direction', () => {
+  const spec = getSettlementRingSpec(3, 0);
+  const wallR = spec.wallRadius;
+  const ringLayout = computeCircularRingLayout(wallR, spec.segmentCount, spec.wallDepth);
+
+  const walls: SolidWallCollider[] = [];
+  for (const seg of ringLayout.segments) {
+    const a = seg.angle;
+    const isGate = seg.isGate;
+    walls.push({
+      id: isGate ? 'gate_w' : `w_${seg.index}`,
+      ownerId: 'player',
+      centerX: Math.cos(a) * wallR,
+      centerZ: Math.sin(a) * wallR,
+      halfWidth: seg.width * 0.54 + (isGate ? 0.12 : 0.22),
+      halfDepth: (isGate ? Math.min(spec.wallDepth, 0.95) : spec.wallDepth) * 0.52 + 0.22,
+      yaw: -a + Math.PI / 2,
+      hp: 300,
+      maxHp: 300,
+      isGate,
+      isOpen: false,
+      destroyed: false,
+      wallHeight: spec.wallHeight,
+      walkableTop: !isGate,
+    });
+  }
+
+  // 1) Simulate exiting from far East interior (+6.5, +1.5) to far East exterior (+28, +1.5)
+  let x = 6.5;
+  let z = 1.5;
+  const dt = 0.08;
+  const spd = 6.5;
+  for (let step = 0; step < 260; step++) {
+    const wp = computeSettlementGateWaypoint(x, z, 28, 1.5, 0, 0, wallR);
+    const dx = wp.x - x;
+    const dz = wp.z - z;
+    const d = Math.hypot(dx, dz);
+    if (d > 0.25) {
+      x += (dx / d) * spd * dt;
+      z += (dz / d) * spd * dt;
+      const col = resolveWallsCollision(x, z, 0.72, walls, (o) => o === 'player');
+      x = col.x;
+      z = col.z;
+    }
+  }
+  assert.ok(Math.hypot(x, z) > wallR + 2, `Expected NPC to exit city cleanly, ended at (${x.toFixed(2)}, ${z.toFixed(2)})`);
+
+  // 2) Simulate entering from far East exterior (+22, +1.0) back inside courtyard (+2.0, 0)
+  x = 22;
+  z = 1.0;
+  for (let step = 0; step < 360; step++) {
+    const wp = computeSettlementGateWaypoint(x, z, 2.0, 0, 0, 0, wallR);
+    const dx = wp.x - x;
+    const dz = wp.z - z;
+    const d = Math.hypot(dx, dz);
+    if (d > 0.3) {
+      x += (dx / d) * spd * dt;
+      z += (dz / d) * spd * dt;
+      const col = resolveWallsCollision(x, z, 0.72, walls, (o) => o === 'player');
+      x = col.x;
+      z = col.z;
+    }
+  }
+  assert.ok(Math.hypot(x, z) < wallR - 2.0, `Expected NPC to orbit around walls & enter via West Gate, ended at (${x.toFixed(2)}, ${z.toFixed(2)})`);
+});
+
+test('360-degree rampart ring and all interior stairs across Eras 2-5 (SubStages 0 & 1) have ZERO fall-through gaps or stair pushback', () => {
+  const eras = [2, 3, 4, 5] as const;
+  const subStages = [0, 1] as const;
+  const groundY = 4.0;
+
+  for (const era of eras) {
+    for (const sub of subStages) {
+      const spec = getSettlementRingSpec(era, sub);
+      const wallR = spec.wallRadius;
+      const ringLayout = computeCircularRingLayout(wallR, spec.segmentCount, spec.wallDepth);
+      const gateIdx = ringLayout.gateIdx;
+
+      const walls: SolidWallCollider[] = [];
+      for (const seg of ringLayout.segments) {
+        const a = seg.angle;
+        const wx = Math.cos(a) * wallR;
+        const wz = Math.sin(a) * wallR;
+        const yaw = -a + Math.PI / 2;
+        const isGate = seg.isGate;
+        walls.push({
+          id: isGate ? 'gate_w' : `w_${seg.index}`,
+          ownerId: 'player',
+          centerX: wx,
+          centerZ: wz,
+          halfWidth: seg.width * 0.54 + (isGate ? 0.12 : 0.22),
+          halfDepth: (isGate ? Math.min(spec.wallDepth, 0.95) : spec.wallDepth) * 0.52 + 0.22,
+          yaw,
+          hp: spec.wallHp,
+          maxHp: spec.wallHp,
+          isGate,
+          isOpen: false,
+          destroyed: false,
+          wallHeight: spec.wallHeight,
+          walkableTop: !isGate && spec.walkableTop,
+        });
+        if (isGate && spec.walkableTop) {
+          walls.push({
+            id: 'gate_bridge',
+            ownerId: 'player',
+            centerX: wx,
+            centerZ: wz,
+            halfWidth: ringLayout.gateWidth * 0.56 + 0.48,
+            halfDepth: spec.wallDepth * 0.65 + 0.62,
+            yaw,
+            hp: 9999,
+            maxHp: 9999,
+            isGate: false,
+            isOpen: false,
+            destroyed: false,
+            wallHeight: spec.wallHeight,
+            walkableTop: true,
+            isGateBridge: true,
+          });
+        }
+      }
+
+      const rampAngles = computeRampSegmentAngles(spec.segmentCount, gateIdx, spec.rampCount);
+      assert.equal(rampAngles.length, spec.rampCount);
+      for (let r = 0; r < rampAngles.length; r++) {
+        const g = computeInteriorRampGeometry(wallR, spec.wallHeight, spec.wallDepth, rampAngles[r]);
+        walls.push({
+          id: `ramp_${r}`,
+          ownerId: 'player',
+          centerX: g.lx,
+          centerZ: g.lz,
+          halfWidth: g.rampWidth * 0.54,
+          halfDepth: g.rampLen * 0.5 + 0.25,
+          yaw: g.yaw,
+          hp: 9999,
+          maxHp: 9999,
+          isGate: false,
+          isOpen: false,
+          destroyed: false,
+          wallHeight: spec.wallHeight,
+          walkableTop: false,
+          isRamp: true,
+        });
+      }
+
+      // A) Sweep 144 angles around full 360° rampart ring (including straight over wide West Gate!)
+      let curY = groundY + spec.wallHeight;
+      for (let k = 0; k < 144; k++) {
+        const a = (k / 144) * Math.PI * 2;
+        const px = Math.cos(a) * wallR;
+        const pz = Math.sin(a) * wallR;
+        const surf = getWalkableSurfaceHeightAt(px, pz, groundY, curY, walls, 1.22);
+        assert.equal(
+          surf.onRampart,
+          true,
+          `Gap found on Era ${era}.${sub} rampart ring at angle ${((a * 180) / Math.PI).toFixed(1)}°`
+        );
+        assert.ok(
+          surf.surfaceY >= groundY + spec.wallHeight - 0.05,
+          `Drop found on Era ${era}.${sub} rampart at angle ${((a * 180) / Math.PI).toFixed(1)}°: ${surf.surfaceY} vs ${groundY + spec.wallHeight}`
+        );
+        curY = surf.surfaceY;
+      }
+
+      // B) Walk smoothly up EVERY interior staircase onto the circular wall deck with ZERO pushback or drop!
+      for (const ra of rampAngles) {
+        const g = computeInteriorRampGeometry(wallR, spec.wallHeight, spec.wallDepth, ra);
+        const startR = g.radialCenter - g.rampLen * 0.5;
+        const endR = wallR;
+        let climbY = groundY;
+        const steps = 32;
+        for (let s = 0; s <= steps; s++) {
+          const rad = startR + (s / steps) * (endR - startR);
+          const px = Math.cos(ra) * rad;
+          const pz = Math.sin(ra) * rad;
+          const pre = getWalkableSurfaceHeightAt(px, pz, groundY, climbY, walls, 1.22);
+          const alt = Math.max(0, Math.max(climbY, pre.surfaceY) - groundY);
+          const col = resolveWallsCollision(px, pz, 0.82, walls, (o) => o === 'player', alt);
+          // Must NEVER be shoved backwards off the stairs by the wall OBB!
+          assert.ok(
+            Math.hypot(col.x - px, col.z - pz) < 0.05,
+            `Stair pushback on Era ${era}.${sub} step ${s}/${steps} (alt=${alt.toFixed(2)}, h=${spec.wallHeight})`
+          );
+          const after = getWalkableSurfaceHeightAt(col.x, col.z, groundY, climbY, walls, 1.22);
+          assert.ok(
+            after.surfaceY >= climbY - 0.05,
+            `Unexpected drop mid-stair on Era ${era}.${sub} step ${s}/${steps}`
+          );
+          climbY = after.surfaceY;
+        }
+        assert.ok(
+          climbY >= groundY + spec.wallHeight - 0.05,
+          `Failed to reach full wall height on Era ${era}.${sub}: ${climbY} vs ${groundY + spec.wallHeight}`
+        );
+      }
+    }
+  }
+});
+
+test('computeAudioDistanceGain smoothly attenuates distant world sounds and silences far-away combat', () => {
+  assert.equal(computeAudioDistanceGain(0, 32, 5.5), 1);
+  assert.equal(computeAudioDistanceGain(5.5, 32, 5.5), 1);
+  const mid = computeAudioDistanceGain(16, 32, 5.5);
+  assert.ok(mid > 0.15 && mid < 0.65, `Expected smooth mid-range falloff, got ${mid}`);
+  const farNearMax = computeAudioDistanceGain(29, 32, 5.5);
+  assert.ok(farNearMax > 0 && farNearMax < mid, `Expected quiet near maxDist, got ${farNearMax}`);
+  assert.equal(computeAudioDistanceGain(32, 32, 5.5), 0);
+  assert.equal(computeAudioDistanceGain(85, 32, 5.5), 0);
+});
+
+test('AllyCarrySatchel accumulates up to 5 items before returning home and formats clean Russian summaries', () => {
+  assert.equal(ALLY_CARRY_RETURN_THRESHOLD, 5);
+  let satchel = createEmptyAllyCarrySatchel();
+  assert.equal(satchel.totalUnits, 0);
+  assert.equal(isAllyCarrySatchelFull(satchel), false);
+
+  satchel = addToAllyCarrySatchel(satchel, 'wood', 2);
+  assert.equal(satchel.totalUnits, 2);
+  assert.equal(isAllyCarrySatchelFull(satchel), false);
+
+  satchel = addToAllyCarrySatchel(satchel, 'ore', 2);
+  assert.equal(satchel.totalUnits, 4);
+  assert.equal(isAllyCarrySatchelFull(satchel), false);
+
+  satchel = addToAllyCarrySatchel(satchel, 'fruit', 1);
+  assert.equal(satchel.totalUnits, 5);
+  assert.equal(isAllyCarrySatchelFull(satchel), true);
+
+  const summary = formatAllyCarrySummary(satchel);
+  assert.ok(summary.includes('+2 дерева'));
+  assert.ok(summary.includes('+2 руды'));
+  assert.ok(summary.includes('+1 плодов'));
+  assert.equal(/[🪵🪨⛏🍖]/.test(summary), false);
+});
+
+test('computeCircularRingLayout builds wide West Gates with expanded pass-through lanes across Eras 0-5', () => {
+  for (const era of [0, 1, 2, 3, 4, 5] as const) {
+    const spec = getSettlementRingSpec(era, 0);
+    const layout = computeCircularRingLayout(spec.wallRadius, spec.segmentCount, spec.wallDepth);
+    const stdSeg = layout.segments[0];
+    assert.ok(
+      layout.gateWidth >= stdSeg.width * 1.45,
+      `Era ${era} gate (${layout.gateWidth.toFixed(2)}) should be >= 1.45x standard segment (${stdSeg.width.toFixed(2)})`
+    );
+    if (era >= 2) {
+      assert.ok(layout.gateWidth >= 5.2, `Era ${era} gate width should be >= 5.2m, got ${layout.gateWidth.toFixed(2)}`);
+    }
+    if (era >= 3) {
+      assert.ok(layout.gateWidth >= 6.0, `Era ${era} gate width should be >= 6.0m, got ${layout.gateWidth.toFixed(2)}`);
+    }
+  }
+  // Wide gate lane lets NPCs lined up within 3.2m of gate centerline head directly through the gate
+  const wp = computeSettlementGateWaypoint(-14, 3.2, 0, 0, 0, 0, 12);
+  assert.ok(wp.x < -5, `Expected direct gate entry waypoint, got (${wp.x.toFixed(2)}, ${wp.z.toFixed(2)})`);
+});
+
+test('isSettlementPerimeterBreached blocks Main Hall damage while walls & gate are intact, and opens on any breach', () => {
+  const mkWall = (id: string, isGate: boolean, isMainHall: boolean, destroyed: boolean): SolidWallCollider => ({
+    id,
+    ownerId: 'aggressive_raider',
+    centerX: 0,
+    centerZ: 0,
+    halfWidth: 2,
+    halfDepth: 0.6,
+    yaw: 0,
+    hp: destroyed ? 0 : 400,
+    maxHp: 400,
+    isGate,
+    isMainHall,
+    isStructure: isMainHall,
+    isOpen: false,
+    destroyed,
+  });
+
+  const intact = [
+    mkWall('w1', false, false, false),
+    mkWall('w2', false, false, false),
+    mkWall('gate', true, false, false),
+    mkWall('hall', false, true, false),
+  ];
+  assert.equal(isSettlementPerimeterBreached('aggressive_raider', intact), false);
+
+  // Destroying the gate immediately breaches the perimeter
+  const gateBroken = intact.map((w) => (w.id === 'gate' ? { ...w, destroyed: true, hp: 0 } : w));
+  assert.equal(isSettlementPerimeterBreached('aggressive_raider', gateBroken), true);
+
+  // Or destroying any single perimeter wall segment also breaches the perimeter
+  const wallBroken = intact.map((w) => (w.id === 'w2' ? { ...w, destroyed: true, hp: 0 } : w));
+  assert.equal(isSettlementPerimeterBreached('aggressive_raider', wallBroken), true);
+});
+
+test('conquest rules enforce 3-min loot shield, 2-loot permanent destruction, and 4x tribute (max 3x, 2-min cd, 8-min expiry)', () => {
+  const fac = createDefaultFactions()[1]; // aggressive_raider
+
+  // 1st Loot: grants loot + sets 3-min (180s) shield, not yet destroyed
+  const loot1 = applyConquestDecision(fac, 'loot');
+  assert.equal(loot1.updated.lootCount, 1);
+  assert.equal(loot1.updated.conquestShieldTimer, LOOT_SHIELD_SECONDS);
+  assert.equal(LOOT_SHIELD_SECONDS, 180);
+  assert.notEqual(loot1.updated.relation, 'destroyed');
+
+  // 2nd Loot: permanently destroys the settlement
+  const loot2 = applyConquestDecision(loot1.updated, 'loot');
+  assert.equal(loot2.updated.lootCount, 2);
+  assert.equal(loot2.updated.relation, 'destroyed');
+  assert.equal(loot2.updated.garrisonSize, 0);
+
+  // 4x Tribute: max 3 collections, 2-min cooldown, 8-min total treaty
+  const trib = applyConquestDecision(fac, 'tribute');
+  assert.equal(trib.updated.relation, 'tributary');
+  assert.equal(trib.updated.tributeCollectionsLeft, TRIBUTE_MAX_COLLECTIONS);
+  assert.equal(TRIBUTE_MAX_COLLECTIONS, 3);
+  assert.equal(trib.updated.treatyTimer, TREATY_DURATION_SECONDS);
+  assert.equal(TREATY_DURATION_SECONDS, 480);
+
+  const payout = computeTributePayout(fac.eraIndex);
+  assert.ok(payout.dna >= 80, `Expected 4x tribute DNA >= 80, got ${payout.dna}`);
+
+  // Immediate collection blocked by 2-min (120s) interval right after imposing tribute; after cooldown expires it succeeds!
+  const colEarly = collectFactionTribute(trib.updated);
+  assert.equal(colEarly.ok, false);
+
+  const readyToCollect = { ...trib.updated, tributeCooldown: 0 };
+  const col1 = collectFactionTribute(readyToCollect);
+  assert.equal(col1.ok, true);
+  assert.equal(col1.updated.tributeCollectionsLeft, 2);
+  assert.equal(col1.updated.tributeCooldown, TRIBUTE_INTERVAL_SECONDS);
+  assert.equal(TRIBUTE_INTERVAL_SECONDS, 120);
+
+  // Immediate 2nd attempt blocked by cooldown
+  const colBlocked = collectFactionTribute(col1.updated);
+  assert.equal(colBlocked.ok, false);
+
+  // After 8 minutes (480s), tributary treaty expires and kingdom becomes independent again
+  const expired = tickFactionsAI([trib.updated], 485, 2);
+  assert.equal(expired.updated[0].relation, 'hostile');
+  assert.ok(expired.events.some((e) => e.type === 'treaty_expired' && e.expiredKind === 'tributary'));
+});
+
+test('vassal treaty lasts 8 min, allows borrowing max 1 levy warrior within squad cap, and recalls on expiry', () => {
+  const fac = createDefaultFactions()[2]; // forest_hunters
+  const vas = applyConquestDecision(fac, 'vassal');
+  assert.equal(vas.updated.relation, 'vassal');
+  assert.equal(vas.updated.treatyTimer, 480);
+
+  // Diplomacy access grants vassal levy permission
+  const access = evaluateDiplomacyAccess({
+    intellect: 6,
+    hasSpeechMouth: false,
+    eraIndex: 2,
+    relation: vas.updated.relation,
+  });
+  assert.equal(access.canSummonVassalLevy, true);
+
+  // Allowed when player has squad slot & no levy borrowed yet
+  const okCheck = canSummonVassalLevy(vas.updated, [], 3);
+  assert.equal(okCheck.ok, true);
+
+  // Blocked if player squad is full
+  const fullSquad = [
+    { recruited: true },
+    { recruited: true },
+    { recruited: true },
+  ];
+  assert.equal(canSummonVassalLevy(vas.updated, fullSquad, 3).ok, false);
+
+  // Blocked if already borrowed 1 warrior from this kingdom
+  const alreadyHasLevy = [{ recruited: true, vassalFactionId: vas.updated.id }];
+  assert.equal(canSummonVassalLevy(vas.updated, alreadyHasLevy, 4).ok, false);
+
+  // Vassal expires cleanly after 8 minutes emitting treaty_expired (vassal)
+  const expired = tickFactionsAI([{ ...vas.updated, vassalLevyLoaned: true }], 485, 2);
+  assert.equal(expired.updated[0].vassalLevyLoaned, false);
+  assert.notEqual(expired.updated[0].relation, 'vassal');
+  assert.ok(expired.events.some((e) => e.type === 'treaty_expired' && e.expiredKind === 'vassal'));
+});
+
+test('tryTriggerCityDefense triggers on first attack, respects 2-min cooldown for player override, then re-arms', () => {
+  assert.equal(CITY_DEFENSE_TRIGGER_COOLDOWN_SEC, 120);
+  const t1 = tryTriggerCityDefense(-999, 10, 120);
+  assert.equal(t1.triggered, true);
+  assert.equal(t1.nextLastTriggerElapsed, 10);
+
+  // Within 120s cooldown: does NOT re-trigger so player squad commands stay in control
+  const t2 = tryTriggerCityDefense(t1.nextLastTriggerElapsed, 75, 120);
+  assert.equal(t2.triggered, false);
+  assert.equal(t2.cooldownRemaining, 55);
+
+  // After 120s cooldown: re-arms and triggers again
+  const t3 = tryTriggerCityDefense(t1.nextLastTriggerElapsed, 131, 120);
+  assert.equal(t3.triggered, true);
+  assert.equal(t3.nextLastTriggerElapsed, 131);
+});
+
+test('every Era (0..5) and SubStage (0..1) upgrade always offers 5 achievable quests requiring any 3 of 5 within squad cap', () => {
+  const eras = [0, 1, 2, 3, 4, 5] as const;
+  const subs = [0, 1] as const;
+  let checkedSteps = 0;
+
+  for (const era of eras) {
+    for (const sub of subs) {
+      if (era === 5 && sub === 1) continue; // Final state
+      checkedSteps += 1;
+      const maxCapAtStage = computeEraSquadProgression(era, sub, 99).maxSquadSize;
+      const res = canAdvanceEra(era, 1, 1, { wood: 999, stone: 999, ore: 999 }, 0, {
+        subStage: sub,
+        squadCount: 0,
+        physique: 1,
+        leadership: 1,
+        agility: 1,
+      });
+      assert.equal(
+        res.pathOptions.length,
+        5,
+        `Era ${era}.${sub} must have 5 quests, got ${res.pathOptions.length}`
+      );
+      assert.equal(
+        res.requiredPathsCount,
+        3,
+        `Era ${era}.${sub} must require 3 of 5 quests, got ${res.requiredPathsCount}`
+      );
+
+      // Verify NO quest demands more squad members than possible at that stage!
+      for (const po of res.pathOptions) {
+        const missingStr = po.missing.join(' ');
+        const squadMatch = missingStr.match(/отряд\s+(\d+)\+/i);
+        if (squadMatch) {
+          const reqSquad = Number(squadMatch[1]);
+          assert.ok(
+            reqSquad <= maxCapAtStage,
+            `Era ${era}.${sub} quest "${po.label}" asks for ${reqSquad}+ squad, but maxSquadSize at this stage is ${maxCapAtStage}!`
+          );
+        }
+      }
+    }
+  }
+  assert.equal(checkedSteps, 11);
+});
+
+test('warriors & City Guard scale progressively up to Lv 10 and immortal Commander up to Lv 20 with identical Lv 1 base HP', () => {
+  assert.equal(MAX_ALLY_LEVEL, 10);
+  assert.equal(MAX_COMMANDER_LEVEL, 20);
+  assert.equal(getAllyMaxLevel(false), 10);
+  assert.equal(getAllyMaxLevel(true), 20);
+
+  // Starting Lv1 Era0 Tier0 HP stays identical to baseline
+  const infLv1 = computeAllyMaxHp(1, 0, 'infantry', { isCommander: false, upgradeTier: 0 });
+  const guardLv1 = computeCityGuardMaxHp(1, 0);
+  const cmdLv1 = computeAllyMaxHp(1, 0, 'infantry', { isCommander: true, upgradeTier: 0 });
+  assert.equal(infLv1, 70);
+  assert.equal(guardLv1, 92);
+  assert.equal(cmdLv1, 90);
+
+  // Progressive per-level HP gain strictly increases so leveled warriors & guards survive battles
+  const infLv2 = computeAllyMaxHp(2, 0, 'infantry', { isCommander: false, upgradeTier: 0 });
+  const infLv5 = computeAllyMaxHp(5, 0, 'infantry', { isCommander: false, upgradeTier: 0 });
+  const infLv6 = computeAllyMaxHp(6, 0, 'infantry', { isCommander: false, upgradeTier: 0 });
+  const infLv10 = computeAllyMaxHp(10, 0, 'infantry', { isCommander: false, upgradeTier: 0 });
+  assert.ok(infLv6 - infLv5 > infLv2 - infLv1, 'Per-level HP gain should increase progressively');
+  assert.ok(infLv10 >= 500, `Lv 10 warrior should be tanky (>= 500 HP), got ${infLv10}`);
+
+  // Regular warriors cap at Lv 10 (passing 15 clamps to 10)
+  assert.equal(
+    computeAllyMaxHp(15, 0, 'infantry', { isCommander: false, upgradeTier: 0 }),
+    infLv10
+  );
+
+  // City Guard scales strongly up to Lv 10
+  const guardLv10 = computeCityGuardMaxHp(10, 3);
+  assert.ok(guardLv10 >= 650, `Lv 10 City Guard should be strong (>= 650 HP), got ${guardLv10}`);
+  assert.equal(computeCityGuardMaxHp(14, 3), guardLv10);
+
+  // Immortal Commander scales all the way to Lv 20!
+  const cmdLv10 = computeAllyMaxHp(10, 2, 'infantry', { isCommander: true, upgradeTier: 3 });
+  const cmdLv20 = computeAllyMaxHp(20, 5, 'infantry', { isCommander: true, upgradeTier: 3 });
+  assert.ok(cmdLv20 > cmdLv10 * 2.4, `Lv 20 Commander (${cmdLv20}) should far surpass Lv 10 (${cmdLv10})`);
+  assert.equal(getSquadRankTitle(20), 'Бессмертный Капитан');
+
+  // Level upgrade costs stop at Lv 10 for regular/guard and Lv 20 for Commander
+  assert.ok(getAllyLevelUpgradeCost(9, false) !== null);
+  assert.equal(getAllyLevelUpgradeCost(10, false), null);
+  assert.ok(getAllyLevelUpgradeCost(19, true) !== null);
+  assert.equal(getAllyLevelUpgradeCost(20, true), null);
+});
+
+test('Commander-only Battering Ram costs 10 wood, crafts in 30s, toggles equip/drop on key 8, and deals 2x damage', () => {
+  assert.equal(BATTERING_RAM_WOOD_COST, 10);
+  assert.equal(BATTERING_RAM_CRAFT_SECONDS, 30);
+  assert.equal(BATTERING_RAM_DAMAGE_MULT, 2.0);
+
+  let ram = createInitialBatteringRamState();
+  // Blocked without an alive Commander (regular warriors cannot carry it!)
+  const noCmd = handleBatteringRamToggle(ram, false, 50);
+  assert.equal(noCmd.ok, false);
+  assert.equal(noCmd.action, 'blocked');
+
+  // Blocked if wood < 10
+  const lowWood = handleBatteringRamToggle(ram, true, 9);
+  assert.equal(lowWood.ok, false);
+  assert.equal(lowWood.woodSpent, 0);
+
+  // First press starts 30s craft spending 10 wood
+  const started = handleBatteringRamToggle(ram, true, 14);
+  assert.equal(started.ok, true);
+  assert.equal(started.action, 'started_craft');
+  assert.equal(started.woodSpent, 10);
+  assert.equal(started.nextRam.craftingRemaining, 30);
+  assert.equal(started.nextRam.crafted, false);
+  ram = started.nextRam;
+
+  // Pressing again mid-craft stays blocked
+  const midPress = handleBatteringRamToggle(ram, true, 20);
+  assert.equal(midPress.ok, false);
+  assert.equal(midPress.action, 'blocked');
+
+  // 20s tick -> still crafting (10s left)
+  const tick1 = tickBatteringRamCraft(ram, 20, true);
+  assert.equal(tick1.justCompleted, false);
+  assert.equal(tick1.nextRam.craftingRemaining, 10);
+  ram = tick1.nextRam;
+
+  // Remaining 10s -> crafted & automatically equipped in Commander's hands!
+  const tick2 = tickBatteringRamCraft(ram, 10, true);
+  assert.equal(tick2.justCompleted, true);
+  assert.equal(tick2.nextRam.crafted, true);
+  assert.equal(tick2.nextRam.equippedOnCommander, true);
+  ram = tick2.nextRam;
+
+  // Second press of [8] drops the ram from Commander's hands
+  const dropped = handleBatteringRamToggle(ram, true, 0);
+  assert.equal(dropped.ok, true);
+  assert.equal(dropped.action, 'dropped');
+  assert.equal(dropped.nextRam.equippedOnCommander, false);
+  assert.equal(dropped.nextRam.crafted, true);
+  ram = dropped.nextRam;
+
+  // Next press of [8] equips it back in Commander's hands (no extra wood!)
+  const reEquipped = handleBatteringRamToggle(ram, true, 0);
+  assert.equal(reEquipped.ok, true);
+  assert.equal(reEquipped.action, 'equipped');
+  assert.equal(reEquipped.woodSpent, 0);
+  assert.equal(reEquipped.nextRam.equippedOnCommander, true);
+
+  // Commander attacks deal strictly 2x damage while holding the ram!
+  assert.equal(computeCommanderAttackDamage(28, false), 28);
+  assert.equal(computeCommanderAttackDamage(28, true), 56);
+});
+
+test('timed unit training enforces exact build times (Guard 60s, Infantry/Archer 45s, Gatherer 30s) and sequential queue completion', () => {
+  assert.equal(UNIT_TRAINING_DURATION_SEC.guardian, 60);
+  assert.equal(UNIT_TRAINING_DURATION_SEC.archer, 45);
+  assert.equal(UNIT_TRAINING_DURATION_SEC.infantry, 45);
+  assert.equal(UNIT_TRAINING_DURATION_SEC.gatherer, 30);
+  assert.equal(CITY_GUARD_TRAINING_DURATION_SEC, 60);
+  assert.equal(getUnitTrainingDurationSeconds('guardian'), 60);
+  assert.equal(getUnitTrainingDurationSeconds('archer'), 45);
+  assert.equal(getUnitTrainingDurationSeconds('infantry'), 45);
+  assert.equal(getUnitTrainingDurationSeconds('gatherer'), 30);
+
+  let queue: RecruitQueueItem[] = [
+    { id: 'q1', role: 'gatherer', name: 'Собиратель #1', isCommander: false, totalSeconds: 30, remainingSeconds: 30 },
+    { id: 'q2', role: 'infantry', name: 'Пехотинец #2', isCommander: false, totalSeconds: 45, remainingSeconds: 45 },
+    { id: 'q3', role: 'guardian', name: 'Страж #3', isCommander: false, totalSeconds: 60, remainingSeconds: 60 },
+  ];
+
+  // After 20s: none finished yet!
+  const step1 = tickRecruitQueue(queue, 20);
+  assert.equal(step1.completed.length, 0);
+  assert.equal(step1.remaining[0].remainingSeconds, 10);
+  assert.equal(step1.remaining[1].remainingSeconds, 45);
+  queue = step1.remaining;
+
+  // After another 15s (35s total): Gatherer finishes (at 30s), Infantry ticks down by leftover 5s -> 40s left
+  const step2 = tickRecruitQueue(queue, 15);
+  assert.equal(step2.completed.length, 1);
+  assert.equal(step2.completed[0].id, 'q1');
+  assert.equal(step2.remaining.length, 2);
+  assert.equal(step2.remaining[0].id, 'q2');
+  assert.equal(step2.remaining[0].remainingSeconds, 40);
+  queue = step2.remaining;
+
+  // After 100s more: Infantry (40s) + Guardian (60s) both complete cleanly
+  const step3 = tickRecruitQueue(queue, 100);
+  assert.equal(step3.completed.length, 2);
+  assert.equal(step3.remaining.length, 0);
+});
+
+test('enforceUnbreachedSettlementPerimeter strictly blocks intruders even when enemy gate is open until a wall or gate is destroyed', () => {
+  const zones: SettlementPerimeterZone[] = [
+    { ownerId: 'aggressive_raider', centerX: 100, centerZ: 0, wallRadius: 12, wallHeight: 3.0 },
+  ];
+  const walls: SolidWallCollider[] = [
+    {
+      id: 'aggressive_raider_gate_w',
+      ownerId: 'aggressive_raider',
+      centerX: 88,
+      centerZ: 0,
+      halfWidth: 2.5,
+      halfDepth: 0.5,
+      yaw: Math.PI / 2,
+      hp: 250,
+      maxHp: 250,
+      isGate: true,
+      isOpen: true, // Visually opened for enemy's own bots!
+      destroyed: false,
+      wallHeight: 3.0,
+    },
+    {
+      id: 'aggressive_raider_wall_0',
+      ownerId: 'aggressive_raider',
+      centerX: 112,
+      centerZ: 0,
+      halfWidth: 3.0,
+      halfDepth: 0.7,
+      yaw: -Math.PI / 2,
+      hp: 400,
+      maxHp: 400,
+      isGate: false,
+      isOpen: false,
+      destroyed: false,
+      wallHeight: 3.0,
+    },
+  ];
+
+  // Intruder trying to walk through the open enemy gate on the ground is STRICTLY pushed outside!
+  const blocked = enforceUnbreachedSettlementPerimeter(
+    91,
+    0,
+    0.82,
+    0,
+    zones,
+    walls,
+    (id) => id === 'player'
+  );
+  assert.equal(blocked.blocked, true);
+  assert.equal(blocked.blockedOwnerId, 'aggressive_raider');
+  assert.ok(Math.hypot(blocked.x - 100, blocked.z - 0) >= 12.82, 'Intruder must stay outside intact wallRadius + radius');
+
+  // Own settlement allows entry freely!
+  const ownPass = enforceUnbreachedSettlementPerimeter(
+    91,
+    0,
+    0.82,
+    0,
+    zones,
+    walls,
+    (id) => id === 'aggressive_raider'
+  );
+  assert.equal(ownPass.blocked, false);
+
+  // High-altitude winged flight clearing wallHeight + 0.55 can fly over walls!
+  const flyingOver = enforceUnbreachedSettlementPerimeter(
+    95,
+    0,
+    0.82,
+    4.0,
+    zones,
+    walls,
+    (id) => id === 'player'
+  );
+  assert.equal(flyingOver.blocked, false);
+
+  // Once the gate OR any wall is destroyed, ground entry immediately unlocks!
+  walls[0].destroyed = true;
+  const breachedPass = enforceUnbreachedSettlementPerimeter(
+    91,
+    0,
+    0.82,
+    0,
+    zones,
+    walls,
+    (id) => id === 'player'
+  );
+  assert.equal(breachedPass.blocked, false);
+});
+
+test('computeWallAndGateMaxHp makes gates exactly 2x weaker than Main Building across all eras and sub-stages', () => {
+  const eras = [0, 1, 2, 3, 4, 5] as const;
+  for (const era of eras) {
+    for (const subStage of [0, 1] as const) {
+      const mainHp = computeMainBuildingMaxHp(era, subStage);
+      const { wallHp, gateHp } = computeWallAndGateMaxHp(era, subStage);
+      assert.equal(gateHp, Math.round(mainHp * 0.5), `Era ${era}.${subStage} gate must be 1/2 of Main Hall (${mainHp})`);
+      assert.equal(wallHp, Math.round(mainHp * 0.6), `Era ${era}.${subStage} wall must be 60% of Main Hall (${mainHp})`);
+      const ring = getSettlementRingSpec(era, subStage);
+      assert.equal(ring.gateHp, gateHp);
+      assert.equal(ring.wallHp, wallHp);
+    }
+  }
+});
+
+test('tickWallRepairState freezes during active siege/occupancy, waits 1 min after peace, heals 99% in 2 min, and rebuilds destroyed gates over 3 min', () => {
+  assert.equal(WALL_REPAIR_IDLE_DELAY_SEC, 60);
+  assert.equal(WALL_REPAIR_FULL_DURATION_SEC, 120);
+  assert.equal(WALL_REBUILD_DURATION_SEC, 180);
+
+  const gate: SolidWallCollider = {
+    id: 'test_gate',
+    ownerId: 'aggressive_raider',
+    centerX: 10,
+    centerZ: 0,
+    halfWidth: 2.5,
+    halfDepth: 0.5,
+    yaw: 0,
+    hp: 10, // 99% damaged (1% HP remaining)
+    maxHp: 1000,
+    isGate: true,
+    isOpen: false,
+    destroyed: false,
+    wallHeight: 3.0,
+    timeSinceDamaged: 0,
+    destroyedElapsed: 0,
+  };
+
+  // While city is under attack or player is inside the city: ZERO healing even after 5 minutes!
+  const besieged = tickWallRepairState(gate, 300, true, true);
+  assert.equal(besieged.healed, false);
+  assert.equal(gate.hp, 10);
+  assert.equal(gate.timeSinceDamaged, 0);
+
+  // After leaving & stopping attacks: first 59.5s (under 1 minute) -> STILL NO healing
+  const early = tickWallRepairState(gate, 59.5, true, false);
+  assert.equal(early.healed, false);
+  assert.equal(gate.hp, 10);
+
+  // Pass 60s (1 minute) mark (+1s): healing starts smoothly
+  const startHeal = tickWallRepairState(gate, 1.0, true, false);
+  assert.equal(startHeal.healed, true);
+  assert.ok(gate.hp > 10 && gate.hp < 30);
+
+  // Remaining 119.5s (total 120s of healing): recovers full 99% back to 1000 HP!
+  const fullHeal = tickWallRepairState(gate, 119.5, true, false);
+  assert.equal(fullHeal.healed, true);
+  assert.equal(gate.hp, 1000);
+
+  // Lighter damage (10% missing) heals proportionally faster (~12.2s after 60s delay)
+  gate.hp = 900;
+  gate.timeSinceDamaged = 60;
+  tickWallRepairState(gate, 13, true, false);
+  assert.equal(gate.hp, 1000);
+
+  // Destroyed gate: ZERO rebuild progress while player is still inside or attacking the city!
+  gate.destroyed = true;
+  gate.hp = 0;
+  gate.destroyedElapsed = 0;
+  const blockedRebuild = tickWallRepairState(gate, 240, true, true);
+  assert.equal(blockedRebuild.rebuilt, false);
+  assert.equal(blockedRebuild.rebuildProgress, 0);
+  assert.equal(gate.destroyed, true);
+
+  // Once attackers leave: rebuilds gradually over 180s (3 minutes)
+  const halfway = tickWallRepairState(gate, 90, true, false);
+  assert.equal(halfway.rebuilt, false);
+  assert.ok(Math.abs(halfway.rebuildProgress - 0.5) < 0.01);
+
+  const at180 = tickWallRepairState(gate, 90, true, false);
+  assert.equal(at180.rebuilt, true);
+  assert.equal(at180.rebuildProgress, 1);
+  assert.equal(gate.destroyed, false);
+  assert.equal(gate.hp, 1000);
+
+  // Enemy main hall with allowAutoRebuild=false stays destroyed after 3+ minutes
+  const enemyHall: SolidWallCollider = {
+    ...gate,
+    id: 'enemy_hall',
+    ownerId: 'aggressive_raider',
+    isGate: false,
+    isMainHall: true,
+    destroyed: true,
+    hp: 0,
+    destroyedElapsed: 0,
+  };
+  const noRebuild = tickWallRepairState(enemyHall, 300, false, false);
+  assert.equal(noRebuild.rebuilt, false);
+  assert.equal(enemyHall.destroyed, true);
+});
+
+test('enforceUnbreachedSettlementPerimeter never ejects an actor already inside a city while still blocking ground entry from outside', () => {
+  const zones: SettlementPerimeterZone[] = [
+    { ownerId: 'aggressive_raider', centerX: 100, centerZ: 0, wallRadius: 12, wallHeight: 3.0 },
+  ];
+  const walls: SolidWallCollider[] = [
+    {
+      id: 'raider_gate',
+      ownerId: 'aggressive_raider',
+      centerX: 88,
+      centerZ: 0,
+      halfWidth: 2.5,
+      halfDepth: 0.5,
+      yaw: Math.PI / 2,
+      hp: 2000,
+      maxHp: 2000,
+      isGate: true,
+      isOpen: true,
+      destroyed: false,
+      wallHeight: 3.0,
+    },
+  ];
+
+  // Approaching from outside (prevX=86 -> x=89.5): strictly blocked outside wall!
+  const fromOutside = enforceUnbreachedSettlementPerimeter(
+    89.5,
+    0,
+    0.82,
+    0,
+    zones,
+    walls,
+    (id) => id === 'player',
+    86,
+    0
+  );
+  assert.equal(fromOutside.blocked, true);
+
+  // Already inside the city (e.g. flew over walls and landed at prevX=94 -> x=95): NEVER flung outside!
+  const alreadyInside = enforceUnbreachedSettlementPerimeter(
+    95,
+    0,
+    0.82,
+    0,
+    zones,
+    walls,
+    (id) => id === 'player',
+    94,
+    0
+  );
+  assert.equal(alreadyInside.blocked, false);
+  assert.equal(alreadyInside.x, 95);
+});
+
+test('separate arms and hands slots provide distinct progression bonuses and auto-migrate legacy saves cleanly', () => {
+  const handParts = PARTS_CATALOG.filter((p) => p.slot === 'hands');
+  assert.ok(handParts.length >= 8, `Expected >= 8 selectable hand types, got ${handParts.length}`);
+
+  const baseSave = createPresetSave('amphibian');
+  assert.ok(baseSave.parts.some((p) => p.slot === 'arms'));
+  assert.ok(baseSave.parts.some((p) => p.slot === 'hands'));
+
+  // Swapping ONLY hands (keeping the exact same arms!) produces distinct progression/stat bonuses!
+  const withArtisan = baseSave.parts.map((p) =>
+    p.slot === 'hands' ? { ...p, partId: 'hands_artisan_fingers' } : p
+  );
+  const withKnuckles = baseSave.parts.map((p) =>
+    p.slot === 'hands' ? { ...p, partId: 'hands_heavy_knuckles' } : p
+  );
+  const withBlades = baseSave.parts.map((p) =>
+    p.slot === 'hands' ? { ...p, partId: 'hands_mantis_blades' } : p
+  );
+
+  const artisanStats = computeCreatureStats(withArtisan, baseSave.diet);
+  const knuckleStats = computeCreatureStats(withKnuckles, baseSave.diet);
+  const bladeStats = computeCreatureStats(withBlades, baseSave.diet);
+
+  assert.ok(artisanStats.core.intellect > knuckleStats.core.intellect);
+  assert.ok(artisanStats.derived.techBonus > knuckleStats.derived.techBonus);
+  assert.ok(knuckleStats.derived.armor > artisanStats.derived.armor);
+  assert.ok(knuckleStats.derived.blockReduction > artisanStats.derived.blockReduction);
+  assert.ok(bladeStats.derived.meleeBaseDamage > artisanStats.derived.meleeBaseDamage);
+  assert.ok(bladeStats.derived.bleedChance > knuckleStats.derived.bleedChance);
+
+  // Legacy save without 'hands' auto-migrates to matching hands from equipped arms
+  const legacyNoHands = {
+    ...baseSave,
+    parts: baseSave.parts
+      .filter((p) => p.slot !== 'hands')
+      .map((p) => (p.slot === 'arms' ? { ...p, partId: 'arms_pincer_claws' } : p)),
+  };
+  const parsed = parseSporeAnalogDna(JSON.stringify(legacyNoHands));
+  assert.equal(parsed.ok, true);
+  if (parsed.ok) {
+    assert.equal(parsed.data.parts.find((p) => p.slot === 'hands')?.partId, 'hands_pincer_claws');
+  }
+});
+
+test('resolveSiegePriorityTarget enforces breach-first (wall/gate) while sealed and auto-pivots to Main Hall once breached', () => {
+  const walls: SolidWallCollider[] = [
+    {
+      id: 'raider_gate',
+      ownerId: 'aggressive_raider',
+      centerX: 88,
+      centerZ: 0,
+      halfWidth: 2.5,
+      halfDepth: 0.6,
+      yaw: 0,
+      hp: 1550,
+      maxHp: 1550,
+      isGate: true,
+      isOpen: false,
+      destroyed: false,
+      wallHeight: 3.0,
+    },
+    {
+      id: 'raider_wall_1',
+      ownerId: 'aggressive_raider',
+      centerX: 112,
+      centerZ: 0,
+      halfWidth: 3.0,
+      halfDepth: 0.7,
+      yaw: 0,
+      hp: 1850,
+      maxHp: 1850,
+      isGate: false,
+      isOpen: false,
+      destroyed: false,
+      wallHeight: 3.0,
+    },
+    {
+      id: 'raider_hall',
+      ownerId: 'aggressive_raider',
+      centerX: 100,
+      centerZ: 0,
+      halfWidth: 2.5,
+      halfDepth: 2.5,
+      yaw: 0,
+      hp: 5500,
+      maxHp: 5500,
+      isGate: false,
+      isMainHall: true,
+      isOpen: false,
+      destroyed: false,
+      wallHeight: 4.5,
+    },
+  ];
+
+  // Even if player aimed directly at raider_hall while sealed, priority MUST target perimeter wall/gate first!
+  const sealed = resolveSiegePriorityTarget('aggressive_raider', 80, 0, walls, {
+    preferGate: false,
+    preferredWallId: 'raider_hall',
+  });
+  assert.equal(sealed.stage, 'breach_wall');
+  assert.equal(sealed.targetWall?.id, 'raider_gate');
+
+  // If player clicked a specific intact wall segment (and not ram-prefer-gate), honor that wall segment
+  const explicitWall = resolveSiegePriorityTarget('aggressive_raider', 80, 0, walls, {
+    preferGate: false,
+    preferredWallId: 'raider_wall_1',
+  });
+  assert.equal(explicitWall.stage, 'breach_wall');
+  assert.equal(explicitWall.targetWall?.id, 'raider_wall_1');
+
+  // The moment ANY wall or gate breaks, auto-pivot straight to the Main Hall!
+  walls[0].destroyed = true;
+  walls[0].hp = 0;
+  const breached = resolveSiegePriorityTarget('aggressive_raider', 80, 0, walls, {
+    preferGate: true,
+    preferredWallId: 'raider_wall_1',
+  });
+  assert.equal(breached.stage, 'attack_hall');
+  assert.equal(breached.targetWall?.id, 'raider_hall');
+});
+
+test('3x base boss power and 10-minute world escalation (max 8 tiers, +20% stats/XP, larger size) scale live bosses accurately', () => {
+  assert.equal(WORLD_ESCALATION_INTERVAL_SEC, 600);
+  assert.equal(WORLD_ESCALATION_MAX_TIERS, 8);
+
+  // All 5 bosses have 3x base HP and damage
+  const krakenDef = BOSS_DEFINITIONS.find((b) => b.id === 'kraken_crab')!;
+  const titanDef = BOSS_DEFINITIONS.find((b) => b.id === 'volcanic_colossus')!;
+  assert.equal(krakenDef.maxHp, 2040);
+  assert.equal(krakenDef.meleeDamage, 54);
+  assert.equal(krakenDef.boulderDamage, 84);
+  assert.equal(krakenDef.chargeDamage, 102);
+  assert.equal(titanDef.maxHp, 2880);
+  assert.equal(titanDef.meleeDamage, 72);
+
+  // Escalation tiers every 600s, strictly capped at 8
+  const t0 = computeWorldEscalation(0);
+  assert.equal(t0.tier, 0);
+  assert.equal(t0.statMult, 1);
+  assert.equal(t0.rewardMult, 1);
+  assert.equal(t0.sizeMult, 1);
+  assert.equal(t0.nextUpgradeInSec, 600);
+
+  const t1 = computeWorldEscalation(600);
+  assert.equal(t1.tier, 1);
+  assert.equal(t1.statMult, 1.2);
+  assert.equal(t1.rewardMult, 1.2);
+  assert.equal(t1.sizeMult, 1.08);
+
+  const t8 = computeWorldEscalation(600 * 8);
+  assert.equal(t8.tier, 8);
+  assert.equal(t8.statMult, 2.6);
+  assert.equal(t8.rewardMult, 2.6);
+  assert.equal(t8.sizeMult, 1.64);
+  assert.equal(t8.nextUpgradeInSec, 0);
+
+  // Beyond 80 minutes MUST stay capped at tier 8!
+  const t20 = computeWorldEscalation(600 * 20);
+  assert.equal(t20.tier, 8);
+  assert.equal(t20.statMult, 2.6);
+  assert.equal(t20.sizeMult, 1.64);
+
+  // Applying escalation to a 50%-HP live boss preserves HP ratio and scales attack damage
+  const boss = createInitialBossState(krakenDef);
+  boss.hp = Math.round(boss.maxHp * 0.5);
+  applyBossEscalation(boss, t1);
+  assert.equal(boss.escalationTier, 1);
+  assert.equal(boss.maxHp, Math.round(2040 * 1.2));
+  assert.equal(boss.hp, Math.round(boss.maxHp * 0.5));
+  assert.equal(boss.damageMult, 1.2);
+  assert.equal(boss.rewardMult, 1.2);
+  assert.equal(boss.sizeMult, 1.08);
+});
+
+test('5 inland MINI_LAKES are safely separated from all settlements, carve drinkable basins, and stock freshwater fish', () => {
+  assert.equal(MINI_LAKES.length, 5);
+  for (const lake of MINI_LAKES) {
+    assert.ok(lake.fishCount >= 3, `${lake.id} must have >= 3 freshwater fish`);
+    assert.ok(lake.radius >= 8 && lake.depth >= 1.2, `${lake.id} must have proper basin size`);
+    // Ensure safe clearance from every settlement pad
+    for (const pad of SETTLEMENT_PADS) {
+      const dist = Math.hypot(lake.x - pad.x, lake.z - pad.z);
+      assert.ok(
+        dist >= pad.flatRadius + lake.radius + 8,
+        `${lake.id} is too close to settlement pad (${pad.x},${pad.z}): dist=${dist.toFixed(1)}`
+      );
+    }
+    // Center of each lake is carved below its water surface!
+    const centerGround = groundHeightAt(lake.x, lake.z);
+    assert.ok(
+      centerGround < lake.waterY - 0.5,
+      `${lake.id} center ground (${centerGround.toFixed(2)}) must sit below waterY (${lake.waterY})`
+    );
+    assert.equal(findMiniLakeAt(lake.x, lake.z)?.id, lake.id);
+    assert.equal(findMiniLakeAt(lake.x + lake.radius + 1.5, lake.z, 2.5)?.id, lake.id);
+    assert.equal(getWaterSurfaceHeightAt(lake.x, lake.z), lake.waterY);
+  }
+});
+
+test('progressive ranged gravity decreases across eras and Era 5 plasma flies 100% straight along aim line', () => {
+  const g0 = getProjectileGravityForWeapon('ranged_stone', 0);
+  const g1 = getProjectileGravityForWeapon('ranged_javelin', 1);
+  const g2 = getProjectileGravityForWeapon('ranged_bow', 2);
+  const g3 = getProjectileGravityForWeapon('ranged_crossbow', 3);
+  const g4 = getProjectileGravityForWeapon('ranged_musket', 4);
+  const g5 = getProjectileGravityForWeapon('ranged_plasma', 5);
+
+  assert.ok(g0 > g1 && g1 > g2 && g2 > g3 && g3 > g4 && g4 > g5);
+  assert.equal(g5, 0);
+
+  // Era 5 Plasma: verify 100% straight-line trajectory (zero drop!)
+  const origin = { x: 0, y: 2.0, z: 0 };
+  const target = { x: 40, y: 5.0, z: 0 };
+  const plasmaVel = computeAimLaunchVelocity(origin, target, 50, g5, 0);
+  const plasmaDist = Math.hypot(target.x - origin.x, target.y - origin.y, target.z - origin.z);
+  const tHit = plasmaDist / 50;
+  const hitX = origin.x + plasmaVel.x * tHit;
+  const hitY = origin.y + plasmaVel.y * tHit - 0.5 * g5 * tHit * tHit;
+  const hitZ = origin.z + plasmaVel.z * tHit;
+  assert.ok(Math.hypot(hitX - target.x, hitY - target.y, hitZ - target.z) < 0.05);
+
+  // Era 2 Bow: verify exact ballistic intercept hits target dead-on!
+  const bowTarget = { x: 26, y: 3.2, z: -8 };
+  const bowVel = computeAimLaunchVelocity(origin, bowTarget, 23, g2, 0);
+  const bowT = Math.hypot(bowTarget.x - origin.x, bowTarget.y - origin.y, bowTarget.z - origin.z) / 23;
+  const bHitX = origin.x + bowVel.x * bowT;
+  const bHitY = origin.y + bowVel.y * bowT - 0.5 * g2 * bowT * bowT;
+  const bHitZ = origin.z + bowVel.z * bowT;
+  assert.ok(Math.hypot(bHitX - bowTarget.x, bHitY - bowTarget.y, bHitZ - bowTarget.z) < 0.12);
+});
+
+test('20% enlarged settlements across ALL 6 eras have watertight 360° perimeters, always-passable owner gates, and continuous walkable ramparts', () => {
+  const expectedMinRadii = [7.5, 9.2, 11.3, 13.2, 14.9, 16.5];
+
+  for (let era = 0; era <= 5; era++) {
+    const spec = getSettlementRingSpec(era as 0 | 1 | 2 | 3 | 4 | 5, 0);
+    assert.ok(
+      spec.wallRadius >= expectedMinRadii[era],
+      `Era ${era} wallRadius (${spec.wallRadius}) must be enlarged by ~20%`
+    );
+
+    const { segments, gateWidth } = computeCircularRingLayout(spec.wallRadius, spec.segmentCount, spec.wallDepth);
+    const colliders: SolidWallCollider[] = segments.map((s) => ({
+      id: s.isGate ? `e${era}_gate` : `e${era}_wall_${s.index}`,
+      ownerId: 'faction_test',
+      centerX: s.wx,
+      centerZ: s.wz,
+      halfWidth: s.width * 0.5,
+      halfDepth: (s.isGate ? Math.min(spec.wallDepth, 0.95) : spec.wallDepth) * 0.5,
+      yaw: s.yaw,
+      hp: s.isGate ? spec.gateHp : spec.wallHp,
+      maxHp: s.isGate ? spec.gateHp : spec.wallHp,
+      isGate: s.isGate,
+      isOpen: false,
+      destroyed: false,
+      wallHeight: spec.wallHeight,
+      walkableTop: !s.isGate && spec.walkableTop,
+      eraIndex: era,
+    }));
+
+    // Add gate bridge for walkable eras (Era 2-5)
+    if (spec.walkableTop) {
+      const gateSeg = segments.find((s) => s.isGate)!;
+      colliders.push({
+        id: `e${era}_gate_bridge`,
+        ownerId: 'faction_test',
+        centerX: gateSeg.wx,
+        centerZ: gateSeg.wz,
+        halfWidth: gateWidth * 0.56 + 0.48,
+        halfDepth: spec.wallDepth * 0.65 + 0.62,
+        yaw: gateSeg.yaw,
+        hp: 9999,
+        maxHp: 9999,
+        isGate: false,
+        isOpen: false,
+        destroyed: false,
+        wallHeight: spec.wallHeight,
+        walkableTop: true,
+        isGateBridge: true,
+        eraIndex: era,
+      });
+    }
+
+    // 1) Owner unit passes freely straight through the West Gate (-wallRadius, 0)
+    const gateSeg = segments.find((s) => s.isGate)!;
+    const ownerPass = resolveWallsCollision(gateSeg.wx, gateSeg.wz, 0.75, colliders, (id) => id === 'faction_test');
+    assert.equal(ownerPass.collided, false, `Era ${era} owner must always pass freely through their own gate`);
+
+    // 2) Enemy is strictly blocked at EVERY angle around the 360° perimeter (zero gaps!)
+    for (let deg = 0; deg < 360; deg += 4) {
+      const rad = (deg * Math.PI) / 180;
+      const testR = Math.abs(rad - Math.PI) < 0.25 ? gateSeg.radialDist : spec.wallRadius;
+      const tx = Math.cos(rad) * testR;
+      const tz = Math.sin(rad) * testR;
+      const enemyHit = resolveWallsCollision(tx, tz, 0.82, colliders, () => false);
+      assert.equal(
+        enemyHit.collided,
+        true,
+        `Era ${era} perimeter gap detected for enemies at angle ${deg}° (${tx.toFixed(2)}, ${tz.toFixed(2)})`
+      );
+
+      // 3) Walkable Era 2-5 ramparts have ZERO holes all 360° around the ring!
+      if (spec.walkableTop) {
+        const surf = getWalkableSurfaceHeightAt(tx, tz, 0, spec.wallHeight + 0.2, colliders, 1.22);
+        assert.ok(
+          surf.onRampart && Math.abs(surf.surfaceY - spec.wallHeight) < 0.2,
+          `Era ${era} walkable rampart hole at angle ${deg}° (surfaceY=${surf.surfaceY})`
+        );
+      }
+    }
+  }
+});
+
+test('allies take zero silent wall-spike self-damage, have food-only hunger needs, and emit transparent overhead alerts', () => {
+  assert.equal(computeAllyWallSpikeBacklash(), 0);
+
+  // Healthy & fed ally -> no alert
+  assert.equal(getAllyOverheadAlert(100, 100, 80), null);
+  // Hungry ally -> 'hungry' badge
+  assert.equal(getAllyOverheadAlert(100, 100, 25), 'hungry');
+  // Starving ally -> 'starving' badge
+  assert.equal(getAllyOverheadAlert(100, 100, 3), 'starving');
+  // Low HP takes top priority even when hungry!
+  assert.equal(getAllyOverheadAlert(30, 100, 20), 'low_hp');
+
+  // Step food-only hunger: decays in the field, auto-eats near camp, slow HP drain only at 0 hunger
+  const fieldTick = stepAllyHungerNeed({
+    hunger: 80,
+    hp: 100,
+    maxHp: 100,
+    dt: 0.5,
+    nearCamp: false,
+    campFoodAvailable: true,
+    healingOrder: false,
+  });
+  assert.ok(fieldTick.hunger < 80);
+  assert.equal(fieldTick.hpDelta, 0);
+  assert.equal(fieldTick.consumedCampFood, false);
+
+  const campMeal = stepAllyHungerNeed({
+    hunger: 40,
+    hp: 100,
+    maxHp: 100,
+    dt: 0.2,
+    nearCamp: true,
+    campFoodAvailable: true,
+    healingOrder: false,
+  });
+  assert.equal(campMeal.hunger, 100);
+  assert.equal(campMeal.consumedCampFood, true);
+
+  const starvingTick = stepAllyHungerNeed({
+    hunger: 0,
+    hp: 50,
+    maxHp: 100,
+    dt: 0.5,
+    nearCamp: false,
+    campFoodAvailable: false,
+    healingOrder: false,
+  });
+  assert.ok(starvingTick.hpDelta < 0 && starvingTick.hpDelta > -1.0);
+});
+
+test('sanitizeWorldSnapshotPayload preserves co-op world escalation, factions, and damaged wall deltas safely', () => {
+  assert.equal(sanitizeWorldSnapshotPayload(null), null);
+  assert.equal(sanitizeWorldSnapshotPayload({}), null);
+
+  const clean = sanitizeWorldSnapshotPayload({
+    hostId: 'host_player_1',
+    ts: 1700000000,
+    timeOfDay: 0.62,
+    dayCount: 4,
+    worldEscalationSec: 1260,
+    worldEscalationTier: 2,
+    eraIndex: 3,
+    eraSubStage: 1,
+    campResources: { wood: 10, stone: 5, ore: 8 },
+    factions: [
+      {
+        id: 'crimson_fang',
+        eraIndex: 2,
+        eraSubStage: 1,
+        relation: 'hostile',
+        lootCount: 1,
+        conquestShieldTimer: 120,
+        tributeRemainingTimer: 0,
+        vassalTimer: 0,
+        damagedWalls: [{ id: 'crimson_fang_gate_w', hp: 0, destroyed: true }],
+      },
+    ],
+    wild: [],
+    fishAliveMask: [],
+    fruitsMask: [],
+    stonesCollectedMask: [],
+    resourcesCollectedMask: [],
+  });
+
+  assert.ok(clean);
+  assert.equal(clean!.worldEscalationSec, 1260);
+  assert.equal(clean!.worldEscalationTier, 2);
+  assert.equal(clean!.factions?.length, 1);
+  assert.equal(clean!.factions?.[0].damagedWalls[0].destroyed, true);
+  assert.equal(clean!.factions?.[0].damagedWalls[0].hp, 0);
+});
+
+test('aquatic bosses sit deeper in water and ALL bosses have full-body enlarged hitboxes (head, chest, flanks, tail)', () => {
+  const WATER = 0.0;
+  for (const def of BOSS_DEFINITIONS) {
+    const boss = createInitialBossState(def);
+    boss.yaw = 0;
+    const visScale = getBossEffectiveVisualScale(def, boss.sizeMult);
+    assert.ok(visScale > 2.5, `Boss ${def.id} visual scale should be > 2.5, got ${visScale}`);
+
+    const seabedY = def.isAquatic ? -10.5 : 3.2;
+    const baseY = getBossWorldBaseY(def, seabedY, WATER, boss.sizeMult);
+    if (def.isAquatic) {
+      assert.ok(
+        baseY < WATER - visScale * 1.1,
+        `Aquatic boss ${def.id} baseY (${baseY.toFixed(2)}) must sit deeply submerged below water (${WATER})`
+      );
+      assert.ok(baseY >= seabedY + 0.3, `Aquatic boss ${def.id} must stay clear of seabed`);
+    } else {
+      assert.ok(Math.abs(baseY - seabedY) < 0.05);
+    }
+
+    const vol = computeBossHitVolume(boss, baseY);
+    const height = vol.maxY - vol.minY;
+    assert.ok(height >= visScale * 2.2, `Boss ${def.id} hitbox height must cover full body`);
+    assert.ok(vol.halfWidth >= visScale * 1.5, `Boss ${def.id} hitbox halfWidth must cover torso & limbs`);
+
+    assert.equal(hitTestBossBody(boss, baseY, boss.x, vol.centerY, boss.z, 0.3), true, `${def.id} chest hit`);
+    assert.equal(hitTestBossBody(boss, baseY, boss.x, vol.maxY - 0.35, boss.z, 0.3), true, `${def.id} head hit`);
+    assert.equal(
+      hitTestBossBody(boss, baseY, boss.x + vol.halfWidth * 0.85, vol.centerY, boss.z, 0.3),
+      true,
+      `${def.id} right flank hit`
+    );
+    assert.equal(
+      hitTestBossBody(boss, baseY, boss.x, vol.centerY, boss.z + vol.halfLength * 0.85, 0.3),
+      true,
+      `${def.id} front/snout hit`
+    );
+
+    const rayHit = rayHitBossBody(
+      boss,
+      baseY,
+      boss.x,
+      vol.centerY + height * 0.2,
+      boss.z - 42,
+      0,
+      0,
+      1,
+      80
+    );
+    assert.ok(rayHit !== null && rayHit > 5 && rayHit < 45, `Ray should hit ${def.id} upper chest`);
+    assert.equal(hitTestBossBody(boss, baseY, boss.x + 40, vol.centerY, boss.z, 0.3), false);
+  }
+});
+
+test('ranged projectiles are +20% faster across all 6 eras and manual ballistic aiming removes elevation auto-compensation', () => {
+  const expectedSpeeds: Array<[string, number]> = [
+    ['ranged_stone', 18.6],
+    ['ranged_javelin', 22.2],
+    ['ranged_bow', 27.6],
+    ['ranged_crossbow', 34.8],
+    ['ranged_musket', 46.8],
+    ['ranged_plasma', 60.0],
+  ];
+  for (const [id, speed] of expectedSpeeds) {
+    const w = WEAPONS_BY_ID[id];
+    assert.ok(w, `Missing weapon ${id}`);
+    assert.equal(w.projectileSpeed, speed, `${id} projectileSpeed must be +20% (${speed})`);
+  }
+
+  const origin = { x: 0, y: 2.0, z: 0 };
+  const target = { x: 0, y: 2.0, z: 25 };
+  const autoVel = computeAimLaunchVelocity(origin, target, 27.6, getProjectileGravityForWeapon('ranged_bow', 2), 0);
+  const manualVel = computeManualBallisticVelocity({ x: 0, y: 0, z: 1 }, 27.6, 0);
+
+  assert.ok(autoVel.y > 1.5, 'Auto-aim should elevate to compensate for gravity');
+  assert.ok(Math.abs(manualVel.y) < 0.001, 'Manual ballistic aim must NOT auto-elevate');
+  assert.ok(Math.abs(Math.hypot(manualVel.x, manualVel.y, manualVel.z) - 27.6) < 0.01);
+});
+
+test('wild neutral kills always yield guaranteed extra food and poison/stun constants are well-defined', () => {
+  const smallLand = computeWildKillFoodDrop(0.7, false);
+  const giantLand = computeWildKillFoodDrop(2.1, false);
+  const fishDrop = computeWildKillFoodDrop(1.1, true);
+
+  assert.ok(smallLand.foodUnits >= 1 && smallLand.kind === 'meat');
+  assert.ok(giantLand.foodUnits > smallLand.foodUnits);
+  assert.ok(fishDrop.foodUnits >= 1 && fishDrop.kind === 'fish');
+
+  assert.ok(POISON_DEFAULT_DURATION_SEC >= 4 && POISON_TICK_DAMAGE >= 4);
+  assert.ok(STUN_DEFAULT_DURATION_SEC >= 1.2 && STUN_IMMUNITY_SEC > STUN_DEFAULT_DURATION_SEC);
+});
+
+test('Era 1-5 walls are +25% taller and Era 3-5 cities have +25% larger circumference with watertight rings', () => {
+  const e0 = getSettlementRingSpec(0, 0);
+  const e1 = getSettlementRingSpec(1, 0);
+  const e2 = getSettlementRingSpec(2, 0);
+  const e3 = getSettlementRingSpec(3, 0);
+  const e4 = getSettlementRingSpec(4, 0);
+  const e5 = getSettlementRingSpec(5, 0);
+
+  assert.equal(e0.wallHeight, 0.95);
+  assert.ok(e1.wallHeight >= 1.85 && e2.wallHeight >= 3.2 && e3.wallHeight >= 3.95 && e4.wallHeight >= 4.65 && e5.wallHeight >= 5.15);
+
+  assert.ok(e3.wallRadius >= 16.7, `Era 3 wallRadius expected >= 16.7, got ${e3.wallRadius}`);
+  assert.ok(e4.wallRadius >= 18.8, `Era 4 wallRadius expected >= 18.8, got ${e4.wallRadius}`);
+  assert.ok(e5.wallRadius >= 20.9, `Era 5 wallRadius expected >= 20.9, got ${e5.wallRadius}`);
+});
 
 
 

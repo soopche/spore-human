@@ -158,10 +158,10 @@ export const VEHICLES_BY_ID: Record<VehicleId, VehicleDefinition> = Object.fromE
 
 export function formatResourceCostLabel(cost: CampResources): string {
   const parts: string[] = [];
-  if (cost.wood > 0) parts.push(`🪵${cost.wood}`);
-  if (cost.stone > 0) parts.push(`🪨${cost.stone}`);
-  if (cost.ore > 0) parts.push(`⛏${cost.ore}`);
-  return parts.join(' ');
+  if (cost.wood > 0) parts.push(`${cost.wood} дер.`);
+  if (cost.stone > 0) parts.push(`${cost.stone} кам.`);
+  if (cost.ore > 0) parts.push(`${cost.ore} руды`);
+  return parts.join(' · ');
 }
 
 export function canAffordCampCost(have: CampResources, cost: CampResources): boolean {

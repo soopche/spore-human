@@ -55,8 +55,18 @@ export function computeVisionProfile(input: VisionInput): VisionProfile {
   baseRange *= 0.92 + eyeScale * 0.08;
   baseRange = Math.round(Math.max(14, Math.min(180, baseRange)));
 
-  const nightVision = Math.min(1, (eyeDef?.nightVision ?? 0.4) + (input.eraIndex >= 4 ? 0.12 : 0));
-  const waterVision = Math.min(1, eyeDef?.waterVision ?? 0.55);
+  const earEq = input.parts.find((p) => p.slot === 'ears');
+  const earDef = earEq ? PARTS_BY_ID[earEq.partId] : undefined;
+  const earNightBonus = earDef?.nightVision ?? 0;
+  const earWaterBonus = earDef?.waterVision ?? 0;
+  const earRearSense =
+    earDef?.visualStyle === 'ears_cat_pointed' ||
+    earDef?.visualStyle === 'ears_wolf_tall' ||
+    earDef?.visualStyle === 'ears_rabbit_long' ||
+    earDef?.visualStyle === 'ears_bat_radar';
+
+  const nightVision = Math.min(1, (eyeDef?.nightVision ?? 0.4) + earNightBonus + (input.eraIndex >= 4 ? 0.12 : 0));
+  const waterVision = Math.min(1, (eyeDef?.waterVision ?? 0.55) + earWaterBonus);
   const rangedLvl = input.rangedSkillLevel ?? 1;
   const aimAccuracy = Math.min(
     0.99,
@@ -75,11 +85,11 @@ export function computeVisionProfile(input: VisionInput): VisionProfile {
   let effectiveRange = baseRange;
 
   if (input.isUnderwater) {
-    // Murky underwater unless creature has amphibian/eagle eyes
+    // Murky underwater unless creature has amphibian/eagle eyes or aquatic ear frills
     const waterMult = 0.26 + waterVision * 0.66;
     effectiveRange = Math.max(10, Math.round(baseRange * waterMult));
   } else if (daylight < 0.99) {
-    // Night compression: poor eyes collapse down to ~12-18m, nocturnal eyes stay crisp!
+    // Night compression: poor eyes collapse down to ~12-18m, nocturnal eyes/bat radar stay crisp!
     const nightFloor = 12 + nightVision * 44;
     const nightTarget = Math.min(baseRange, Math.max(nightFloor, baseRange * (0.28 + nightVision * 0.72)));
     const campBoost = input.nearCampLight ? Math.max(14, era.nightLightRadius) : 0;
@@ -113,8 +123,8 @@ export function computeVisionProfile(input: VisionInput): VisionProfile {
   const resourceHighlightRange = Math.round(
     eyeTrait === 'eagle'
       ? effectiveRange * 0.9
-      : eyeTrait === 'predator'
-        ? effectiveRange * 0.7
+      : eyeTrait === 'predator' || earDef?.visualStyle === 'ears_bat_radar'
+        ? effectiveRange * 0.72
         : effectiveRange * 0.48
   );
   const autoLockRange = Math.round(Math.min(effectiveRange * 0.85, 10 + aimAccuracy * 46));
@@ -137,8 +147,8 @@ export function computeVisionProfile(input: VisionInput): VisionProfile {
     nameplateRange,
     resourceHighlightRange,
     autoLockRange,
-    hasRearDangerSense: eyeTrait === 'panoramic' || eyeTrait === 'eagle',
-    hasTargetHighlight: eyeTrait === 'predator' || eyeTrait === 'eagle',
+    hasRearDangerSense: eyeTrait === 'panoramic' || eyeTrait === 'eagle' || earRearSense,
+    hasTargetHighlight: eyeTrait === 'predator' || eyeTrait === 'eagle' || earDef?.visualStyle === 'ears_bat_radar',
     isNight,
   };
 }

@@ -1,7 +1,14 @@
 import React from 'react';
 import * as THREE from 'three';
 import { EraIndex, EraSubStage, getEraDefinition } from '../core/erasCatalog';
-import { SolidWallCollider } from '../core/wallCollision';
+import {
+  SolidWallCollider,
+  computeCircularRingLayout,
+  computeInteriorRampGeometry,
+  computeMainBuildingMaxHp,
+  computeRampSegmentAngles,
+  computeWallAndGateMaxHp,
+} from '../core/wallCollision';
 import {
   createCastleStoneTexture,
   createRoofTileTexture,
@@ -58,7 +65,7 @@ export function getSettlementRingSpec(
   subStage: EraSubStage = 0
 ): SettlementRingSpec {
   const isUpgraded = subStage === 1;
-  const heightBoost = isUpgraded ? (eraIndex === 0 ? 0.36 : eraIndex === 1 ? 0.48 : 0.56) : 0;
+  const heightBoost = isUpgraded ? (eraIndex === 0 ? 0.36 : eraIndex === 1 ? 0.6 : 0.7) : 0;
   const depthMult = isUpgraded ? 1.24 : 1.0;
 
   let base: Omit<SettlementRingSpec, 'subStage' | 'hasSpikes'>;
@@ -66,10 +73,10 @@ export function getSettlementRingSpec(
     case 0:
       base = {
         eraIndex: 0,
-        wallRadius: 6.4,
-        segmentCount: 10,
+        wallRadius: 7.7,
+        segmentCount: 12,
         wallHeight: 0.95,
-        wallDepth: 0.42,
+        wallDepth: 0.46,
         wallHp: 45,
         gateHp: 40,
         walkableTop: false,
@@ -81,10 +88,10 @@ export function getSettlementRingSpec(
     case 1:
       base = {
         eraIndex: 1,
-        wallRadius: 7.8,
-        segmentCount: 10,
-        wallHeight: 1.5,
-        wallDepth: 0.64,
+        wallRadius: 9.4,
+        segmentCount: 12,
+        wallHeight: 1.88, // +25% taller walls from Era 1+
+        wallDepth: 0.74,
         wallHp: 90,
         gateHp: 75,
         walkableTop: false,
@@ -96,10 +103,10 @@ export function getSettlementRingSpec(
     case 2:
       base = {
         eraIndex: 2,
-        wallRadius: 9.6,
-        segmentCount: 12,
-        wallHeight: 2.6,
-        wallDepth: 1.68,
+        wallRadius: 11.5,
+        segmentCount: 14,
+        wallHeight: 3.25, // +25% taller walkable ramparts
+        wallDepth: 1.86,
         wallHp: 190,
         gateHp: 145,
         walkableTop: true,
@@ -111,10 +118,10 @@ export function getSettlementRingSpec(
     case 3:
       base = {
         eraIndex: 3,
-        wallRadius: 11.2,
-        segmentCount: 12,
-        wallHeight: 3.2,
-        wallDepth: 2.15,
+        wallRadius: 16.75, // +25% larger city circumference from Era 3+
+        segmentCount: 18,
+        wallHeight: 4.0,   // +25% taller fortified walls
+        wallDepth: 2.38,
         wallHp: 320,
         gateHp: 240,
         walkableTop: true,
@@ -126,10 +133,10 @@ export function getSettlementRingSpec(
     case 4:
       base = {
         eraIndex: 4,
-        wallRadius: 12.6,
-        segmentCount: 14,
-        wallHeight: 3.75,
-        wallDepth: 2.6,
+        wallRadius: 18.88, // +25% larger city circumference
+        segmentCount: 20,
+        wallHeight: 4.69,  // +25% taller fortress walls
+        wallDepth: 2.82,
         wallHp: 480,
         gateHp: 360,
         walkableTop: true,
@@ -142,10 +149,10 @@ export function getSettlementRingSpec(
     default:
       base = {
         eraIndex: 5,
-        wallRadius: 14.0,
-        segmentCount: 16,
-        wallHeight: 4.15,
-        wallDepth: 3.0,
+        wallRadius: 21.0,  // +25% larger metropolis circumference
+        segmentCount: 22,
+        wallHeight: 5.19,  // +25% taller citadel walls
+        wallDepth: 3.22,
         wallHp: 680,
         gateHp: 520,
         walkableTop: true,
@@ -156,9 +163,12 @@ export function getSettlementRingSpec(
       break;
   }
 
+  const hpSpec = computeWallAndGateMaxHp(eraIndex, subStage);
   return {
     ...base,
     subStage,
+    wallHp: hpSpec.wallHp,
+    gateHp: hpSpec.gateHp,
     wallHeight: Number((base.wallHeight + heightBoost).toFixed(2)),
     wallDepth: Number((base.wallDepth * depthMult).toFixed(2)),
     hasSpikes: isUpgraded || eraIndex >= 2,
@@ -180,6 +190,7 @@ export interface SettlementBuildResult {
     pos: THREE.Vector3;
   } | null;
   setGateOpen: (open: boolean) => void;
+  syncWallVisual: (wallId: string) => void;
   update: (elapsed: number, isNight: boolean, dt?: number) => void;
   dispose: () => void;
 }
@@ -625,8 +636,8 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
 
     group.add(hearth);
 
-    // Compact solid hearth collider so mobs walk around the fire instead of stepping inside it
-    registerStructureCollider(`hearth_${Math.round(lx)}_${Math.round(lz)}`, lx, lz, 1.18, 1.18, 1.6);
+    // Very compact hearth collider so creatures move freely around the town square
+    registerStructureCollider(`hearth_${Math.round(lx)}_${Math.round(lz)}`, lx, lz, 0.56, 0.56, 1.5);
 
     if (!opts.isSoftwareGl && !fireLight) {
       fireLight = new THREE.PointLight('#fb923c', 3.4, 34, 1.35);
@@ -747,7 +758,7 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
         house.add(log);
       }
 
-      registerStructureCollider(`hut_${Math.round(lx)}_${Math.round(lz)}`, lx, lz, size * 1.05, size * 1.05, wallH + 1.2, yawToCenter);
+      registerStructureCollider(`hut_${Math.round(lx)}_${Math.round(lz)}`, lx, lz, size * 0.52, size * 0.52, wallH + 1.1, yawToCenter);
     } else if (style === 'medieval_wood' || style === 'medieval_stone') {
       const w = size * 1.75;
       const d = size * 1.55;
@@ -850,8 +861,8 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
         `house_${Math.round(lx)}_${Math.round(lz)}`,
         lx,
         lz,
-        w * 0.52 + 0.12,
-        d * 0.52 + 0.12,
+        w * 0.3,
+        d * 0.3,
         wallH + roofH,
         yawToCenter
       );
@@ -879,8 +890,8 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
         `scifi_${Math.round(lx)}_${Math.round(lz)}`,
         lx,
         lz,
-        w * 0.54,
-        w * 0.54,
+        w * 0.3,
+        w * 0.3,
         wallH + 1.0,
         yawToCenter
       );
@@ -1080,25 +1091,26 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
     wallDepth: number,
     rampMat: THREE.Material
   ) => {
-    const rampLen = Math.max(3.2, wallHeight * 1.38);
-    const rampWidth = 2.05;
-    const radialCenter = wallRadius - wallDepth * 0.44 - rampLen * 0.5;
-    const lx = Math.cos(angle) * radialCenter;
-    const lz = Math.sin(angle) * radialCenter;
-    const yaw = -angle + Math.PI / 2;
+    const { rampLen, rampWidth, lx, lz, yaw } = computeInteriorRampGeometry(
+      wallRadius,
+      wallHeight,
+      wallDepth,
+      angle
+    );
     const gy = localGroundY(lx, lz);
 
     const stairHolder = new THREE.Group();
     stairHolder.position.set(lx, gy, lz);
     stairHolder.rotation.y = yaw;
 
-    const stepCount = 7;
-    const stepDepth = rampLen / stepCount;
+    const stepCount = 8;
+    const climbLen = Math.max(2.4, rampLen - 1.05);
+    const stepDepth = climbLen / stepCount;
     for (let s = 0; s < stepCount; s++) {
       const frac = (s + 1) / stepCount;
       const sh = wallHeight * frac;
       const stepMesh = new THREE.Mesh(
-        trackGeo(new THREE.BoxGeometry(rampWidth, sh, stepDepth + 0.06)),
+        trackGeo(new THREE.BoxGeometry(rampWidth, sh, stepDepth + 0.08)),
         rampMat
       );
       stepMesh.position.set(0, sh * 0.5, -rampLen * 0.5 + stepDepth * (s + 0.5));
@@ -1107,14 +1119,24 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
       stairHolder.add(stepMesh);
     }
 
-    const slopeAngle = Math.atan2(wallHeight, rampLen);
-    const railLen = Math.hypot(rampLen, wallHeight);
+    // Solid flush top landing bridging seamlessly into the rampart walkway deck
+    const topLanding = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(rampWidth + 0.16, wallHeight, 1.15)),
+      rampMat
+    );
+    topLanding.position.set(0, wallHeight * 0.5, rampLen * 0.5 - 0.52);
+    topLanding.castShadow = true;
+    topLanding.receiveShadow = true;
+    stairHolder.add(topLanding);
+
+    const slopeAngle = Math.atan2(wallHeight, climbLen);
+    const railLen = Math.hypot(climbLen, wallHeight);
     for (const side of [-1, 1]) {
       const rail = new THREE.Mesh(
         trackGeo(new THREE.BoxGeometry(0.14, 0.22, railLen)),
         era >= 5 ? techGlowMat : era >= 3 ? darkStoneMat : beamMat
       );
-      rail.position.set(side * (rampWidth * 0.48), wallHeight * 0.5 + 0.42, 0);
+      rail.position.set(side * (rampWidth * 0.48), wallHeight * 0.5 + 0.42, -0.48);
       rail.rotation.x = -slopeAngle;
       stairHolder.add(rail);
     }
@@ -1126,8 +1148,8 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
       ownerId: opts.ownerId,
       centerX: opts.centerX + lx * sc,
       centerZ: opts.centerZ + lz * sc,
-      halfWidth: (rampWidth * 0.5) * sc,
-      halfDepth: (rampLen * 0.5) * sc,
+      halfWidth: (rampWidth * 0.54) * sc,
+      halfDepth: (rampLen * 0.5 + 0.25) * sc,
       yaw,
       hp: 9999,
       maxHp: 9999,
@@ -1273,23 +1295,17 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
       jumpable,
       hasSpikes,
     } = spec;
-    const gateIdx = Math.floor(segCount / 2); // Facing -X (west/front)
-    const exactChord = 2 * (wallR + wallDepth * 0.46) * Math.tan(Math.PI / segCount);
-    const segWidth = exactChord + 0.42;
-    const gateWidth = exactChord + 0.16;
+    const { gateIdx, gateWidth, segments } = computeCircularRingLayout(wallR, segCount, wallDepth);
 
-    for (let i = 0; i < segCount; i++) {
-      const a = (i / segCount) * Math.PI * 2;
-      const wx = Math.cos(a) * wallR;
-      const wz = Math.sin(a) * wallR;
-      const yaw = -a + Math.PI / 2;
-      const isGateSeg = i === gateIdx;
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      const { wx, wz, yaw, isGate: isGateSeg, width } = seg;
       registerSolidWall(
         isGateSeg ? 'gate_w' : `${prefix}_${i}`,
         wx,
         wz,
-        isGateSeg ? gateWidth : segWidth,
-        isGateSeg ? wallHeight + 0.25 : wallHeight,
+        width,
+        isGateSeg ? wallHeight + 0.35 : wallHeight,
         isGateSeg ? Math.min(wallDepth, 0.95) : wallDepth,
         yaw,
         isGateSeg ? gateHp : wallHp,
@@ -1300,16 +1316,104 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
         isGateSeg ? false : walkableTop,
         isGateSeg ? false : hasSpikes
       );
+      if (isGateSeg) {
+        // Prominent flanking gatehouse pillars + glowing lanterns/banners so the wide West Gate is effortless to spot!
+        const gyGate = localGroundY(wx, wz);
+        const gateMarkers = new THREE.Group();
+        gateMarkers.position.set(wx, gyGate, wz);
+        gateMarkers.rotation.y = yaw;
+        const pillarH = Math.max(2.3, wallHeight + 1.25);
+        const pillarMat = era >= 5 ? scifiMat : era >= 2 ? darkStoneMat : beamMat;
+        for (const side of [-1, 1]) {
+          const px = side * (gateWidth * 0.5 + 0.22);
+          const pillar = new THREE.Mesh(
+            trackGeo(new THREE.BoxGeometry(0.68, pillarH, Math.max(0.85, wallDepth * 0.92))),
+            pillarMat
+          );
+          pillar.position.set(px, pillarH * 0.5, 0);
+          pillar.castShadow = true;
+          pillar.receiveShadow = true;
+          gateMarkers.add(pillar);
+
+          const beacon = new THREE.Mesh(
+            trackGeo(new THREE.SphereGeometry(0.28, 8, 6)),
+            era >= 5 ? techGlowMat : fireMidMat
+          );
+          beacon.position.set(px, pillarH + 0.28, 0.14);
+          gateMarkers.add(beacon);
+
+          const flagMesh = new THREE.Mesh(
+            trackGeo(new THREE.PlaneGeometry(0.7, 1.35)),
+            side < 0 ? bannerPrimaryMat : bannerSecondaryMat
+          );
+          flagMesh.position.set(px, pillarH * 0.65, Math.max(0.55, wallDepth * 0.52));
+          gateMarkers.add(flagMesh);
+          banners.push({ mesh: flagMesh, baseRotY: 0 });
+        }
+        // Overhead wooden/stone archway beam marking the huge gate entrance
+        const archBeam = new THREE.Mesh(
+          trackGeo(new THREE.BoxGeometry(gateWidth + 0.9, 0.34, 0.52)),
+          pillarMat
+        );
+        archBeam.position.set(0, Math.max(2.4, wallHeight + 0.85), 0);
+        gateMarkers.add(archBeam);
+        group.add(gateMarkers);
+
+        if (walkableTop) {
+          // Walkable overhead gatehouse bridge spanning the WIDE West Gate so the 360° rampart ring has ZERO holes!
+          const bridge = new THREE.Group();
+          bridge.position.set(wx, gyGate + wallHeight, wz);
+          bridge.rotation.y = yaw;
+
+          const bridgeDeck = new THREE.Mesh(
+            trackGeo(new THREE.BoxGeometry(gateWidth + 0.68, 0.28, Math.max(wallDepth * 1.08, 1.85))),
+            era >= 5 ? scifiMat : era >= 3 ? darkStoneMat : beamMat
+          );
+          bridgeDeck.position.y = -0.08;
+          bridgeDeck.castShadow = true;
+          bridgeDeck.receiveShadow = true;
+          bridge.add(bridgeDeck);
+
+          const bridgeParapet = new THREE.Mesh(
+            trackGeo(new THREE.BoxGeometry(gateWidth + 0.6, 0.48, Math.max(0.26, wallDepth * 0.18))),
+            era >= 5 ? techGlowMat : wallMat
+          );
+          bridgeParapet.position.set(0, 0.26, wallDepth * 0.44);
+          bridge.add(bridgeParapet);
+          group.add(bridge);
+
+          wallEntries.push({
+            collider: {
+              id: `${opts.ownerId}_gate_bridge`,
+              ownerId: opts.ownerId,
+              centerX: opts.centerX + wx * sc,
+              centerZ: opts.centerZ + wz * sc,
+              halfWidth: (gateWidth * 0.56 + 0.48) * sc,
+              halfDepth: (wallDepth * 0.65 + 0.62) * sc,
+              yaw,
+              hp: 9999,
+              maxHp: 9999,
+              isGate: false,
+              isOpen: false,
+              destroyed: false,
+              wallHeight: wallHeight * sc,
+              walkableTop: true,
+              isGateBridge: true,
+              eraIndex: era,
+            },
+            mesh: bridge,
+            baseY: bridge.position.y,
+            shakeTimer: 0,
+          });
+        }
+      }
     }
 
     if (walkableTop && spec.rampCount > 0) {
       const rampMat = era >= 5 ? scifiMat : era >= 3 ? stoneMat : woodMat;
-      for (let r = 0; r < spec.rampCount; r++) {
-        const baseOffset = spec.rampCount === 2 ? Math.PI * 0.5 : 0;
-        const a = baseOffset + (r / spec.rampCount) * Math.PI * 2;
-        const normalizedA = ((a % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
-        const safeA = Math.abs(normalizedA - Math.PI) < 0.35 ? normalizedA + 0.55 : normalizedA;
-        registerInteriorRamp(`ramp_${r}`, wallR, safeA, wallHeight, wallDepth, rampMat);
+      const rampAngles = computeRampSegmentAngles(segCount, gateIdx, spec.rampCount);
+      for (let r = 0; r < rampAngles.length; r++) {
+        registerInteriorRamp(`ramp_${r}`, wallR, rampAngles[r], wallHeight, wallDepth, rampMat);
       }
     }
 
@@ -1336,10 +1440,11 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
     width: number,
     height: number,
     depth: number,
-    hp: number,
+    _legacyHp: number,
     wallMat: THREE.Material
   ) => {
-    const scaledHp = Math.round(hp * subHpMult);
+    // Strong main building scaling: 800 HP at Level 0, +150 HP on every upgrade level!
+    const scaledHp = computeMainBuildingMaxHp(era, subStage);
     const gy = localGroundY(lx, lz);
     const holder = new THREE.Group();
     holder.position.set(lx, gy + height * 0.5 + 0.3, lz);
@@ -1515,14 +1620,50 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
       group.add(egg);
     }
 
-    const pole = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.18, 0.28, 4.6, 8)), woodMat);
-    pole.position.set(2.9, localGroundY(2.9, -1.5) + 2.25, -1.5);
-    pole.castShadow = true;
-    group.add(pole);
+    const nestTotemHolder = new THREE.Group();
+    const poleY = localGroundY(2.9, -1.5);
+    nestTotemHolder.position.set(2.9, poleY, -1.5);
 
-    crystalMesh = new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.42, 0)), techGlowMat);
-    crystalMesh.position.set(2.9, localGroundY(2.9, -1.5) + 4.75, -1.5);
-    group.add(crystalMesh);
+    const poleBase = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.55, 0.72, 0.65, 8)), darkStoneMat);
+    poleBase.position.y = 0.32;
+    poleBase.castShadow = true;
+    nestTotemHolder.add(poleBase);
+
+    const pole = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.22, 0.34, 4.6, 8)), woodMat);
+    pole.position.y = 2.3;
+    pole.castShadow = true;
+    nestTotemHolder.add(pole);
+
+    crystalMesh = new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.46, 0)), techGlowMat);
+    crystalMesh.position.y = 4.8;
+    nestTotemHolder.add(crystalMesh);
+    group.add(nestTotemHolder);
+
+    // Era 0 Main Building (Nest Core Totem): starts strong at 800 HP (950 HP at Era 0★)!
+    const era0MainHp = computeMainBuildingMaxHp(0, subStage);
+    wallEntries.push({
+      collider: {
+        id: `${opts.ownerId}_main_hall`,
+        ownerId: opts.ownerId,
+        centerX: opts.centerX + 2.9 * sc,
+        centerZ: opts.centerZ + -1.5 * sc,
+        halfWidth: 0.78 * sc,
+        halfDepth: 0.78 * sc,
+        yaw: 0,
+        hp: era0MainHp,
+        maxHp: era0MainHp,
+        isGate: false,
+        isOpen: false,
+        destroyed: false,
+        isMainHall: true,
+        wallHeight: 4.8 * sc,
+        jumpable: false,
+        eraIndex: 0,
+      },
+      mesh: nestTotemHolder,
+      baseY: nestTotemHolder.position.y,
+      shakeTimer: 0,
+    });
 
     buildCircularWallRing(ringSpec, darkWoodMat, woodMat, false, 'brush');
   }
@@ -1600,7 +1741,7 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
     const brazier = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.45, 8, 7)), fireMidMat);
     brazier.position.set(tx, ty + 5.72, tz);
     group.add(brazier);
-    registerStructureCollider('watchtower', tx, tz, 1.05, 1.05, 5.6);
+    registerStructureCollider('watchtower', tx, tz, 0.55, 0.55, 5.6);
 
     addFlag(-wallR, 2.5, 5.2);
     addFlag(-wallR, -2.5, 5.2, true);
@@ -1811,32 +1952,49 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
     group.add(beacon);
   }
 
-  const damageWall = (wallId: string, dmg: number) => {
+  const syncWallVisual = (wallId: string) => {
     const entry = wallEntries.find((w) => w.collider.id === wallId);
-    if (!entry || entry.collider.destroyed || entry.collider.isStructure) return null;
-
-    entry.collider.hp = Math.max(0, entry.collider.hp - dmg);
-    entry.shakeTimer = 0.22;
-
-    const ratio = entry.collider.hp / entry.collider.maxHp;
+    if (!entry || entry.collider.isStructure) return;
+    const ratio = Math.max(0, Math.min(1, entry.collider.hp / Math.max(1, entry.collider.maxHp)));
+    const rebuildFrac = entry.collider.destroyed
+      ? Math.max(0, Math.min(1, (entry.collider.destroyedElapsed ?? 0) / 180))
+      : 1;
+    const colorRatio = entry.collider.destroyed ? rebuildFrac * 0.65 : ratio;
     entry.mesh.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
         const m = (obj as THREE.Mesh).material as THREE.MeshStandardMaterial;
         if (m && m.color) {
           m.color.setRGB(
-            0.45 + ratio * 0.55,
-            0.35 + ratio * 0.65,
-            0.35 + ratio * 0.65
+            0.45 + colorRatio * 0.55,
+            0.35 + colorRatio * 0.65,
+            0.35 + colorRatio * 0.65
           );
         }
       }
     });
+    if (entry.collider.destroyed) {
+      const sy = 0.16 + rebuildFrac * 0.62;
+      entry.mesh.scale.set(0.95 + rebuildFrac * 0.04, sy, 0.95 + rebuildFrac * 0.04);
+      entry.mesh.position.y = entry.baseY - 1.25 * (1 - rebuildFrac * 0.72);
+    } else {
+      entry.mesh.scale.set(1, 1, 1);
+      entry.mesh.position.y = entry.baseY;
+    }
+  };
+
+  const damageWall = (wallId: string, dmg: number) => {
+    const entry = wallEntries.find((w) => w.collider.id === wallId);
+    if (!entry || entry.collider.destroyed || entry.collider.isStructure) return null;
+
+    entry.collider.hp = Math.max(0, entry.collider.hp - dmg);
+    entry.collider.timeSinceDamaged = 0;
+    entry.shakeTimer = 0.22;
 
     if (entry.collider.hp <= 0) {
       entry.collider.destroyed = true;
-      entry.mesh.scale.set(0.95, 0.16, 0.95);
-      entry.mesh.position.y = entry.baseY - 1.25;
+      entry.collider.destroyedElapsed = 0;
     }
+    syncWallVisual(wallId);
 
     return {
       destroyed: entry.collider.destroyed,
@@ -1853,13 +2011,32 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
   };
 
   let targetGateOpen = false;
-  const setGateOpen = (open: boolean) => {
-    targetGateOpen = open;
+  const applyGateMeshVisual = (open: boolean) => {
     for (const gm of gateMeshes) {
-      if (!gm.collider.destroyed) {
-        gm.collider.isOpen = open;
+      if (gm.collider.destroyed) {
+        gm.mesh.visible = false;
+        continue;
+      }
+      gm.collider.isOpen = open;
+      if (open) {
+        // Owner's gate stays wide open with zero floating crossbar across the passage
+        gm.mesh.visible = false;
+      } else {
+        gm.mesh.visible = true;
+        gm.mesh.scale.y = 1.0;
+        gm.mesh.position.y = gm.closedY;
       }
     }
+  };
+  const setGateOpen = (open: boolean) => {
+    if (targetGateOpen === open) {
+      for (const gm of gateMeshes) {
+        if (!gm.collider.destroyed) gm.collider.isOpen = open;
+      }
+      return;
+    }
+    targetGateOpen = open;
+    applyGateMeshVisual(open);
   };
 
   const update = (elapsed: number, isNight: boolean, dt = 0.016) => {
@@ -1896,15 +2073,7 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
       spaceportRing.rotation.z = elapsed * 0.6;
     }
 
-    for (const gm of gateMeshes) {
-      if (gm.collider.destroyed) continue;
-      const halfH = (gm.collider.wallHeight ?? 2.6) * 0.5;
-      const desiredScaleY = targetGateOpen ? 0.14 : 1.0;
-      const desiredY = targetGateOpen ? gm.closedY + halfH * 0.86 : gm.closedY;
-      const alpha = Math.min(1, dt * 7);
-      gm.mesh.scale.y = THREE.MathUtils.lerp(gm.mesh.scale.y, desiredScaleY, alpha);
-      gm.mesh.position.y = THREE.MathUtils.lerp(gm.mesh.position.y, desiredY, alpha);
-    }
+    applyGateMeshVisual(targetGateOpen);
 
     for (const we of wallEntries) {
       if (we.collider.isStructure) continue;
@@ -1937,6 +2106,7 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
     walls: wallEntries.map((w) => w.collider),
     damageWall,
     setGateOpen,
+    syncWallVisual,
     update,
     dispose,
   };

@@ -60,9 +60,10 @@ export const ERAS_CATALOG: EraDefinition[] = [
     subStageResources: { wood: 9, stone: 4, ore: 0 },
     subStagePaths: [
       { id: 'lvl', label: 'Опыт (Ур. 2+)', minLevel: 2 },
-      { id: 'pack', label: 'Стая (2+ бойца)', minSquadCount: 2 },
-      { id: 'phys', label: 'Сила (Телосл. 13+)', minPhysique: 13 },
+      { id: 'phys', label: 'Сила (Телосл. 12+)', minPhysique: 12 },
       { id: 'mind', label: 'Разум (Интеллект 8+)', minIntellect: 8 },
+      { id: 'agi', label: 'Ловкость (12+)', minAgility: 12 },
+      { id: 'leader', label: 'Лидерство (6+)', minLeadership: 6 },
     ],
     requirements: {
       intellect: 0,
@@ -91,9 +92,10 @@ export const ERAS_CATALOG: EraDefinition[] = [
     subStageResources: { wood: 16, stone: 7, ore: 2 },
     subStagePaths: [
       { id: 'lvl', label: 'Опыт (Ур. 3+)', minLevel: 3 },
-      { id: 'pack', label: 'Стая (2+ бойца)', minSquadCount: 2 },
-      { id: 'phys', label: 'Сила (Телосл. 15+)', minPhysique: 15 },
-      { id: 'agi', label: 'Ловкость (16+)', minAgility: 16 },
+      { id: 'pack', label: 'Полководец (1+ боец)', minSquadCount: 1 },
+      { id: 'phys', label: 'Сила (Телосл. 14+)', minPhysique: 14 },
+      { id: 'mind', label: 'Разум (Интеллект 10+)', minIntellect: 10 },
+      { id: 'agi', label: 'Ловкость (14+)', minAgility: 14 },
     ],
     requirements: {
       intellect: 9,
@@ -102,9 +104,10 @@ export const ERAS_CATALOG: EraDefinition[] = [
     },
     advancePaths: [
       { id: 'pack_exp', label: 'Опыт вожака (Ур. 2+)', minLevel: 2 },
-      { id: 'pack_leader', label: 'Размер стаи (2+ бойца)', minSquadCount: 2 },
-      { id: 'phys', label: 'Телосложение (14+)', minPhysique: 14 },
+      { id: 'phys', label: 'Телосложение (13+)', minPhysique: 13 },
       { id: 'mind', label: 'Интеллект (9+)', minIntellect: 9 },
+      { id: 'agi', label: 'Ловкость (13+)', minAgility: 13 },
+      { id: 'leader', label: 'Лидерство (7+)', minLeadership: 7 },
     ],
     unlockedMeleeWeaponId: 'melee_stick',
     unlockedRangedWeaponId: 'ranged_javelin',
@@ -126,9 +129,10 @@ export const ERAS_CATALOG: EraDefinition[] = [
     subStageResources: { wood: 24, stone: 11, ore: 6 },
     subStagePaths: [
       { id: 'lvl', label: 'Опыт (Ур. 4+)', minLevel: 4 },
-      { id: 'pack', label: 'Стая (3+ бойца)', minSquadCount: 3 },
-      { id: 'phys', label: 'Сила (Телосл. 17+)', minPhysique: 17 },
+      { id: 'pack', label: 'Стая (2+ бойца)', minSquadCount: 2 },
+      { id: 'phys', label: 'Сила (Телосл. 16+)', minPhysique: 16 },
       { id: 'mind', label: 'Разум (Интеллект 13+)', minIntellect: 13 },
+      { id: 'agi', label: 'Ловкость (16+)', minAgility: 16 },
     ],
     requirements: {
       intellect: 11,
@@ -137,9 +141,10 @@ export const ERAS_CATALOG: EraDefinition[] = [
     },
     advancePaths: [
       { id: 'lvl', label: 'Опыт вожака (Ур. 3+)', minLevel: 3 },
-      { id: 'pack', label: 'Войско (3+ бойца)', minSquadCount: 3 },
-      { id: 'strength', label: 'Телосложение (16+)', minPhysique: 16 },
+      { id: 'pack', label: 'Полководец (1+ боец)', minSquadCount: 1 },
+      { id: 'strength', label: 'Телосложение (15+)', minPhysique: 15 },
       { id: 'mind', label: 'Интеллект (11+)', minIntellect: 11 },
+      { id: 'leader', label: 'Лидерство (8+)', minLeadership: 8 },
     ],
     unlockedMeleeWeaponId: 'melee_spear',
     unlockedRangedWeaponId: 'ranged_bow',
@@ -162,6 +167,7 @@ export const ERAS_CATALOG: EraDefinition[] = [
     subStagePaths: [
       { id: 'lvl', label: 'Опыт (Ур. 7+)', minLevel: 7 },
       { id: 'pack', label: 'Войско (4+ бойца)', minSquadCount: 4 },
+      { id: 'phys', label: 'Сила (Телосл. 20+)', minPhysique: 20 },
       { id: 'leader', label: 'Лидерство (11+)', minLeadership: 11 },
       { id: 'mind', label: 'Разум (Интеллект 19+)', minIntellect: 19 },
     ],
@@ -172,9 +178,10 @@ export const ERAS_CATALOG: EraDefinition[] = [
     },
     advancePaths: [
       { id: 'lvl', label: 'Опыт (Ур. 6+)', minLevel: 6 },
-      { id: 'pack', label: 'Войско (4+ бойца)', minSquadCount: 4 },
-      { id: 'strength', label: 'Телосложение (20+)', minPhysique: 20 },
+      { id: 'pack', label: 'Войско (3+ бойца)', minSquadCount: 3 },
+      { id: 'strength', label: 'Телосложение (18+)', minPhysique: 18 },
       { id: 'mind', label: 'Интеллект (17+)', minIntellect: 17 },
+      { id: 'leader', label: 'Лидерство (10+)', minLeadership: 10 },
     ],
     unlockedMeleeWeaponId: 'melee_sword',
     unlockedRangedWeaponId: 'ranged_crossbow',
@@ -197,6 +204,7 @@ export const ERAS_CATALOG: EraDefinition[] = [
     subStagePaths: [
       { id: 'lvl', label: 'Опыт (Ур. 9+)', minLevel: 9 },
       { id: 'pack', label: 'Армия (5+ бойцов)', minSquadCount: 5 },
+      { id: 'phys', label: 'Сила (Телосл. 24+)', minPhysique: 24 },
       { id: 'leader', label: 'Лидерство (15+)', minLeadership: 15 },
       { id: 'mind', label: 'Наука (Интеллект 25+)', minIntellect: 25 },
     ],
@@ -208,6 +216,7 @@ export const ERAS_CATALOG: EraDefinition[] = [
     advancePaths: [
       { id: 'lvl', label: 'Опыт (Ур. 8+)', minLevel: 8 },
       { id: 'pack', label: 'Армия (5+ бойцов)', minSquadCount: 5 },
+      { id: 'strength', label: 'Телосложение (22+)', minPhysique: 22 },
       { id: 'leader', label: 'Лидерство (13+)', minLeadership: 13 },
       { id: 'mind', label: 'Интеллект (22+)', minIntellect: 22 },
     ],
@@ -232,6 +241,7 @@ export const ERAS_CATALOG: EraDefinition[] = [
     subStagePaths: [
       { id: 'lvl', label: 'Опыт (Ур. 12+)', minLevel: 12 },
       { id: 'pack', label: 'Империя (6+ бойцов)', minSquadCount: 6 },
+      { id: 'phys', label: 'Сила (Телосл. 28+)', minPhysique: 28 },
       { id: 'leader', label: 'Лидерство (19+)', minLeadership: 19 },
       { id: 'mind', label: 'Технологии (Интеллект 32+)', minIntellect: 32 },
     ],
@@ -243,6 +253,7 @@ export const ERAS_CATALOG: EraDefinition[] = [
     advancePaths: [
       { id: 'lvl', label: 'Опыт (Ур. 10+)', minLevel: 10 },
       { id: 'pack', label: 'Армия (6+ бойцов)', minSquadCount: 6 },
+      { id: 'strength', label: 'Телосложение (26+)', minPhysique: 26 },
       { id: 'leader', label: 'Лидерство (17+)', minLeadership: 17 },
       { id: 'mind', label: 'Интеллект (28+)', minIntellect: 28 },
     ],
@@ -338,15 +349,8 @@ export function canAdvanceEra(
   const targetEraDef = isSubStageStep ? curDef : ERAS_CATALOG[currentEra + 1];
   const reqRes = isSubStageStep ? curDef.subStageResources : targetEraDef.requirements.resources;
   const rawPaths = isSubStageStep ? curDef.subStagePaths : targetEraDef.advancePaths;
-  // Era 0-2: 1 task for Stage II, 2 tasks for Era advance; Era 3+: steeper (2 tasks for Stage II, 3 tasks for Era advance!)
-  const targetIndex = targetEraDef.index;
-  const requiredPathsCount = isSubStageStep
-    ? targetIndex >= 3
-      ? Math.min(2, rawPaths.length)
-      : 1
-    : targetIndex >= 3
-      ? Math.min(3, rawPaths.length)
-      : Math.min(2, rawPaths.length);
+  // Every progression stage offers 5 achievable quests; player completes ANY 3 of 5 + resources to advance!
+  const requiredPathsCount = Math.min(3, rawPaths.length);
 
   const effInt = intellect + techBonus;
   const squadCount = extra?.squadCount ?? 1;
@@ -419,4 +423,39 @@ export function canAdvanceEra(
     pathOptions,
   };
 }
+
+export interface EraResearchState {
+  actionKind: 'substage' | 'next_era';
+  targetEra: EraIndex;
+  targetSubStage: EraSubStage;
+  targetTitle: string;
+  totalSeconds: number;
+  remainingSeconds: number;
+}
+
+/**
+ * Era transition research time:
+ * - Era 1: 60s (1 min)
+ * - Each subsequent era: +30s (Era 2 = 90s, Era 3 = 120s, Era 4 = 150s, Era 5 = 180s)
+ * - Sub-stage fortification (Этап II): 30s + era * 15s (prevents instant back-to-back era jumping)
+ */
+export function getEraTransitionDurationSeconds(
+  targetEra: EraIndex,
+  actionKind: 'substage' | 'next_era' = 'next_era'
+): number {
+  if (actionKind === 'next_era') {
+    const eraNum = Math.max(1, Math.min(5, Math.floor(targetEra)));
+    return 60 + (eraNum - 1) * 30;
+  }
+  const eraNum = Math.max(0, Math.min(5, Math.floor(targetEra)));
+  return 30 + eraNum * 15;
+}
+
+export function formatDurationMMSS(seconds: number): string {
+  const s = Math.max(0, Math.ceil(seconds));
+  const mins = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
+
 

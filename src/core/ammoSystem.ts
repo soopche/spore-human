@@ -30,7 +30,7 @@ export const AMMO_RULES: Record<AmmoType, AmmoRule> = {
     type: 'stones',
     name: 'Камни',
     shortName: 'Камни',
-    icon: '🪨',
+    icon: 'stone',
     source: 'world_stone',
     maxStack: 40,
     initialAmount: 8,
@@ -45,7 +45,7 @@ export const AMMO_RULES: Record<AmmoType, AmmoRule> = {
     type: 'javelins',
     name: 'Дротики',
     shortName: 'Дротики',
-    icon: '🔱',
+    icon: 'bow',
     source: 'wood',
     maxStack: 36,
     initialAmount: 10,
@@ -55,13 +55,13 @@ export const AMMO_RULES: Record<AmmoType, AmmoRule> = {
     baseCostStone: 0,
     baseCostOre: 0,
     baseCostPearls: 0,
-    outOfAmmoHint: 'Дротики закончились! Смастерите из дерева (🪵) или пополните на базе.',
+    outOfAmmoHint: 'Дротики закончились! Смастерите из дерева или пополните на базе.',
   },
   arrows: {
     type: 'arrows',
     name: 'Стрелы',
     shortName: 'Стрелы',
-    icon: '🏹',
+    icon: 'bow',
     source: 'wood',
     maxStack: 50,
     initialAmount: 14,
@@ -71,13 +71,13 @@ export const AMMO_RULES: Record<AmmoType, AmmoRule> = {
     baseCostStone: 0,
     baseCostOre: 0,
     baseCostPearls: 0,
-    outOfAmmoHint: 'Стрелы закончились! Смастерите из дерева (🪵) или пополните на базе.',
+    outOfAmmoHint: 'Стрелы закончились! Смастерите из дерева или пополните на базе.',
   },
   bolts: {
     type: 'bolts',
     name: 'Болты',
     shortName: 'Болты',
-    icon: '🎯',
+    icon: 'aim',
     source: 'base_only',
     maxStack: 45,
     initialAmount: 14,
@@ -92,7 +92,7 @@ export const AMMO_RULES: Record<AmmoType, AmmoRule> = {
     type: 'bullets',
     name: 'Пули',
     shortName: 'Пули',
-    icon: '🔫',
+    icon: 'aim',
     source: 'base_only',
     maxStack: 60,
     initialAmount: 16,
@@ -107,7 +107,7 @@ export const AMMO_RULES: Record<AmmoType, AmmoRule> = {
     type: 'plasma',
     name: 'Энергоячейки',
     shortName: 'Ячейки',
-    icon: '⚡',
+    icon: 'star',
     source: 'base_only',
     maxStack: 60,
     initialAmount: 18,
@@ -244,7 +244,7 @@ export function craftWoodAmmo(
       nextAmmo: ammo,
       nextWood: availableWood,
       added: 0,
-      message: `Недостаточно дерева (нужно 🪵1) для создания «${rule.name}».`,
+      message: `Недостаточно дерева (нужно 1 дер.) для создания «${rule.name}».`,
     };
   }
   const nextCount = Math.min(rule.maxStack, current + rule.craftPerWood);
@@ -310,10 +310,10 @@ export function resupplyAmmoAtBase(
     resources.pearls < rule.baseCostPearls
   ) {
     const parts: string[] = [];
-    if (rule.baseCostWood > 0) parts.push(`🪵${rule.baseCostWood}`);
-    if (rule.baseCostStone > 0) parts.push(`🪨${rule.baseCostStone}`);
-    if (rule.baseCostOre > 0) parts.push(`⛏️${rule.baseCostOre}`);
-    if (rule.baseCostPearls > 0) parts.push(`🦪${rule.baseCostPearls}`);
+    if (rule.baseCostWood > 0) parts.push(`${rule.baseCostWood} дер.`);
+    if (rule.baseCostStone > 0) parts.push(`${rule.baseCostStone} кам.`);
+    if (rule.baseCostOre > 0) parts.push(`${rule.baseCostOre} руды`);
+    if (rule.baseCostPearls > 0) parts.push(`${rule.baseCostPearls} жемч.`);
     return {
       ok: false,
       nextAmmo: ammo,

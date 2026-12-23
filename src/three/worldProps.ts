@@ -1,9 +1,11 @@
 import * as THREE from 'three';
 import {
+  MINI_LAKES,
   NEST_POS,
   SETTLEMENT_PADS,
   WATER_LEVEL,
   WORLD_PLAY_RADIUS,
+  findMiniLakeAt,
   getBiomeAt,
   groundHeightAt,
 } from './terrain';
@@ -51,6 +53,7 @@ export interface FishAgent {
   respawnTimer: number;
   scale: number;
   isDeepSea: boolean; // Giant deep-sea fish caught from Era 2+ boats!
+  lakeId?: string;    // Freshwater fish swimming inside one of the inland mini-lakes!
 }
 
 export interface WorldPropsBundle {
@@ -74,6 +77,7 @@ function isInsideSettlementClearance(x: number, z: number): boolean {
     const clearR = pad.flatRadius + 1.6;
     if (Math.hypot(x - pad.x, z - pad.z) < clearR) return true;
   }
+  if (findMiniLakeAt(x, z, 2.4)) return true;
   return false;
 }
 
@@ -345,30 +349,17 @@ export function buildWorldProps(opts?: { compact?: boolean; includeStaticNest?: 
   rockInst.computeBoundingSphere();
   group.add(rockInst);
 
-  // ---- 4. INSTANCED GROUND STONES (Abundant, Clearly Visible & Fast-Respawning!) ----
+  // ---- 4. INSTANCED GROUND STONES (Balanced — no longer flooding the map!) ----
   const stoneNodes: StoneNode[] = [];
   const curatedStones: [number, number][] = [
-    // Rich shore & outer-camp stone ring just outside the player's settlement plateau
-    [-1.5, -1.2],
-    [-2.0, -9.8],
-    [1.8, 12.2],
+    [-1.8, -9.8],
     [4.5, 16.8],
-    [11.5, 16.5],
     [22.5, 15.2],
-    [34.5, 11.5],
     [38.5, -1.5],
-    [37.2, -13.5],
     [29.0, -24.5],
-    [16.0, -28.0],
     [5.5, -24.2],
-    [2.5, -18.5],
-    [3.8, 5.5],
-    [13.5, 22.0],
-    [32.0, 20.5],
-    [44.5, -8.5],
-    [41.0, 6.2],
   ];
-  const stoneCount = compact ? 18 : 118;
+  const stoneCount = compact ? 8 : 36;
   const stoneGeo = new THREE.DodecahedronGeometry(0.38, 0);
   const stoneMat = new THREE.MeshStandardMaterial({ color: '#b4bcc8', roughness: 0.72, metalness: 0.06 });
   const stoneInst = new THREE.InstancedMesh(stoneGeo, stoneMat, stoneCount);
@@ -381,13 +372,12 @@ export function buildWorldProps(opts?: { compact?: boolean; includeStaticNest?: 
     if (i < curatedStones.length) {
       sx = curatedStones[i][0];
       sz = curatedStones[i][1];
-    } else if (i < 58) {
-      // Generous stone clusters along the beach & near plains/hills
-      sx = -2 + rand() * 54;
-      sz = (rand() - 0.5) * (compact ? 42 : 165);
+    } else if (i < 18) {
+      sx = 2 + rand() * 68;
+      sz = (rand() - 0.5) * (compact ? 44 : 185);
     } else {
-      sx = 18 + rand() * 190;
-      sz = (rand() - 0.5) * 290;
+      sx = 28 + rand() * 180;
+      sz = (rand() - 0.5) * 300;
     }
     const sy = groundHeightAt(sx, sz);
     if (sy < 0.05 || isInsideSettlementClearance(sx, sz)) {
@@ -419,39 +409,64 @@ export function buildWorldProps(opts?: { compact?: boolean; includeStaticNest?: 
   stoneInst.computeBoundingSphere();
   group.add(stoneInst);
 
-  // ---- 5. INSTANCED WOOD LOGS & MOUNTAIN ORE VEINS (Rebalanced vs Stone!) ----
+  // ---- 5. INSTANCED WOOD LOGS & ORE VEINS (Abundant Wood & Rich Ore Across Plains, Forest & Mountains!) ----
   const resourceNodes: ResourceNode[] = [];
   const woodCoords: [number, number][] = [
-    [12.5, 16.0],
-    [36.5, -14.5],
-    [38.5, -1.2],
+    [11.5, 15.5],
+    [18.0, 17.5],
     [25.5, 16.8],
+    [33.5, 12.0],
+    [38.5, -1.2],
+    [36.5, -14.5],
+    [28.0, -23.5],
     [21.0, -28.0],
+    [10.5, -24.5],
+    [4.0, -19.0],
+    [44.0, 5.5],
+    [42.0, -24.0],
+    [14.0, 24.5],
+    [30.5, 22.0],
   ];
   const oreCoords: [number, number][] = [
+    [15.5, 20.5],
+    [31.0, 18.5],
     [40.5, 8.5],
+    [42.5, -6.5],
     [46.5, -16.5],
+    [36.0, -26.5],
+    [24.0, -32.0],
     [54.0, 22.0],
+    [49.0, 14.0],
+    [58.0, -8.0],
+    [18.5, -26.5],
   ];
 
   if (!compact) {
-    // Rebalanced Forest wood spawns (less oversupply than before)
-    for (let i = 0; i < 32; i++) {
-      const wx = 24 + rand() * 185;
-      const wz = -180 + rand() * 220;
+    // Rich Wood spawns throughout forest & plains
+    let woodAttempts = 0;
+    while (woodCoords.length < 88 && woodAttempts < 950) {
+      woodAttempts++;
+      const wx = 12 + rand() * 205;
+      const wz = -195 + rand() * 365;
       if (isInsideSettlementClearance(wx, wz)) continue;
+      const wy = groundHeightAt(wx, wz);
+      if (wy < 0.25) continue;
       const b = getBiomeAt(wx, wz);
-      if (b === 'forest' || (b === 'plains' && rand() < 0.24)) {
+      if (b === 'forest' || (b === 'plains' && rand() < 0.52)) {
         woodCoords.push([wx, wz]);
       }
     }
-    // Rebalanced Mountain ore veins (rarer so ore doesn't flood 200+ in Era 2)
-    for (let i = 0; i < 28; i++) {
-      const ox = 62 + rand() * 150;
-      const oz = 28 + rand() * 160;
+    // Rich Ore veins across mountains, rocky hills & plains outcrops
+    let oreAttempts = 0;
+    while (oreCoords.length < 70 && oreAttempts < 950) {
+      oreAttempts++;
+      const ox = 22 + rand() * 195;
+      const oz = -165 + rand() * 340;
       if (isInsideSettlementClearance(ox, oz)) continue;
+      const oy = groundHeightAt(ox, oz);
+      if (oy < 0.45) continue;
       const b = getBiomeAt(ox, oz);
-      if (b === 'mountains' || (b === 'plains' && rand() < 0.14)) {
+      if (b === 'mountains' || (b === 'plains' && rand() < 0.36) || (b === 'forest' && rand() < 0.16)) {
         oreCoords.push([ox, oz]);
       }
     }
@@ -535,8 +550,66 @@ export function buildWorldProps(opts?: { compact?: boolean; includeStaticNest?: 
   oreCrystalInst.computeBoundingSphere();
   group.add(woodPileInst, oreRockInst, oreCrystalInst);
 
-  // ---- 6. INSTANCED SWIMMING FISH (Shallow Reef + Large Deep-Sea Fish!) ----
-  const fishCount = compact ? 20 : 88;
+  // ---- 5B. SCENIC INLAND MINI-LAKES (Drinkable Freshwater + Shoreline Reeds & Stones) ----
+  const lakeWaterMat = new THREE.MeshPhysicalMaterial({
+    color: '#14b8a6',
+    roughness: 0.16,
+    metalness: 0.06,
+    clearcoat: 0.65,
+    clearcoatRoughness: 0.14,
+    transparent: true,
+    opacity: 0.72,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const reedMat = new THREE.MeshStandardMaterial({ color: '#3f7d2f', roughness: 0.85 });
+  const lakeRimStoneMat = new THREE.MeshStandardMaterial({ color: '#8a857b', roughness: 0.92 });
+  const lakeDisposables: THREE.BufferGeometry[] = [];
+  const lakeFishTotal = compact ? 0 : MINI_LAKES.reduce((acc, l) => acc + l.fishCount, 0);
+
+  if (!compact) {
+    const reedGeo = new THREE.CylinderGeometry(0.04, 0.08, 1.35, 5);
+    const rimRockGeo = new THREE.DodecahedronGeometry(0.55, 0);
+    lakeDisposables.push(reedGeo, rimRockGeo);
+
+    for (const lake of MINI_LAKES) {
+      const discGeo = new THREE.CircleGeometry(lake.radius + 0.35, 28);
+      discGeo.rotateX(-Math.PI / 2);
+      lakeDisposables.push(discGeo);
+      const surface = new THREE.Mesh(discGeo, lakeWaterMat);
+      surface.position.set(lake.x, lake.waterY, lake.z);
+      surface.renderOrder = 2;
+      surface.name = `MiniLake_${lake.id}`;
+      group.add(surface);
+
+      // Decorative shoreline rocks & reeds marking fresh drinkable water
+      for (let r = 0; r < 10; r++) {
+        const ang = (r / 10) * Math.PI * 2 + (lake.x * 0.1);
+        const rr = lake.radius + 0.35 + (r % 3) * 0.4;
+        const rx = lake.x + Math.cos(ang) * rr;
+        const rz = lake.z + Math.sin(ang) * rr;
+        const ry = groundHeightAt(rx, rz);
+        if (r % 2 === 0) {
+          const rock = new THREE.Mesh(rimRockGeo, lakeRimStoneMat);
+          rock.position.set(rx, ry + 0.14, rz);
+          rock.scale.set(1.15, 0.58, 0.95);
+          rock.rotation.y = ang;
+          group.add(rock);
+        } else {
+          for (let k = -1; k <= 1; k++) {
+            const reed = new THREE.Mesh(reedGeo, reedMat);
+            reed.position.set(rx + k * 0.22, ry + 0.55, rz + (k === 0 ? 0.15 : -0.1));
+            reed.rotation.z = k * 0.14;
+            group.add(reed);
+          }
+        }
+      }
+    }
+  }
+
+  // ---- 6. INSTANCED SWIMMING FISH (Shallow Reef + Large Deep-Sea Fish + Inland Mini-Lake Fish!) ----
+  const seaFishCount = compact ? 20 : 88;
+  const fishCount = seaFishCount + lakeFishTotal;
   const fishBodyGeo = new THREE.SphereGeometry(0.24, 9, 7);
   fishBodyGeo.scale(0.65, 0.85, 1.65);
   const fishBodyMat = new THREE.MeshPhysicalMaterial({
@@ -554,8 +627,8 @@ export function buildWorldProps(opts?: { compact?: boolean; includeStaticNest?: 
   fishTailMesh.frustumCulled = false;
 
   const fishAgents: FishAgent[] = [];
-  for (let i = 0; i < fishCount; i++) {
-    const isDeepSea = !compact && i >= Math.floor(fishCount * 0.55);
+  for (let i = 0; i < seaFishCount; i++) {
+    const isDeepSea = !compact && i >= Math.floor(seaFishCount * 0.55);
     const fx = isDeepSea ? -48 - rand() * 155 : -3.5 - rand() * (compact ? 18 : 42);
     const fz = (rand() - 0.5) * (compact ? 26 : 340);
     const floor = groundHeightAt(fx, fz);
@@ -583,6 +656,38 @@ export function buildWorldProps(opts?: { compact?: boolean; includeStaticNest?: 
     fishMesh.setColorAt(i, tmpColor);
     fishTailMesh.setColorAt(i, tmpColor);
   }
+
+  // Spawn bright freshwater fish inside each inland mini-lake!
+  if (!compact) {
+    let idx = seaFishCount;
+    for (const lake of MINI_LAKES) {
+      for (let k = 0; k < lake.fishCount; k++) {
+        const ang = (k / lake.fishCount) * Math.PI * 2 + rand() * 0.6;
+        const rad = 1.6 + rand() * Math.max(1.2, lake.radius - 3.2);
+        const fx = lake.x + Math.cos(ang) * rad;
+        const fz = lake.z + Math.sin(ang) * rad;
+        const fy = lake.waterY - 0.36;
+        fishAgents.push({
+          index: idx,
+          x: fx,
+          y: fy,
+          z: fz,
+          angle: rand() * Math.PI * 2,
+          speed: 1.15 + rand() * 0.85,
+          turnTimer: 1.2 + rand() * 2.4,
+          alive: true,
+          respawnTimer: 0,
+          scale: 0.78 + rand() * 0.34,
+          isDeepSea: false,
+          lakeId: lake.id,
+        });
+        tmpColor.set(k % 2 === 0 ? '#fb923c' : '#38bdf8');
+        fishMesh.setColorAt(idx, tmpColor);
+        fishTailMesh.setColorAt(idx, tmpColor);
+        idx++;
+      }
+    }
+  }
   if (fishMesh.instanceColor) fishMesh.instanceColor.needsUpdate = true;
   if (fishTailMesh.instanceColor) fishTailMesh.instanceColor.needsUpdate = true;
   group.add(fishMesh, fishTailMesh);
@@ -601,14 +706,14 @@ export function buildWorldProps(opts?: { compact?: boolean; includeStaticNest?: 
 
   const markStoneCollected = (node: StoneNode) => {
     node.collected = true;
-    node.respawnTimer = 15;
+    node.respawnTimer = 26;
     stoneInst.setMatrixAt(node.instanceIndex, hiddenMat);
     stoneInst.instanceMatrix.needsUpdate = true;
   };
 
   const markResourceCollected = (node: ResourceNode) => {
     node.collected = true;
-    node.respawnTimer = node.kind === 'wood' ? 42 : 48;
+    node.respawnTimer = node.kind === 'wood' ? 24 : 28;
     if (node.kind === 'wood') {
       woodPileInst.setMatrixAt(node.instanceIndex, hiddenMat);
       woodPileInst.instanceMatrix.needsUpdate = true;
@@ -630,8 +735,19 @@ export function buildWorldProps(opts?: { compact?: boolean; includeStaticNest?: 
         f.respawnTimer -= dt;
         if (f.respawnTimer <= 0) {
           f.alive = true;
-          f.x = f.isDeepSea ? -55 - Math.random() * 110 : -7 - Math.random() * 24;
-          f.z = (Math.random() - 0.5) * 180;
+          if (f.lakeId) {
+            const lk = MINI_LAKES.find((l) => l.id === f.lakeId);
+            if (lk) {
+              const ang = Math.random() * Math.PI * 2;
+              const rad = 1.4 + Math.random() * Math.max(1.2, lk.radius - 3.4);
+              f.x = lk.x + Math.cos(ang) * rad;
+              f.z = lk.z + Math.sin(ang) * rad;
+              f.y = lk.waterY - 0.36;
+            }
+          } else {
+            f.x = f.isDeepSea ? -55 - Math.random() * 110 : -7 - Math.random() * 24;
+            f.z = (Math.random() - 0.5) * 180;
+          }
         } else {
           fishMesh.setMatrixAt(i, hiddenMat);
           fishTailMesh.setMatrixAt(i, hiddenMat);
@@ -656,19 +772,33 @@ export function buildWorldProps(opts?: { compact?: boolean; includeStaticNest?: 
 
       const nextX = f.x + Math.sin(f.angle) * f.speed * dt;
       const nextZ = f.z + Math.cos(f.angle) * f.speed * dt;
-      const nextFloor = groundHeightAt(nextX, nextZ);
 
-      if (
-        nextFloor > WATER_LEVEL - (f.isDeepSea ? 1.8 : 0.35) ||
-        nextX < -WORLD_PLAY_RADIUS + 20 ||
-        Math.abs(nextZ) > WORLD_PLAY_RADIUS - 20
-      ) {
-        f.angle += Math.PI * 0.72;
+      if (f.lakeId) {
+        const lk = MINI_LAKES.find((l) => l.id === f.lakeId);
+        if (lk) {
+          const distCenter = Math.hypot(nextX - lk.x, nextZ - lk.z);
+          if (distCenter > lk.radius - 1.7) {
+            f.angle = Math.atan2(lk.x - f.x, lk.z - f.z) + (Math.random() - 0.5) * 0.6;
+          } else {
+            f.x = nextX;
+            f.z = nextZ;
+            f.y = lk.waterY - 0.36;
+          }
+        }
       } else {
-        f.x = nextX;
-        f.z = nextZ;
-        const targetY = Math.min(WATER_LEVEL - 0.34, Math.max(nextFloor + 0.42, f.y));
-        f.y = THREE.MathUtils.lerp(f.y, targetY, 0.08);
+        const nextFloor = groundHeightAt(nextX, nextZ);
+        if (
+          nextFloor > WATER_LEVEL - (f.isDeepSea ? 1.8 : 0.35) ||
+          nextX < -WORLD_PLAY_RADIUS + 20 ||
+          Math.abs(nextZ) > WORLD_PLAY_RADIUS - 20
+        ) {
+          f.angle += Math.PI * 0.72;
+        } else {
+          f.x = nextX;
+          f.z = nextZ;
+          const targetY = Math.min(WATER_LEVEL - 0.34, Math.max(nextFloor + 0.42, f.y));
+          f.y = THREE.MathUtils.lerp(f.y, targetY, 0.08);
+        }
       }
 
       const wiggle = Math.sin(elapsed * 9.0 + i * 1.7) * 0.25;
@@ -784,6 +914,10 @@ export function buildWorldProps(opts?: { compact?: boolean; includeStaticNest?: 
     fishBodyGeo.dispose();
     fishTailGeo.dispose();
     fishBodyMat.dispose();
+    lakeWaterMat.dispose();
+    reedMat.dispose();
+    lakeRimStoneMat.dispose();
+    for (const lg of lakeDisposables) lg.dispose();
   };
 
   return {

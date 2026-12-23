@@ -34,12 +34,52 @@ export const SETTLEMENT_PADS: {
   blendWidth: number;
   targetY: number;
 }[] = [
-  { x: NEST_POS.x, z: NEST_POS.z, flatRadius: 20.5, blendWidth: 12.5, targetY: 2.75 },
-  { x: 46, z: 68, flatRadius: 18.5, blendWidth: 11.5, targetY: 3.15 },       // Янтарный Риф (Пляж/Залив)
-  { x: 118, z: 105, flatRadius: 19.0, blendWidth: 12.5, targetY: 11.2 },     // Багровый Клык (Скалы/Горы)
-  { x: 78, z: -112, flatRadius: 18.5, blendWidth: 11.5, targetY: 5.2 },      // Изумрудная Крона (Лес)
-  { x: 168, z: -12, flatRadius: 20.5, blendWidth: 12.5, targetY: 5.8 },      // Железный Бастион (Равнина)
+  { x: NEST_POS.x, z: NEST_POS.z, flatRadius: 27.0, blendWidth: 12.5, targetY: 2.75 },
+  { x: 46, z: 68, flatRadius: 26.0, blendWidth: 11.5, targetY: 3.15 },       // Янтарный Риф (Пляж/Залив)
+  { x: 118, z: 105, flatRadius: 26.5, blendWidth: 12.5, targetY: 11.2 },     // Багровый Клык (Скалы/Горы)
+  { x: 78, z: -112, flatRadius: 26.0, blendWidth: 11.5, targetY: 5.2 },      // Изумрудная Крона (Лес)
+  { x: 168, z: -12, flatRadius: 27.0, blendWidth: 12.5, targetY: 5.8 },      // Железный Бастион (Равнина)
 ];
+
+export interface MiniLakeSpec {
+  id: string;
+  name: string;
+  x: number;
+  z: number;
+  radius: number;
+  waterY: number;
+  depth: number;
+  fishCount: number;
+}
+
+// 5 scenic inland freshwater mini-lakes across the island (safely away from all 5 settlement pads & bosses!)
+export const MINI_LAKES: MiniLakeSpec[] = [
+  { id: 'lake_meadow', name: 'Озеро Луговое', x: 86, z: -16, radius: 9.8, waterY: 3.35, depth: 1.55, fishCount: 4 },
+  { id: 'lake_forest', name: 'Лесной Родник', x: 126, z: -68, radius: 9.2, waterY: 5.85, depth: 1.45, fishCount: 3 },
+  { id: 'lake_south', name: 'Изумрудный Пруд', x: 88, z: 44, radius: 9.5, waterY: 4.55, depth: 1.5, fishCount: 4 },
+  { id: 'lake_east', name: 'Степное Озеро', x: 158, z: 48, radius: 8.8, waterY: 4.95, depth: 1.4, fishCount: 3 },
+  { id: 'lake_north', name: 'Тихая Заводь', x: 46, z: -64, radius: 8.6, waterY: 3.75, depth: 1.4, fishCount: 3 },
+];
+
+export function findMiniLakeAt(x: number, z: number, extraShoreMargin = 0): MiniLakeSpec | null {
+  for (let i = 0; i < MINI_LAKES.length; i++) {
+    const lake = MINI_LAKES[i];
+    const r = lake.radius + extraShoreMargin;
+    const dx = x - lake.x;
+    const dz = z - lake.z;
+    if (dx * dx + dz * dz <= r * r) return lake;
+  }
+  return null;
+}
+
+/**
+ * Effective water surface height at (x, z): returns the inland mini-lake water surface if inside a lake,
+ * otherwise ocean WATER_LEVEL.
+ */
+export function getWaterSurfaceHeightAt(x: number, z: number): number {
+  const lake = findMiniLakeAt(x, z, 0.8);
+  return lake ? lake.waterY : WATER_LEVEL;
+}
 
 function shorelineX(z: number): number {
   return (
@@ -55,6 +95,9 @@ function shorelineX(z: number): number {
  * Pure biome classification for any world coordinate (used by terrain colors, props, fauna & Map!).
  */
 export function getBiomeAt(x: number, z: number): BiomeType {
+  const lake = findMiniLakeAt(x, z, -0.3);
+  if (lake) return 'shallow_water';
+
   const h = groundHeightAt(x, z);
   if (h < -2.2) return 'deep_water';
   if (h < -0.05) return 'shallow_water';
@@ -158,6 +201,28 @@ export function groundHeightAt(x: number, z: number): number {
     }
   }
 
+  // Gently carve depressed sandy basins for the 5 inland mini-lakes!
+  for (let i = 0; i < MINI_LAKES.length; i++) {
+    const lake = MINI_LAKES[i];
+    const dx = x - lake.x;
+    const dz = z - lake.z;
+    const bankOuterR = lake.radius + 5.2;
+    const d2 = dx * dx + dz * dz;
+    if (d2 < bankOuterR * bankOuterR) {
+      const d = Math.sqrt(d2);
+      const rimY = lake.waterY + 0.34;
+      if (d <= lake.radius) {
+        const frac = d / lake.radius; // 0 at center -> 1 at water's edge
+        const bowl = Math.cos(frac * Math.PI * 0.5);
+        h = lake.waterY - bowl * lake.depth;
+      } else {
+        const u = (d - lake.radius) / 5.2; // 0 at shoreline -> 1 at outer bank
+        const smooth = u * u * (3 - 2 * u);
+        h = rimY * (1 - smooth) + h * smooth;
+      }
+    }
+  }
+
   return h;
 }
 
@@ -219,6 +284,21 @@ export function buildTerrainMesh(isSoftwareGl = false): THREE.Mesh {
         if (y > 18.5) {
           tmp.lerp(snowPeak, THREE.MathUtils.clamp((y - 18.5) / 4.0, 0, 1) * 0.72);
         }
+      }
+    }
+
+    // Sandy-pebble shoreline & teal lakebed tint for inland mini-lakes
+    const nearLake = findMiniLakeAt(x, z, 3.2);
+    if (nearLake) {
+      const ld = Math.hypot(x - nearLake.x, z - nearLake.z);
+      if (ld < nearLake.radius * 0.82) {
+        tmp.copy(deepSand).lerp(wetSand, ld / (nearLake.radius * 0.82) * 0.65);
+      } else if (ld < nearLake.radius + 1.4) {
+        const t = THREE.MathUtils.clamp((ld - nearLake.radius * 0.82) / (nearLake.radius * 0.18 + 1.4), 0, 1);
+        tmp.copy(wetSand).lerp(drySand, t);
+      } else {
+        const t = THREE.MathUtils.clamp((ld - (nearLake.radius + 1.4)) / 1.8, 0, 1);
+        tmp.copy(drySand).lerp(tmp, t);
       }
     }
 

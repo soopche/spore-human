@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BossDefinition, BossRuntimeState } from '../core/bossSystem';
+import { BossDefinition, BossRuntimeState, getBossWorldBaseY } from '../core/bossSystem';
 import { createContactShadowTexture, createCreatureSkinTexture } from './glUtils';
 import { groundHeightAt, WATER_LEVEL } from './terrain';
 
@@ -450,11 +450,13 @@ export function buildBossRig(def: BossDefinition): BossRig {
       }
       root.visible = true;
       const gy = groundHeightAt(state.x, state.z);
-      const baseY = def.isAquatic
-        ? Math.max(gy + 0.9, WATER_LEVEL - 0.85)
-        : gy;
+      const baseY = getBossWorldBaseY(def, gy, WATER_LEVEL, state.sizeMult || 1);
       root.position.set(state.x, baseY, state.z);
       root.rotation.y = state.yaw;
+      const targetScale = def.scale * (state.sizeMult || 1);
+      if (Math.abs(root.scale.x - targetScale) > 0.005) {
+        root.scale.setScalar(targetScale);
+      }
 
       if (rig.hitFlash > 0) {
         rig.hitFlash = Math.max(0, rig.hitFlash - dt * 4);

@@ -14,6 +14,18 @@ export type SoundKind =
   | 'horn'
   | 'hurt';
 
+/**
+ * Computes smooth quadratic distance attenuation for 3D world audio.
+ * - Within `refDist` meters: full volume (1.0).
+ * - Beyond `maxDist` meters: completely silent (0.0).
+ */
+export function computeAudioDistanceGain(dist: number, maxDist = 28, refDist = 5.5): number {
+  if (!Number.isFinite(dist) || dist <= refDist) return 1;
+  if (dist >= maxDist || maxDist <= refDist) return 0;
+  const t = 1 - (dist - refDist) / (maxDist - refDist);
+  return Math.max(0, Math.min(1, t * t));
+}
+
 class ProceduralAudioEngine {
   private ctx: AudioContext | null = null;
   private muted = false;
@@ -49,11 +61,32 @@ class ProceduralAudioEngine {
     return this.ctx;
   }
 
-  public play(kind: SoundKind): void {
+  /**
+   * Plays a world-positioned sound attenuated by distance from the listener.
+   * Completely silent beyond `maxDist` meters so distant battles/gathering never spam the player's ears.
+   */
+  public playAt(
+    kind: SoundKind,
+    sourceX: number,
+    sourceZ: number,
+    listenerX: number,
+    listenerZ: number,
+    maxDist = 28,
+    refDist = 5.5
+  ): void {
+    const dist = Math.hypot(sourceX - listenerX, sourceZ - listenerZ);
+    const gain = computeAudioDistanceGain(dist, maxDist, refDist);
+    if (gain <= 0.025) return;
+    this.play(kind, gain);
+  }
+
+  public play(kind: SoundKind, volumeScale = 1): void {
+    if (volumeScale <= 0.02) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     const jitter = 0.94 + Math.random() * 0.12;
+    const volMult = Math.max(0.02, Math.min(1.2, volumeScale));
 
     const tone = (
       type: OscillatorType,
@@ -63,13 +96,14 @@ class ProceduralAudioEngine {
       vol: number,
       delay = 0
     ) => {
+      const scaledVol = Math.max(0.0002, vol * volMult);
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = type;
       osc.frequency.setValueAtTime(fStart * jitter, now + delay);
       osc.frequency.exponentialRampToValueAtTime(Math.max(30, fEnd * jitter), now + delay + dur);
       gain.gain.setValueAtTime(0.0001, now + delay);
-      gain.gain.linearRampToValueAtTime(vol, now + delay + Math.min(0.02, dur * 0.25));
+      gain.gain.linearRampToValueAtTime(scaledVol, now + delay + Math.min(0.02, dur * 0.25));
       gain.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
       osc.connect(gain);
       gain.connect(ctx.destination);

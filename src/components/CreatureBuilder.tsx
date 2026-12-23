@@ -6,22 +6,32 @@ import {
   Download,
   Eye,
   Feather,
+  HeartPulse,
   Lock,
   Play,
   RotateCcw,
+  Shuffle,
   Sparkles,
   Unlock,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import {
+  AppearancePattern,
+  CreatureAppearance,
   CreatureSaveData,
   EyeIrisStyle,
-  SkinPattern,
   Stage1TransferSummary,
   exportSaveAsJson,
+  normalizeAppearance,
+  normalizeAppearancePattern,
+  randomizeAppearance,
   saveCreatureToStorage,
+  syncPaletteWithAppearance,
 } from '../core/dnaContract';
 import { getEraDefinition } from '../core/erasCatalog';
+import { HudActionIcon } from './GameIcons';
 import {
   ATTACHMENT_LABELS,
   AttachmentPoint,
@@ -30,6 +40,11 @@ import {
   DEFAULT_BODY_POSE,
   DIET_LABELS,
   EquippedPart,
+  INTERNAL_ORGANS_BY_ID,
+  INTERNAL_ORGANS_CATALOG,
+  InternalOrganDefinition,
+  InternalOrganId,
+  MAX_EQUIPPED_INTERNAL_ORGANS,
   PARTS_BY_ID,
   PARTS_CATALOG,
   PartDefinition,
@@ -58,15 +73,20 @@ interface CreatureBuilderProps {
   onBackToMenu: () => void;
 }
 
-const SLOTS_ORDER: { slot: PartSlot; tabLabel: string }[] = [
-  { slot: 'body', tabLabel: 'Тело' },
-  { slot: 'eyes', tabLabel: 'Глаза' },
-  { slot: 'mouth', tabLabel: 'Рот' },
-  { slot: 'arms', tabLabel: 'Руки' },
-  { slot: 'legs', tabLabel: 'Ноги' },
-  { slot: 'wings', tabLabel: 'Крылья' },
-  { slot: 'tail', tabLabel: 'Хвост' },
-  { slot: 'special', tabLabel: 'Броня+' },
+type EditorTab = PartSlot | 'organs';
+
+const SLOTS_ORDER: { tab: EditorTab; tabLabel: string }[] = [
+  { tab: 'body', tabLabel: 'Тело' },
+  { tab: 'eyes', tabLabel: 'Глаза' },
+  { tab: 'ears', tabLabel: 'Уши' },
+  { tab: 'mouth', tabLabel: 'Рот' },
+  { tab: 'arms', tabLabel: 'Руки' },
+  { tab: 'hands', tabLabel: 'Кисти' },
+  { tab: 'legs', tabLabel: 'Ноги' },
+  { tab: 'wings', tabLabel: 'Крылья' },
+  { tab: 'tail', tabLabel: 'Хвост' },
+  { tab: 'special', tabLabel: 'Броня+' },
+  { tab: 'organs', tabLabel: 'Органы' },
 ];
 
 const WING_MODE_LABELS: Record<WingFlightType, string> = {
@@ -94,21 +114,27 @@ const POSTURE_OPTIONS: { id: BodyPosture; label: string; minEra: number; hint: s
   { id: 'upright', label: 'Прямоход.', minEra: 0, hint: 'Вертикальная осанка (сильнее оружие и лидерство)' },
 ];
 
-const QUICK_PALETTES = [
-  { name: 'Коралл и бирюза', primary: '#e25628', secondary: '#1ca3a0', belly: '#f0b882', limbs: '#c8421f', eyeIris: '#6e3a1c' },
-  { name: 'Изумруд и янтарь', primary: '#3fa36c', secondary: '#f2b84b', belly: '#d7f0c4', limbs: '#266d48', eyeIris: '#d97706' },
-  { name: 'Лазурный риф', primary: '#2b88c9', secondary: '#ff8a5b', belly: '#cbe9f6', limbs: '#1b5f96', eyeIris: '#f59e0b' },
-  { name: 'Лиловый хищник', primary: '#8e44ad', secondary: '#f1c40f', belly: '#ebd6f5', limbs: '#5b2275', eyeIris: '#ef4444' },
-  { name: 'Песчаная ящерица', primary: '#d98c45', secondary: '#4d7c4f', belly: '#f7e4bc', limbs: '#9e5c24', eyeIris: '#10b981' },
+const QUICK_PALETTES: {
+  name: string;
+  primary: string;
+  secondary: string;
+  patternColor: string;
+  pattern: AppearancePattern;
+  eyeIris: string;
+}[] = [
+  { name: 'Коралл и бирюза', primary: '#e25628', secondary: '#1ca3a0', patternColor: '#2de1d8', pattern: 'spots', eyeIris: '#6e3a1c' },
+  { name: 'Изумруд и янтарь', primary: '#2f9e66', secondary: '#f2b84b', patternColor: '#ffe07a', pattern: 'stripes', eyeIris: '#d97706' },
+  { name: 'Глубоководный биолюм', primary: '#1d4f91', secondary: '#18a39c', patternColor: '#38f9ff', pattern: 'biolum', eyeIris: '#38bdf8' },
+  { name: 'Закатный градиент', primary: '#c84b6b', secondary: '#f59e0b', patternColor: '#fde047', pattern: 'gradient', eyeIris: '#ef4444' },
+  { name: 'Песчаная ящерица', primary: '#d98c45', secondary: '#4d7c4f', patternColor: '#6aa866', pattern: 'solid', eyeIris: '#10b981' },
 ];
 
-const SKIN_PATTERNS: { id: SkinPattern; label: string }[] = [
+const APPEARANCE_PATTERN_OPTIONS: { id: AppearancePattern; label: string }[] = [
+  { id: 'solid', label: 'Однотонный' },
   { id: 'spots', label: 'Пятна' },
   { id: 'stripes', label: 'Полосы' },
-  { id: 'scales', label: 'Чешуя' },
-  { id: 'camo', label: 'Камуфляж' },
-  { id: 'tribal', label: 'Узор' },
-  { id: 'biolum', label: 'Неон' },
+  { id: 'gradient', label: 'Градиент' },
+  { id: 'biolum', label: 'Биолюм' },
 ];
 
 const EYE_STYLES: { id: EyeIrisStyle; label: string }[] = [
@@ -132,10 +158,26 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
 
-  const [activeSlot, setActiveSlot] = useState<PartSlot>('eyes');
+  const [activeTab, setActiveTab] = useState<EditorTab>('eyes');
   const [openDrawer, setOpenDrawer] = useState<'none' | 'pose' | 'morph' | 'palette'>('none');
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const bodyPose = useMemo(() => normalizeBodyPose(save.bodyPose), [save.bodyPose]);
+  const equippedOrgans = useMemo<InternalOrganId[]>(
+    () => (save.internalOrgans ?? []).filter((id) => Boolean(INTERNAL_ORGANS_BY_ID[id])),
+    [save.internalOrgans]
+  );
+  const unlockedOrgans = useMemo<InternalOrganId[]>(
+    () => save.unlockedOrgans ?? [],
+    [save.unlockedOrgans]
+  );
+  const currentAppearance = useMemo<CreatureAppearance>(
+    () => normalizeAppearance(save.appearance, save.palette),
+    [save.appearance, save.palette]
+  );
+  const resolvedPalette = useMemo(
+    () => syncPaletteWithAppearance(save.palette, currentAppearance),
+    [save.palette, currentAppearance]
+  );
 
   const metrics = useMemo(
     () =>
@@ -143,9 +185,10 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
         save.parts,
         save.diet,
         save.progression?.bonusStats,
-        save.posture ?? 'aquatic'
+        save.posture ?? 'aquatic',
+        equippedOrgans
       ),
-    [save.parts, save.diet, save.progression, save.posture]
+    [save.parts, save.diet, save.progression, save.posture, equippedOrgans]
   );
 
   const vision = useMemo(
@@ -164,16 +207,18 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
 
   const eraDef = useMemo(() => getEraDefinition(save.eraIndex), [save.eraIndex]);
 
+  const activePartSlot: PartSlot | null = activeTab === 'organs' ? null : activeTab;
+
   const equippedInSlot = useMemo(
-    () => save.parts.find((p) => p.slot === activeSlot) ?? null,
-    [save.parts, activeSlot]
+    () => (activePartSlot ? save.parts.find((p) => p.slot === activePartSlot) ?? null : null),
+    [save.parts, activePartSlot]
   );
 
   const equippedDef = equippedInSlot ? PARTS_BY_ID[equippedInSlot.partId] : null;
 
   const slotParts = useMemo(
-    () => PARTS_CATALOG.filter((p) => p.slot === activeSlot),
-    [activeSlot]
+    () => (activePartSlot ? PARTS_CATALOG.filter((p) => p.slot === activePartSlot) : []),
+    [activePartSlot]
   );
 
   useEffect(() => {
@@ -195,17 +240,19 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
       42,
       (container.clientWidth || window.innerWidth) / (container.clientHeight || window.innerHeight),
       0.1,
-      120
+      160
     );
-    camera.position.set(3.0, 2.1, 4.3);
+    camera.position.set(3.8, 2.7, 5.6);
 
     const controls = new OrbitControls(camera, renderer.domElement);
-    controls.target.set(0, 0.9, 0);
-    controls.enablePan = false;
-    controls.minDistance = 2.4;
-    controls.maxDistance = 7.8;
-    controls.minPolarAngle = 0.25;
-    controls.maxPolarAngle = Math.PI * 0.48;
+    controls.target.set(0, 1.15, 0);
+    controls.enablePan = true;
+    controls.screenSpacePanning = true;
+    controls.panSpeed = 0.7;
+    controls.minDistance = 2.0;
+    controls.maxDistance = 16.5;
+    controls.minPolarAngle = 0.2;
+    controls.maxPolarAngle = Math.PI * 0.495;
     controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.08;
     controls.update();
@@ -328,7 +375,7 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
       rigRef.current.dispose();
     }
 
-    const nextRig = buildCreatureRig(save.palette, save.parts, {
+    const nextRig = buildCreatureRig(resolvedPalette, save.parts, {
       maxAnisotropy: renderer.capabilities.getMaxAnisotropy(),
       meleeWeaponId: save.skills.melee.equippedWeaponId,
       rangedWeaponId: save.skills.ranged.equippedWeaponId,
@@ -339,8 +386,30 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
     nextRig.root.scale.setScalar(1.14);
     scene.add(nextRig.root);
     rigRef.current = nextRig;
+
+    // Auto-frame camera target & ensure full head-to-toe visibility (especially for upright / tall / winged creatures!)
+    if (controlsRef.current) {
+      nextRig.root.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(nextRig.root);
+      const boxH = Math.max(1.4, box.max.y - box.min.y);
+      const boxW = Math.max(1.2, Math.max(box.max.x - box.min.x, box.max.z - box.min.z));
+      const idealTargetY = Math.max(0.95, Math.min(2.6, (box.min.y + box.max.y) * 0.52));
+      const idealDist = Math.min(13.5, Math.max(5.8, Math.max(boxH * 2.15, boxW * 1.45) + 1.5));
+      const ctrl = controlsRef.current;
+      const offset = ctrl.object.position.clone().sub(ctrl.target);
+      const curDist = offset.length() || idealDist;
+      ctrl.target.y = idealTargetY;
+      // Pull camera back automatically if the creature grew taller (e.g. switched to Upright posture) so head is never cropped!
+      const nextDist = Math.max(curDist, idealDist);
+      if (offset.lengthSq() < 0.001) {
+        offset.set(3.8, 1.6, 5.6);
+      }
+      offset.normalize().multiplyScalar(nextDist);
+      ctrl.object.position.copy(ctrl.target).add(offset);
+      ctrl.update();
+    }
   }, [
-    save.palette,
+    resolvedPalette,
     save.parts,
     save.skills.melee.equippedWeaponId,
     save.skills.ranged.equippedWeaponId,
@@ -350,14 +419,22 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
   ]);
 
   const commitSave = (next: CreatureSaveData) => {
+    const nextOrgans = (next.internalOrgans ?? []).slice(0, MAX_EQUIPPED_INTERNAL_ORGANS);
+    const nextAppearance = normalizeAppearance(next.appearance, next.palette);
+    const nextPalette = syncPaletteWithAppearance(next.palette, nextAppearance);
     const nextMetrics = computeCreatureStats(
       next.parts,
       next.diet,
       next.progression?.bonusStats,
-      next.posture ?? 'aquatic'
+      next.posture ?? 'aquatic',
+      nextOrgans
     );
     const synced: CreatureSaveData = {
       ...next,
+      appearance: nextAppearance,
+      palette: nextPalette,
+      internalOrgans: nextOrgans,
+      unlockedOrgans: next.unlockedOrgans ?? [],
       diet: nextMetrics.derived.diet,
       stats: nextMetrics.core,
       era: getEraDefinition(next.eraIndex).legacyId,
@@ -371,12 +448,41 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
     onChangeSave(synced);
   };
 
-  const handleSelectPart = (partDef: PartDefinition) => {
-    const eraLocked = partDef.eraRequired !== undefined && save.eraIndex < partDef.eraRequired;
-    if (eraLocked) return;
+  const applyAppearanceChange = (
+    partial: Partial<CreatureAppearance>,
+    extraPalette?: Partial<CreatureSaveData['palette']>
+  ) => {
+    const nextAppearance = normalizeAppearance(
+      { ...currentAppearance, ...partial },
+      save.palette
+    );
+    const nextPalette = syncPaletteWithAppearance(
+      { ...save.palette, ...extraPalette },
+      nextAppearance
+    );
+    commitSave({
+      ...save,
+      appearance: nextAppearance,
+      palette: nextPalette,
+    });
+  };
 
+  const handleRandomizeAppearance = () => {
+    soundEngine.play('pickup');
+    const rnd = randomizeAppearance();
+    const nextPalette = syncPaletteWithAppearance(save.palette, rnd);
+    commitSave({
+      ...save,
+      appearance: rnd,
+      palette: nextPalette,
+    });
+  };
+
+  const handleSelectPart = (partDef: PartDefinition) => {
     const isUnlocked =
       partDef.unlockedByDefault || save.unlockedParts.includes(partDef.id);
+    const eraLocked = !isUnlocked && partDef.eraRequired !== undefined && save.eraIndex < partDef.eraRequired;
+    if (eraLocked) return;
 
     const autoPosture: BodyPosture | undefined =
       partDef.id === 'body_humanoid_upright' ? 'upright' : undefined;
@@ -401,7 +507,48 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
     commitSave({ ...save, posture: autoPosture ?? save.posture, parts: nextParts });
   };
 
-  const handleRemoveOptionalSlot = (slot: 'wings' | 'special') => {
+  const handleToggleOrgan = (organ: InternalOrganDefinition) => {
+    const eraLocked = organ.eraRequired !== undefined && save.eraIndex < organ.eraRequired;
+    if (eraLocked) return;
+
+    const isUnlocked = organ.unlockedByDefault || unlockedOrgans.includes(organ.id);
+    const isEquipped = equippedOrgans.includes(organ.id);
+
+    if (!isUnlocked) {
+      if (save.dnaPoints < organ.dnaCost) return;
+      soundEngine.play('dna');
+      const nextUnlocked = Array.from(new Set([...unlockedOrgans, organ.id]));
+      const nextEquipped =
+        equippedOrgans.length < MAX_EQUIPPED_INTERNAL_ORGANS
+          ? [...equippedOrgans, organ.id]
+          : equippedOrgans;
+      commitSave({
+        ...save,
+        dnaPoints: save.dnaPoints - organ.dnaCost,
+        unlockedOrgans: nextUnlocked,
+        internalOrgans: nextEquipped,
+      });
+      return;
+    }
+
+    if (isEquipped) {
+      soundEngine.play('footstep');
+      commitSave({
+        ...save,
+        internalOrgans: equippedOrgans.filter((id) => id !== organ.id),
+      });
+      return;
+    }
+
+    if (equippedOrgans.length >= MAX_EQUIPPED_INTERNAL_ORGANS) return;
+    soundEngine.play('pickup');
+    commitSave({
+      ...save,
+      internalOrgans: [...equippedOrgans, organ.id],
+    });
+  };
+
+  const handleRemoveOptionalSlot = (slot: 'wings' | 'special' | 'ears') => {
     soundEngine.play('footstep');
     commitSave({
       ...save,
@@ -482,11 +629,33 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
   };
 
   const resetCamera = () => {
-    if (controlsRef.current) {
-      controlsRef.current.object.position.set(3.0, 2.1, 4.3);
-      controlsRef.current.target.set(0, 0.9, 0);
-      controlsRef.current.update();
+    const ctrl = controlsRef.current;
+    if (!ctrl) return;
+    let idealTargetY = 1.15;
+    let idealDist = 6.8;
+    if (rigRef.current) {
+      rigRef.current.root.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(rigRef.current.root);
+      const boxH = Math.max(1.4, box.max.y - box.min.y);
+      const boxW = Math.max(1.2, Math.max(box.max.x - box.min.x, box.max.z - box.min.z));
+      idealTargetY = Math.max(0.95, Math.min(2.6, (box.min.y + box.max.y) * 0.52));
+      idealDist = Math.min(13.5, Math.max(6.2, Math.max(boxH * 2.25, boxW * 1.5) + 1.6));
     }
+    ctrl.target.set(0, idealTargetY, 0);
+    const dir = new THREE.Vector3(0.55, 0.28, 0.79).normalize();
+    ctrl.object.position.copy(ctrl.target).addScaledVector(dir, idealDist);
+    ctrl.update();
+  };
+
+  const zoomEditorCamera = (factor: number) => {
+    const ctrl = controlsRef.current;
+    if (!ctrl) return;
+    const offset = ctrl.object.position.clone().sub(ctrl.target);
+    const curDist = offset.length() || 6.0;
+    const nextDist = Math.max(ctrl.minDistance, Math.min(ctrl.maxDistance, curDist * factor));
+    offset.normalize().multiplyScalar(nextDist);
+    ctrl.object.position.copy(ctrl.target).add(offset);
+    ctrl.update();
   };
 
   return (
@@ -530,15 +699,38 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
             </span>
           </div>
 
-          <button
-            type="button"
-            onClick={resetCamera}
-            aria-label="Сбросить камеру"
-            title="Сбросить камеру"
-            className="rounded-xl bg-[#0f262b]/92 border border-white/15 p-2.5 text-stone-200 hover:bg-[#193b42] cursor-pointer"
-          >
-            <RotateCcw className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1 rounded-xl bg-[#0f262b]/92 border border-white/15 p-1 shadow-lg">
+            <button
+              type="button"
+              data-testid="editor-zoom-out"
+              onClick={() => zoomEditorCamera(1.25)}
+              aria-label="Отдалить камеру"
+              title="Отдалить камеру (колёсико вниз)"
+              className="rounded-lg p-1.5 text-stone-200 hover:bg-[#193b42] cursor-pointer"
+            >
+              <ZoomOut className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              data-testid="editor-zoom-in"
+              onClick={() => zoomEditorCamera(0.8)}
+              aria-label="Приблизить камеру"
+              title="Приблизить камеру (колёсико вверх)"
+              className="rounded-lg p-1.5 text-stone-200 hover:bg-[#193b42] cursor-pointer"
+            >
+              <ZoomIn className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              data-testid="editor-zoom-reset"
+              onClick={resetCamera}
+              aria-label="Показать во весь рост"
+              title="Показать во весь рост (сброс камеры)"
+              className="rounded-lg p-1.5 text-stone-200 hover:bg-[#193b42] cursor-pointer"
+            >
+              <RotateCcw className="w-4 h-4" />
+            </button>
+          </div>
 
           <button
             type="button"
@@ -710,18 +902,21 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
         </div>
 
         <div role="tablist" aria-label="Слоты тела" className="grid grid-cols-4 gap-1 p-2 border-b border-white/10 bg-[#0b1d21]/90">
-          {SLOTS_ORDER.map(({ slot, tabLabel }) => {
-            const active = activeSlot === slot;
+          {SLOTS_ORDER.map(({ tab, tabLabel }) => {
+            const active = activeTab === tab;
             return (
               <button
-                key={slot}
+                key={tab}
                 role="tab"
                 type="button"
+                data-testid={`editor-tab-${tab}`}
                 aria-selected={active}
-                onClick={() => setActiveSlot(slot)}
-                className={`rounded-lg px-2 py-1.5 text-[11px] font-semibold transition-colors cursor-pointer truncate ${
+                onClick={() => setActiveTab(tab)}
+                className={`rounded-lg px-1.5 py-1.5 text-[10.5px] font-semibold transition-colors cursor-pointer truncate ${
                   active
-                    ? 'bg-amber-500 text-slate-950'
+                    ? tab === 'organs'
+                      ? 'bg-emerald-400 text-slate-950'
+                      : 'bg-amber-500 text-slate-950'
                     : 'bg-white/5 text-stone-300 hover:bg-white/10 hover:text-white'
                 }`}
               >
@@ -732,90 +927,198 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
         </div>
 
         <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
-          <div className="flex items-center justify-between">
-            <h2 className="font-display text-sm font-bold text-amber-100">
-              {SLOT_LABELS[activeSlot]}
-            </h2>
-            {(activeSlot === 'special' || activeSlot === 'wings') && equippedInSlot && (
-              <button
-                type="button"
-                onClick={() => handleRemoveOptionalSlot(activeSlot)}
-                className="text-[11px] text-rose-300 hover:text-rose-200 cursor-pointer"
-              >
-                Снять
-              </button>
-            )}
-          </div>
+          {activeTab === 'organs' ? (
+            <>
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-display text-sm font-bold text-emerald-200 inline-flex items-center gap-1.5">
+                  <HeartPulse className="w-4 h-4 text-emerald-400" />
+                  Внутренние органы
+                </h2>
+                <span className="font-mono-num text-[11px] font-bold text-emerald-300">
+                  {equippedOrgans.length} / {MAX_EQUIPPED_INTERNAL_ORGANS}
+                </span>
+              </div>
+              <p className="text-[10.5px] text-stone-300/90 leading-snug">
+                Скрытая физиология организма. Органы этапа Рыбы переносятся автоматически; одновременно активно до {MAX_EQUIPPED_INTERNAL_ORGANS}.
+              </p>
 
-          <div className="space-y-2">
-            {slotParts.map((part) => {
-              const eraLocked = part.eraRequired !== undefined && save.eraIndex < part.eraRequired;
-              const isUnlocked =
-                part.unlockedByDefault || save.unlockedParts.includes(part.id);
-              const isEquipped = save.parts.some((p) => p.partId === part.id);
-              const canAfford = save.dnaPoints >= part.dnaCost;
+              <div className="space-y-2" data-testid="internal-organs-list">
+                {INTERNAL_ORGANS_CATALOG.map((organ) => {
+                  const eraLocked = organ.eraRequired !== undefined && save.eraIndex < organ.eraRequired;
+                  const isUnlocked = organ.unlockedByDefault || unlockedOrgans.includes(organ.id);
+                  const isEquipped = equippedOrgans.includes(organ.id);
+                  const canAfford = save.dnaPoints >= organ.dnaCost;
+                  const slotsFull = !isEquipped && isUnlocked && equippedOrgans.length >= MAX_EQUIPPED_INTERNAL_ORGANS;
 
-              return (
-                <button
-                  key={part.id}
-                  type="button"
-                  onClick={() => handleSelectPart(part)}
-                  disabled={eraLocked || (!isUnlocked && !canAfford)}
-                  className={`w-full rounded-xl p-2.5 text-left transition-colors border cursor-pointer ${
-                    isEquipped
-                      ? 'bg-teal-900/80 border-amber-400 text-white'
-                      : eraLocked
-                        ? 'bg-black/30 border-white/5 text-stone-400 opacity-70 cursor-not-allowed'
-                        : isUnlocked
-                          ? 'bg-white/5 border-white/10 hover:bg-white/10 text-stone-100'
-                          : canAfford
-                            ? 'bg-amber-950/60 border-amber-500/45 hover:bg-amber-900/60 text-amber-50'
-                            : 'bg-black/25 border-white/5 text-stone-400 opacity-75 cursor-not-allowed'
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <span className="text-xs font-bold leading-snug">{part.name}</span>
-                    {eraLocked ? (
-                      <span className="shrink-0 inline-flex items-center gap-1 text-[10px] font-bold text-rose-300">
-                        <Lock className="w-3 h-3" />
-                        Эпоха {part.eraRequired}
-                      </span>
-                    ) : !isUnlocked ? (
-                      <span className="shrink-0 inline-flex items-center gap-1 font-mono-num text-[11px] font-bold text-amber-300">
-                        {canAfford ? <Unlock className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
-                        {part.dnaCost} ДНК
-                      </span>
-                    ) : isEquipped ? (
-                      <span className="shrink-0 text-[11px] font-semibold text-amber-300">
-                        Установлено
-                      </span>
-                    ) : null}
-                  </div>
-                  <p className="mt-1 text-[11px] text-stone-300/90 leading-snug">
-                    {part.description}
-                  </p>
-                  {part.unlocksSkill && (
-                    <p className="mt-1 text-[11px] font-medium text-teal-300">
-                      Эффект: {part.unlocksSkill}
-                    </p>
+                  return (
+                    <button
+                      key={organ.id}
+                      type="button"
+                      data-testid={`organ-${organ.id}`}
+                      onClick={() => handleToggleOrgan(organ)}
+                      disabled={eraLocked || (!isUnlocked && !canAfford) || slotsFull}
+                      className={`w-full rounded-xl p-2.5 text-left transition-colors border cursor-pointer ${
+                        isEquipped
+                          ? 'bg-emerald-950/85 border-emerald-400 text-white'
+                          : eraLocked || slotsFull
+                            ? 'bg-black/30 border-white/5 text-stone-400 opacity-70 cursor-not-allowed'
+                            : isUnlocked
+                              ? 'bg-white/5 border-white/10 hover:bg-white/10 text-stone-100'
+                              : canAfford
+                                ? 'bg-amber-950/60 border-amber-500/45 hover:bg-amber-900/60 text-amber-50'
+                                : 'bg-black/25 border-white/5 text-stone-400 opacity-75 cursor-not-allowed'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="text-xs font-bold leading-snug block">{organ.name}</span>
+                          {organ.stage1Origin && (
+                            <span className="text-[9.5px] font-semibold text-teal-300">
+                              Наследие этапа Рыбы
+                            </span>
+                          )}
+                        </div>
+                        {eraLocked ? (
+                          <span className="shrink-0 inline-flex items-center gap-1 text-[10px] font-bold text-rose-300">
+                            <Lock className="w-3 h-3" />
+                            Эпоха {organ.eraRequired}
+                          </span>
+                        ) : !isUnlocked ? (
+                          <span className="shrink-0 inline-flex items-center gap-1 font-mono-num text-[11px] font-bold text-amber-300">
+                            {canAfford ? <Unlock className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
+                            {organ.dnaCost} ДНК
+                          </span>
+                        ) : isEquipped ? (
+                          <span className="shrink-0 text-[11px] font-semibold text-emerald-300">
+                            Активен
+                          </span>
+                        ) : slotsFull ? (
+                          <span className="shrink-0 text-[10px] text-stone-400">
+                            Лимит 4/4
+                          </span>
+                        ) : (
+                          <span className="shrink-0 text-[10px] text-teal-200/80">
+                            Включить
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-1 text-[11px] text-stone-300/90 leading-snug">
+                        {organ.description}
+                      </p>
+                      <p className="mt-1 text-[10.5px] font-medium text-emerald-300">
+                        {organ.effectSummary}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="flex items-center justify-between">
+                <h2 className="font-display text-sm font-bold text-amber-100">
+                  {activePartSlot ? SLOT_LABELS[activePartSlot] : ''}
+                </h2>
+                {(activePartSlot === 'special' || activePartSlot === 'wings' || activePartSlot === 'ears') &&
+                  equippedInSlot && (
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveOptionalSlot(activePartSlot)}
+                      className="text-[11px] text-rose-300 hover:text-rose-200 cursor-pointer"
+                    >
+                      Снять
+                    </button>
                   )}
-                  <div className="mt-1.5 flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10px] text-stone-300 font-mono-num">
-                    {part.modifiers.visionRange ? <span className="text-sky-300">Обзор {part.modifiers.visionRange}м</span> : null}
-                    {part.modifiers.physique ? <span>Телослож. +{part.modifiers.physique}</span> : null}
-                    {part.modifiers.agility ? <span>Ловк. {part.modifiers.agility > 0 ? `+${part.modifiers.agility}` : part.modifiers.agility}</span> : null}
-                    {part.modifiers.stamina ? <span>Выносл. +{part.modifiers.stamina}</span> : null}
-                    {part.modifiers.health ? <span>Здоровье +{part.modifiers.health}</span> : null}
-                    {part.modifiers.intellect ? <span>Интелл. +{part.modifiers.intellect}</span> : null}
-                    {part.modifiers.leadership ? <span>Лидерство +{part.modifiers.leadership}</span> : null}
-                    {part.modifiers.armor ? <span>Броня +{part.modifiers.armor}</span> : null}
-                    {part.modifiers.swimBonus ? <span>Плавание +{part.modifiers.swimBonus}</span> : null}
-                    {part.modifiers.meleeBase ? <span>Ближн. +{part.modifiers.meleeBase}</span> : null}
-                    {part.modifiers.rangedBase ? <span>Дальн. +{part.modifiers.rangedBase}</span> : null}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
+              </div>
+
+              <div className="space-y-2">
+                {slotParts.map((part) => {
+                  const isUnlocked =
+                    part.unlockedByDefault || save.unlockedParts.includes(part.id);
+                  const eraLocked = !isUnlocked && part.eraRequired !== undefined && save.eraIndex < part.eraRequired;
+                  const isEquipped = save.parts.some((p) => p.partId === part.id);
+                  const canAfford = save.dnaPoints >= part.dnaCost;
+
+                  return (
+                    <button
+                      key={part.id}
+                      type="button"
+                      data-testid={`part-${part.id}`}
+                      onClick={() => handleSelectPart(part)}
+                      disabled={eraLocked || (!isUnlocked && !canAfford)}
+                      className={`w-full rounded-xl p-2.5 text-left transition-colors border cursor-pointer ${
+                        isEquipped
+                          ? 'bg-teal-900/80 border-amber-400 text-white'
+                          : eraLocked
+                            ? 'bg-black/30 border-white/5 text-stone-400 opacity-70 cursor-not-allowed'
+                            : isUnlocked
+                              ? 'bg-white/5 border-white/10 hover:bg-white/10 text-stone-100'
+                              : canAfford
+                                ? 'bg-amber-950/60 border-amber-500/45 hover:bg-amber-900/60 text-amber-50'
+                                : 'bg-black/25 border-white/5 text-stone-400 opacity-75 cursor-not-allowed'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="text-xs font-bold leading-snug">{part.name}</span>
+                        {eraLocked ? (
+                          <span className="shrink-0 inline-flex items-center gap-1 text-[10px] font-bold text-rose-300">
+                            <Lock className="w-3 h-3" />
+                            Эпоха {part.eraRequired}
+                          </span>
+                        ) : !isUnlocked ? (
+                          <span className="shrink-0 inline-flex items-center gap-1 font-mono-num text-[11px] font-bold text-amber-300">
+                            {canAfford ? <Unlock className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
+                            {part.dnaCost} ДНК
+                          </span>
+                        ) : isEquipped ? (
+                          <span className="shrink-0 text-[11px] font-semibold text-amber-300">
+                            Установлено
+                          </span>
+                        ) : null}
+                      </div>
+                      {part.guardedByBossName && (
+                        <div
+                          data-testid={`boss-drop-badge-${part.id}`}
+                          className={`mt-1 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                            isUnlocked
+                              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/35'
+                              : 'bg-rose-500/20 text-amber-200 border border-rose-400/40'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-1">
+                            <HudActionIcon kind="sword" size={11} />
+                            Трофей босса: {part.guardedByBossName}
+                          </span>
+                          {!isUnlocked && <span className="text-amber-300">(бесплатно за победу)</span>}
+                        </div>
+                      )}
+                      <p className="mt-1 text-[11px] text-stone-300/90 leading-snug">
+                        {part.description}
+                      </p>
+                      {part.unlocksSkill && (
+                        <p className="mt-1 text-[11px] font-medium text-teal-300">
+                          Эффект: {part.unlocksSkill}
+                        </p>
+                      )}
+                      <div className="mt-1.5 flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10px] text-stone-300 font-mono-num">
+                        {part.modifiers.visionRange ? <span className="text-sky-300">Обзор {part.modifiers.visionRange}м</span> : null}
+                        {part.modifiers.physique ? <span>Телослож. +{part.modifiers.physique}</span> : null}
+                        {part.modifiers.agility ? <span>Ловк. {part.modifiers.agility > 0 ? `+${part.modifiers.agility}` : part.modifiers.agility}</span> : null}
+                        {part.modifiers.stamina ? <span>Выносл. +{part.modifiers.stamina}</span> : null}
+                        {part.modifiers.health ? <span>Здоровье +{part.modifiers.health}</span> : null}
+                        {part.modifiers.intellect ? <span>Интелл. +{part.modifiers.intellect}</span> : null}
+                        {part.modifiers.leadership ? <span>Лидерство +{part.modifiers.leadership}</span> : null}
+                        {part.modifiers.armor ? <span>Броня +{part.modifiers.armor}</span> : null}
+                        {part.modifiers.swimBonus ? <span>Плавание +{part.modifiers.swimBonus}</span> : null}
+                        {part.modifiers.meleeBase ? <span>Ближн. +{part.modifiers.meleeBase}</span> : null}
+                        {part.modifiers.rangedBase ? <span>Дальн. +{part.modifiers.rangedBase}</span> : null}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
         </div>
 
         {/* Compact Collapsible Bottom Drawer Controls (Maximizes Parts List Visibility!) */}
@@ -831,7 +1134,7 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
                   : 'bg-white/10 text-sky-100 hover:bg-white/18'
               }`}
             >
-              <span>🦴 Поза и руки</span>
+              <span>Поза и руки</span>
               <span className="text-[9px] opacity-80">{openDrawer === 'pose' ? '▼' : '▲'}</span>
             </button>
             <button
@@ -844,7 +1147,7 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
                   : 'bg-white/10 text-amber-100 hover:bg-white/18'
               }`}
             >
-              <span>⚙ Деталь</span>
+              <span>Деталь</span>
               <span className="text-[9px] opacity-80">{openDrawer === 'morph' ? '▼' : '▲'}</span>
             </button>
             <button
@@ -1167,9 +1470,22 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
           )}
 
           {openDrawer === 'palette' && (
-          <div className="space-y-2 max-h-[250px] overflow-y-auto pr-0.5">
-            <div className="flex items-center justify-between text-[11px] text-stone-300 font-semibold">
-              <span>Окрас и текстура</span>
+          <div data-testid="appearance-drawer" className="space-y-2.5 max-h-[290px] overflow-y-auto pr-0.5 rounded-xl bg-white/5 border border-white/10 p-2.5">
+            <div className="flex items-center justify-between gap-2 text-[11px] text-stone-200 font-semibold">
+              <span>Окрас и узор</span>
+              <button
+                type="button"
+                data-testid="randomize-appearance-btn"
+                onClick={handleRandomizeAppearance}
+                className="inline-flex items-center gap-1 rounded-lg bg-teal-500/20 border border-teal-400/45 px-2 py-1 text-[10px] font-bold text-teal-200 hover:bg-teal-500/35 cursor-pointer"
+              >
+                <Shuffle className="w-3 h-3" />
+                <span>Случайный окрас</span>
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="text-[10px] text-stone-400">Пресеты:</span>
               <div className="flex items-center gap-1.5">
                 {QUICK_PALETTES.map((p) => (
                   <button
@@ -1178,130 +1494,127 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
                     title={p.name}
                     aria-label={`Палитра: ${p.name}`}
                     onClick={() =>
-                      commitSave({
-                        ...save,
-                        palette: {
-                          ...save.palette,
-                          primary: p.primary,
-                          secondary: p.secondary,
-                          belly: p.belly,
-                          limbs: p.limbs,
-                          eyeIris: p.eyeIris,
+                      applyAppearanceChange(
+                        {
+                          primaryColor: p.primary,
+                          secondaryColor: p.secondary,
+                          patternColor: p.patternColor,
+                          pattern: p.pattern,
                         },
-                      })
+                        { eyeIris: p.eyeIris }
+                      )
                     }
-                    className="w-4 h-4 rounded-full border border-white/60 cursor-pointer"
-                    style={{ background: `linear-gradient(135deg, ${p.primary} 55%, ${p.secondary} 55%)` }}
+                    className="w-5 h-5 rounded-full border border-white/60 cursor-pointer hover:scale-110 transition-transform"
+                    style={{
+                      background: `linear-gradient(135deg, ${p.primary} 48%, ${p.secondary} 48%, ${p.patternColor} 100%)`,
+                    }}
                   />
                 ))}
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-1">
-              {SKIN_PATTERNS.map((pat) => (
-                <button
-                  key={pat.id}
-                  type="button"
-                  onClick={() =>
-                    commitSave({
-                      ...save,
-                      palette: { ...save.palette, pattern: pat.id },
-                    })
-                  }
-                  className={`rounded-md py-1 text-[10px] font-semibold cursor-pointer transition ${
-                    (save.palette.pattern ?? 'spots') === pat.id
-                      ? 'bg-teal-500 text-slate-950'
-                      : 'bg-white/8 text-stone-200 hover:bg-white/15'
-                  }`}
-                >
-                  {pat.label}
-                </button>
-              ))}
+            <div>
+              <span className="block text-[10px] text-stone-300 mb-1">Узор кожи</span>
+              <div className="grid grid-cols-3 gap-1" data-testid="appearance-pattern-grid">
+                {APPEARANCE_PATTERN_OPTIONS.map((pat) => {
+                  const active = normalizeAppearancePattern(currentAppearance.pattern) === pat.id;
+                  return (
+                    <button
+                      key={pat.id}
+                      type="button"
+                      data-testid={`pattern-${pat.id}`}
+                      onClick={() => applyAppearanceChange({ pattern: pat.id })}
+                      className={`rounded-md py-1 px-1.5 text-[10px] font-semibold cursor-pointer transition ${
+                        active
+                          ? pat.id === 'biolum'
+                            ? 'bg-cyan-400 text-slate-950 shadow-[0_0_10px_rgba(34,211,238,0.45)]'
+                            : 'bg-teal-400 text-slate-950'
+                          : 'bg-white/8 text-stone-200 hover:bg-white/15'
+                      }`}
+                    >
+                      {pat.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-1.5">
-              <label className="flex items-center justify-between gap-1.5 rounded-lg bg-white/5 px-2 py-1 text-[10px] cursor-pointer">
-                <span>Тело</span>
+            <div className="grid grid-cols-3 gap-1.5">
+              <label className="flex flex-col items-center justify-between gap-1 rounded-lg bg-white/6 px-1.5 py-1.5 text-[10px] cursor-pointer border border-white/10">
+                <span className="text-stone-200 font-semibold">Основной</span>
                 <input
                   type="color"
+                  data-testid="color-primary"
                   aria-label="Основной цвет"
-                  value={save.palette.primary}
-                  onChange={(e) =>
-                    commitSave({
-                      ...save,
-                      palette: { ...save.palette, primary: e.target.value },
-                    })
-                  }
-                  className="w-5 h-4 bg-transparent border-0 cursor-pointer"
+                  value={currentAppearance.primaryColor}
+                  onChange={(e) => applyAppearanceChange({ primaryColor: e.target.value })}
+                  className="w-full h-5 bg-transparent border-0 cursor-pointer"
                 />
               </label>
-              <label className="flex items-center justify-between gap-1.5 rounded-lg bg-white/5 px-2 py-1 text-[10px] cursor-pointer">
-                <span>Узор</span>
+              <label className="flex flex-col items-center justify-between gap-1 rounded-lg bg-white/6 px-1.5 py-1.5 text-[10px] cursor-pointer border border-white/10">
+                <span className="text-stone-200 font-semibold">Вторичный</span>
                 <input
                   type="color"
+                  data-testid="color-secondary"
                   aria-label="Вторичный цвет"
-                  value={save.palette.secondary}
-                  onChange={(e) =>
-                    commitSave({
-                      ...save,
-                      palette: { ...save.palette, secondary: e.target.value },
-                    })
-                  }
-                  className="w-5 h-4 bg-transparent border-0 cursor-pointer"
+                  value={currentAppearance.secondaryColor}
+                  onChange={(e) => applyAppearanceChange({ secondaryColor: e.target.value })}
+                  className="w-full h-5 bg-transparent border-0 cursor-pointer"
                 />
               </label>
-              <label className="flex items-center justify-between gap-1.5 rounded-lg bg-white/5 px-2 py-1 text-[10px] cursor-pointer">
-                <span>Лапы</span>
+              <label className="flex flex-col items-center justify-between gap-1 rounded-lg bg-white/6 px-1.5 py-1.5 text-[10px] cursor-pointer border border-white/10">
+                <span className="text-stone-200 font-semibold">Узор</span>
                 <input
                   type="color"
-                  aria-label="Цвет лап и рук"
-                  value={save.palette.limbs || save.palette.primary}
-                  onChange={(e) =>
-                    commitSave({
-                      ...save,
-                      palette: { ...save.palette, limbs: e.target.value },
-                    })
-                  }
-                  className="w-5 h-4 bg-transparent border-0 cursor-pointer"
-                />
-              </label>
-              <label className="flex items-center justify-between gap-1.5 rounded-lg bg-white/5 px-2 py-1 text-[10px] cursor-pointer">
-                <span>Глаза</span>
-                <input
-                  type="color"
-                  aria-label="Цвет глаз"
-                  value={save.palette.eyeIris || '#6e3a1c'}
-                  onChange={(e) =>
-                    commitSave({
-                      ...save,
-                      palette: { ...save.palette, eyeIris: e.target.value },
-                    })
-                  }
-                  className="w-5 h-4 bg-transparent border-0 cursor-pointer"
+                  data-testid="color-pattern"
+                  aria-label="Цвет узора"
+                  value={currentAppearance.patternColor}
+                  onChange={(e) => applyAppearanceChange({ patternColor: e.target.value })}
+                  className="w-full h-5 bg-transparent border-0 cursor-pointer"
                 />
               </label>
             </div>
 
-            <div className="grid grid-cols-4 gap-1">
-              {EYE_STYLES.map((es) => (
-                <button
-                  key={es.id}
-                  type="button"
-                  onClick={() =>
-                    commitSave({
-                      ...save,
-                      palette: { ...save.palette, eyeStyle: es.id },
-                    })
-                  }
-                  className={`rounded-md py-0.5 text-[9px] font-semibold cursor-pointer transition ${
-                    (save.palette.eyeStyle ?? 'round') === es.id
-                      ? 'bg-amber-400 text-slate-950'
-                      : 'bg-white/8 text-stone-300 hover:bg-white/15'
-                  }`}
-                >
-                  {es.label}
-                </button>
-              ))}
+            <div className="pt-1.5 border-t border-white/10 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] text-stone-300">Глаза и зрачок</span>
+                <label className="inline-flex items-center gap-1.5 text-[10px] text-stone-200 cursor-pointer">
+                  <span>Радужка</span>
+                  <input
+                    type="color"
+                    aria-label="Цвет глаз"
+                    value={save.palette.eyeIris || '#6e3a1c'}
+                    onChange={(e) =>
+                      commitSave({
+                        ...save,
+                        palette: { ...save.palette, eyeIris: e.target.value },
+                      })
+                    }
+                    className="w-5 h-4 bg-transparent border-0 cursor-pointer"
+                  />
+                </label>
+              </div>
+              <div className="grid grid-cols-4 gap-1">
+                {EYE_STYLES.map((es) => (
+                  <button
+                    key={es.id}
+                    type="button"
+                    onClick={() =>
+                      commitSave({
+                        ...save,
+                        palette: { ...save.palette, eyeStyle: es.id },
+                      })
+                    }
+                    className={`rounded-md py-0.5 text-[9px] font-semibold cursor-pointer transition ${
+                      (save.palette.eyeStyle ?? 'round') === es.id
+                        ? 'bg-amber-400 text-slate-950'
+                        : 'bg-white/8 text-stone-300 hover:bg-white/15'
+                    }`}
+                  >
+                    {es.label}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
           )}
@@ -1432,6 +1745,42 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
             )}
           </div>
         </div>
+
+        {equippedOrgans.length > 0 && (
+          <div
+            data-testid="editor-equipped-organs"
+            className="rounded-xl bg-[#081a1e]/90 border border-emerald-400/25 p-2.5 space-y-1.5"
+          >
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-200">
+                <HeartPulse className="w-3.5 h-3.5 text-emerald-400" />
+                Органы ({equippedOrgans.length}/{MAX_EQUIPPED_INTERNAL_ORGANS})
+              </span>
+              <button
+                type="button"
+                onClick={() => setActiveTab('organs')}
+                className="text-[10px] text-teal-300 hover:text-teal-200 underline cursor-pointer"
+              >
+                Изменить
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {equippedOrgans.map((oid) => {
+                const def = INTERNAL_ORGANS_BY_ID[oid];
+                if (!def) return null;
+                return (
+                  <span
+                    key={oid}
+                    title={def.effectSummary}
+                    className="rounded-md bg-emerald-950/90 border border-emerald-500/35 px-1.5 py-0.5 text-[9.5px] font-semibold text-emerald-200"
+                  >
+                    {def.name}
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         <div className="border-t border-white/10 pt-2 text-[11px] text-stone-300">
           <div className="flex items-center justify-between">
