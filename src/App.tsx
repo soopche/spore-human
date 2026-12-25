@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CreatureSaveData,
   Stage1TransferSummary,
@@ -33,11 +33,30 @@ import {
   normalizeMqttRoomCode,
   saveMqttCoopSession,
 } from './net/mqttRoom';
-import { CoopLobbyModal } from './components/CoopLobbyModal';
-import { CreatureBuilder } from './components/CreatureBuilder';
-import { SettlementPickerModal } from './components/SettlementPickerModal';
 import { StartScreen } from './components/StartScreen';
-import { CoopReconnectRestoreTarget, WorldScene } from './components/WorldScene';
+import type { CoopReconnectRestoreTarget } from './components/WorldScene';
+
+const CoopLobbyModal = lazy(() =>
+  import('./components/CoopLobbyModal').then((m) => ({ default: m.CoopLobbyModal }))
+);
+const CreatureBuilder = lazy(() =>
+  import('./components/CreatureBuilder').then((m) => ({ default: m.CreatureBuilder }))
+);
+const SettlementPickerModal = lazy(() =>
+  import('./components/SettlementPickerModal').then((m) => ({ default: m.SettlementPickerModal }))
+);
+const WorldScene = lazy(() =>
+  import('./components/WorldScene').then((m) => ({ default: m.WorldScene }))
+);
+
+function ScreenLoadingFallback({ label }: { label: string }) {
+  return (
+    <div className="fixed inset-0 flex flex-col items-center justify-center gap-3 bg-[#0e2629] text-stone-100">
+      <div className="h-9 w-9 animate-spin rounded-full border-3 border-white/15 border-t-amber-400" />
+      <p className="text-sm font-semibold text-amber-100">{label}</p>
+    </div>
+  );
+}
 
 type AppScreen = 'title' | 'editor' | 'world';
 
@@ -755,64 +774,74 @@ export default function App() {
       )}
 
       {screen === 'editor' && (
-        <CreatureBuilder
-          save={activeSave}
-          transferBanner={transferBanner}
-          onDismissTransferBanner={() => setTransferBanner(null)}
-          onChangeSave={setActiveSave}
-          onEnterWorld={handleEnterWorld}
-          onBackToMenu={() => handleBackToMenu(activeSave)}
-        />
+        <Suspense fallback={<ScreenLoadingFallback label="Загрузка 3D-редактора существа…" />}>
+          <CreatureBuilder
+            save={activeSave}
+            transferBanner={transferBanner}
+            onDismissTransferBanner={() => setTransferBanner(null)}
+            onChangeSave={setActiveSave}
+            onEnterWorld={handleEnterWorld}
+            onBackToMenu={() => handleBackToMenu(activeSave)}
+          />
+        </Suspense>
       )}
 
       {screen === 'world' && (
-        <WorldScene
-          save={activeSave}
-          coopSession={coopSession}
-          mqttClient={mqttClient}
-          mqttStatus={mqttStatus}
-          mqttSettlementId={claimedSettlementId}
-          reconnectRestore={reconnectRestore}
-          onReconnectRestored={() => setReconnectRestore(null)}
-          settlementPickerOpen={settlementPickerOpen}
-          roomSettlements={roomSettlements}
-          coopSettings={coopSettings}
-          onOpenSettlementPicker={() => setSettlementPickerOpen(true)}
-          onUpdateCoopSettings={handleUpdateCoopSettings}
-          onSyncSave={setActiveSave}
-          onOpenEditor={handleOpenEditorFromWorld}
-          onBackToMenu={handleBackToMenu}
-          onOpenCoopModal={() => setCoopModalOpen(true)}
-          onLeaveCoop={handleLeaveCoop}
-        />
+        <Suspense fallback={<ScreenLoadingFallback label="Загрузка 3D-мира и поселений…" />}>
+          <WorldScene
+            save={activeSave}
+            coopSession={coopSession}
+            mqttClient={mqttClient}
+            mqttStatus={mqttStatus}
+            mqttSettlementId={claimedSettlementId}
+            reconnectRestore={reconnectRestore}
+            onReconnectRestored={() => setReconnectRestore(null)}
+            settlementPickerOpen={settlementPickerOpen}
+            roomSettlements={roomSettlements}
+            coopSettings={coopSettings}
+            onOpenSettlementPicker={() => setSettlementPickerOpen(true)}
+            onUpdateCoopSettings={handleUpdateCoopSettings}
+            onSyncSave={setActiveSave}
+            onOpenEditor={handleOpenEditorFromWorld}
+            onBackToMenu={handleBackToMenu}
+            onOpenCoopModal={() => setCoopModalOpen(true)}
+            onLeaveCoop={handleLeaveCoop}
+          />
+        </Suspense>
       )}
 
-      {screen === 'world' && mqttClient && (
-        <SettlementPickerModal
-          open={settlementPickerOpen}
-          roomCode={mqttClient.roomCode}
-          localPlayerId={mqttClient.playerId}
-          isHost={Boolean(mqttStatus?.isHost ?? mqttClient.isHost())}
-          playerCount={mqttStatus?.playerCount ?? 1}
-          currentSettlementId={claimedSettlementId}
-          settlements={roomSettlements}
-          coopSettings={coopSettings}
-          canCancel={Boolean(claimedSettlementId)}
-          onCancel={() => setSettlementPickerOpen(false)}
-          onSelectSettlement={handleSelectCoopSettlement}
-          onUpdateCoopSettings={handleUpdateCoopSettings}
-        />
+      {screen === 'world' && mqttClient && settlementPickerOpen && (
+        <Suspense fallback={null}>
+          <SettlementPickerModal
+            open={settlementPickerOpen}
+            roomCode={mqttClient.roomCode}
+            localPlayerId={mqttClient.playerId}
+            isHost={Boolean(mqttStatus?.isHost ?? mqttClient.isHost())}
+            playerCount={mqttStatus?.playerCount ?? 1}
+            currentSettlementId={claimedSettlementId}
+            settlements={roomSettlements}
+            coopSettings={coopSettings}
+            canCancel={Boolean(claimedSettlementId)}
+            onCancel={() => setSettlementPickerOpen(false)}
+            onSelectSettlement={handleSelectCoopSettlement}
+            onUpdateCoopSettings={handleUpdateCoopSettings}
+          />
+        </Suspense>
       )}
 
-      <CoopLobbyModal
-        open={coopModalOpen}
-        initialRoomCode={mqttCoopConfig?.roomCode ?? boot.urlRoomCode}
-        defaultPlayerName={boot.preferredPlayerName ?? activeSave.species}
-        currentSave={activeSave}
-        onClose={() => setCoopModalOpen(false)}
-        onJoinSession={handleJoinCoopSession}
-        onJoinMqttCoop={(cfg) => handleJoinMqttCoop(cfg, false)}
-      />
+      {coopModalOpen && (
+        <Suspense fallback={null}>
+          <CoopLobbyModal
+            open={coopModalOpen}
+            initialRoomCode={mqttCoopConfig?.roomCode ?? boot.urlRoomCode}
+            defaultPlayerName={boot.preferredPlayerName ?? activeSave.species}
+            currentSave={activeSave}
+            onClose={() => setCoopModalOpen(false)}
+            onJoinSession={handleJoinCoopSession}
+            onJoinMqttCoop={(cfg) => handleJoinMqttCoop(cfg, false)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

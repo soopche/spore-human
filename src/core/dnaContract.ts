@@ -35,11 +35,13 @@ import {
   InternalOrganId,
   LEGACY_PART_ID_MAP,
   MAX_EQUIPPED_INTERNAL_ORGANS,
+  OrganPlacement,
   PARTS_BY_ID,
   PartSlot,
   getDefaultUnlockedOrganIds,
   getDefaultUnlockedPartIds,
   normalizeBodyPose,
+  normalizeOrganPlacements,
 } from './partsCatalog';
 import {
   CombatSkills,
@@ -144,6 +146,8 @@ export interface CreatureSaveData {
   parts: EquippedPart[];
   internalOrgans: InternalOrganId[];
   unlockedOrgans: InternalOrganId[];
+  /** Editor-only visual positions of internal organs inside the body (ignored in live gameplay for max FPS). */
+  organPlacements?: Partial<Record<InternalOrganId, OrganPlacement>>;
   stats: CoreStats;
   needs: NeedsState;
   era: EraId;
@@ -1068,10 +1072,11 @@ export function parseSporeAnalogDna(
   const validPostures: BodyPosture[] = ['aquatic', 'quadruped', 'raptor', 'arched', 'upright'];
   const posture: BodyPosture = validPostures.includes(obj.posture as BodyPosture)
     ? (obj.posture as BodyPosture)
-    : eraIndex >= 1
+    : eraIndex >= 2
       ? 'upright'
       : 'aquatic';
   const bodyPose = normalizeBodyPose(obj.bodyPose);
+  const organPlacements = normalizeOrganPlacements(obj.organPlacements);
 
   const parts = mapLegacyParts(obj, diet);
 
@@ -1505,6 +1510,7 @@ export function parseSporeAnalogDna(
       parts,
       internalOrgans,
       unlockedOrgans: Array.from(unlockedOrganSet),
+      ...(Object.keys(organPlacements).length > 0 ? { organPlacements } : {}),
       stats: metrics.core,
       needs,
       era,
@@ -1644,6 +1650,7 @@ export function saveCreatureToStorage(save: CreatureSaveData): void {
       },
       internalOrgans,
       unlockedOrgans,
+      organPlacements: normalizeOrganPlacements(save.organPlacements),
       ammo: normalizeAmmoInventory(save.ammo, save.inventory?.stones ?? 8),
       vehicles: normalizeVehicleFleet(save.vehicles),
       inventory: {
@@ -1696,6 +1703,7 @@ export function exportSaveAsJson(save: CreatureSaveData): string {
     bodyPose: normalizeBodyPose(save.bodyPose),
     appearance,
     internalOrgans,
+    organPlacements: normalizeOrganPlacements(save.organPlacements),
     ammo: normalizeAmmoInventory(save.ammo, save.inventory?.stones ?? 8),
     vehicles: normalizeVehicleFleet(save.vehicles),
     diet: metrics.derived.diet,

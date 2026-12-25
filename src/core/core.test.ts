@@ -23,12 +23,34 @@ import {
   sanitizeExternalHttpUrl,
 } from './dnaContract';
 import {
+  DEFAULT_ORGAN_PLACEMENTS,
   INTERNAL_ORGANS_CATALOG,
   PARTS_BY_ID,
   PARTS_CATALOG,
+  POSTURE_MIN_ERA,
   WEAPONS_BY_ID,
+  getMaxInternalOrgansForEra,
+  isPartEraLocked,
+  isPostureUnlockedForEra,
   normalizeBodyPose,
+  normalizeOrganPlacements,
 } from './partsCatalog';
+import {
+  GRAPHICS_PRESETS,
+  applyGraphicsPreset,
+  computeDrawDistanceCaps,
+  computeParticleCount,
+  computeShadowMapSize,
+  detectMatchingPreset,
+  normalizeGraphicsSettings,
+} from './graphicsSettings';
+import {
+  computeSafeFactionSpawnPos,
+  generateFactionSpeciesBlueprint,
+  pickFactionGatherTarget,
+  resolveTargetSettlementBreachWaypoint,
+  stepNpcUnstuck,
+} from './factionSpecies';
 import {
   canAdvanceEra,
   formatDurationMMSS,
@@ -116,6 +138,12 @@ import {
   computeAimLaunchVelocity,
   computeAllyWallSpikeBacklash,
   computeGuardedIncomingDamage,
+  GUARD_INVULN_DURATION_SEC,
+  GUARD_COOLDOWN_SEC,
+  createGuardShieldState,
+  activateGuardShield,
+  tickGuardShield,
+  isGuardShieldActive,
   computeManualBallisticVelocity,
   computeMeleeComboHit,
   computeNpcProjectileShot,
@@ -147,12 +175,16 @@ import {
 } from './respawnSystem';
 import { computeVisionProfile } from './visionSystem';
 import {
+  VEHICLE_BUILD_DURATION_SEC,
   VEHICLES_BY_ID,
   computeVehiclePerformance,
   craftOrRepairVehicle,
   damageVehicleState,
   evaluateVehicleAccess,
+  normalizeVehicleFleet,
   repairDamagedVehicle,
+  startVehicleBuild,
+  tickVehicleBuilds,
 } from './vehiclesSystem';
 import {
   CITY_DEFENSE_TRIGGER_COOLDOWN_SEC,
@@ -261,7 +293,8 @@ test('parseSporeAnalogDna migrates legacy v1 save safely to v3 without crashing'
   if (!res.ok) return;
   assert.equal(res.data.version, 3);
   assert.equal(res.data.eraIndex, 1);
-  assert.equal(res.data.posture, 'upright');
+  // Upright posture now unlocks at Era 2, so Era 1 legacy save falls back safely to aquatic
+  assert.equal(res.data.posture, 'aquatic');
   assert.equal(createPresetSave('amphibian').posture, 'aquatic');
   assert.equal(res.data.factions.length, 4);
   assert.equal(res.data.squad.formation, 'wedge');
@@ -1619,8 +1652,25 @@ test('new mouths, ears slot, 12 internal organs gameplay mechanics, and MQTT app
   assert.deepEqual(sanitized.internalOrgans, ['organ_chloroplast', 'organ_bio_heart']);
 });
 
-test('active guard (X) halves both melee and ranged incoming damage, spends stamina, and degrades cleanly at low stamina', () => {
-  // Unblocked melee hit vs guarded melee hit -> 50% damage
+test('active guard (X) grants 1s full invulnerability (0 damage) with 6s cooldown and blocks melee, ranged, and boss hits', () => {
+  assert.equal(GUARD_INVULN_DURATION_SEC, 1.0);
+  assert.equal(GUARD_COOLDOWN_SEC, 6.0);
+
+  // Guard state machine: ready -> activate -> 1s active -> 6s cooldown -> ready
+  let shield = createGuardShieldState();
+  assert.equal(isGuardShieldActive(shield), false);
+
+  const act1 = activateGuardShield(shield);
+  assert.equal(act1.activated, true);
+  shield = act1.state;
+  assert.equal(isGuardShieldActive(shield), true);
+  assert.equal(shield.activeRemainingSec, 1.0);
+
+  // Cannot re-trigger while active
+  const actWhileActive = activateGuardShield(shield);
+  assert.equal(actWhileActive.activated, false);
+
+  // Unblocked melee hit vs invulnerable melee/ranged/boss hits -> 0 damage
   const unguardedMelee = computeGuardedIncomingDamage(40, {
     blockReduction: 0,
     isGuarding: false,
@@ -1629,46 +1679,55 @@ test('active guard (X) halves both melee and ranged incoming damage, spends stam
   });
   const guardedMelee = computeGuardedIncomingDamage(40, {
     blockReduction: 0,
-    isGuarding: true,
+    isGuarding: isGuardShieldActive(shield),
     attackKind: 'melee',
-    currentStamina: 50,
+    currentStamina: 0,
+  });
+  const guardedRanged = computeGuardedIncomingDamage(30, {
+    blockReduction: 0.2,
+    isGuarding: isGuardShieldActive(shield),
+    attackKind: 'ranged',
+    currentStamina: 0,
+  });
+  const guardedBoss = computeGuardedIncomingDamage(120, {
+    blockReduction: 0,
+    isGuarding: isGuardShieldActive(shield),
+    attackKind: 'boss',
+    currentStamina: 0,
   });
   assert.equal(unguardedMelee.blocked, false);
   assert.equal(unguardedMelee.finalDamage, 40);
   assert.equal(guardedMelee.blocked, true);
-  assert.equal(guardedMelee.finalDamage, 20);
-  assert.ok(guardedMelee.staminaCost > 0);
-
-  // Ranged projectile while guarding -> also 50% damage
-  const unguardedRanged = computeGuardedIncomingDamage(30, {
-    blockReduction: 0.2,
-    isGuarding: false,
-    attackKind: 'ranged',
-    currentStamina: 40,
-  });
-  const guardedRanged = computeGuardedIncomingDamage(30, {
-    blockReduction: 0.2,
-    isGuarding: true,
-    attackKind: 'ranged',
-    currentStamina: 40,
-  });
-  assert.equal(unguardedRanged.finalDamage, 24);
+  assert.equal(guardedMelee.finalDamage, 0);
+  assert.equal(guardedMelee.staminaCost, 0);
   assert.equal(guardedRanged.blocked, true);
-  assert.equal(guardedRanged.finalDamage, 12);
-  assert.equal(guardedRanged.staminaCost, 5);
+  assert.equal(guardedRanged.finalDamage, 0);
+  assert.equal(guardedBoss.blocked, true);
+  assert.equal(guardedBoss.finalDamage, 0);
 
-  // Insufficient stamina (< 4) cannot block
-  const exhausted = computeGuardedIncomingDamage(40, {
-    blockReduction: 0,
-    isGuarding: true,
-    attackKind: 'boss',
-    currentStamina: 2,
-  });
-  assert.equal(exhausted.blocked, false);
-  assert.equal(exhausted.finalDamage, 40);
-  assert.equal(exhausted.staminaCost, 0);
+  // After 0.6s, still invulnerable (0.4s left)
+  shield = tickGuardShield(shield, 0.6);
+  assert.equal(isGuardShieldActive(shield), true);
+  assert.ok(Math.abs(shield.activeRemainingSec - 0.4) < 1e-6);
 
-  // Gather focus cycle (3 + E) moves cleanly all -> wood -> stone -> food -> all
+  // After another 0.4s (total 1.0s), invulnerability expires and 6.0s cooldown begins
+  shield = tickGuardShield(shield, 0.4);
+  assert.equal(isGuardShieldActive(shield), false);
+  assert.equal(shield.activeRemainingSec, 0);
+  assert.ok(Math.abs(shield.cooldownRemainingSec - 6.0) < 1e-6);
+
+  // Cannot re-activate during cooldown
+  assert.equal(activateGuardShield(shield).activated, false);
+  shield = tickGuardShield(shield, 5.5);
+  assert.ok(shield.cooldownRemainingSec > 0.4);
+  assert.equal(activateGuardShield(shield).activated, false);
+
+  // After remaining 0.5s cooldown expires, shield is ready again
+  shield = tickGuardShield(shield, 0.5);
+  assert.equal(shield.cooldownRemainingSec, 0);
+  assert.equal(activateGuardShield(shield).activated, true);
+
+  // Gather focus cycle (3 + E) moves cleanly all -> wood -> stone -> ore -> food -> all
   assert.equal(nextGatherFocus('all'), 'wood');
   assert.equal(nextGatherFocus('wood'), 'stone');
   assert.equal(nextGatherFocus('stone'), 'ore');
@@ -3817,4 +3876,430 @@ test('MQTT world snapshot and peer state preserve full boss timers/telegraphs, w
   assert.equal(snap.wild[0].state, 'chase');
   assert.equal(snap.wild[1].state, 'ko');
 });
+
+test('graphicsSettings presets, normalization, draw distance caps, shadow sizes and particle scaling work cleanly', () => {
+  const potato = applyGraphicsPreset('potato');
+  assert.equal(potato.preset, 'potato');
+  assert.equal(potato.shadows, 'off');
+  assert.equal(potato.simplifiedAnimations, true);
+  assert.equal(potato.showFoliageDecor, false);
+  assert.equal(potato.fpsCap, 30);
+  assert.ok(potato.resolutionScale <= 0.75);
+
+  const high = applyGraphicsPreset('high');
+  assert.equal(high.preset, 'high');
+  assert.equal(high.shadows, 'high');
+  assert.equal(high.simplifiedAnimations, false);
+  assert.equal(high.fpsCap, 0);
+
+  const custom = normalizeGraphicsSettings({
+    ...GRAPHICS_PRESETS.low.settings,
+    resolutionScale: 1.55,
+  });
+  assert.equal(custom.preset, 'custom');
+  assert.equal(detectMatchingPreset(GRAPHICS_PRESETS.medium.settings), 'medium');
+
+  const clamped = normalizeGraphicsSettings({
+    resolutionScale: 99,
+    drawDistance: 'invalid',
+    shadows: 'ultra_broken',
+    fpsCap: 144,
+  });
+  assert.equal(clamped.resolutionScale, 2.0);
+  assert.equal(clamped.drawDistance, 'far');
+  assert.equal(clamped.shadows, 'medium');
+  assert.equal(clamped.fpsCap, 60);
+
+  const nearCaps = computeDrawDistanceCaps('near', true);
+  const ultraCaps = computeDrawDistanceCaps('ultra', false);
+  assert.ok(nearCaps.maxFogFar < ultraCaps.maxFogFar);
+  assert.ok(nearCaps.entityCullDist < ultraCaps.entityCullDist);
+  assert.ok(nearCaps.animIntervalSec > 0);
+  assert.equal(ultraCaps.animIntervalSec, 0);
+
+  assert.equal(computeShadowMapSize('off'), 0);
+  assert.equal(computeShadowMapSize('low'), 512);
+  assert.equal(computeShadowMapSize('high'), 2048);
+  assert.ok(computeParticleCount(20, 'minimal') < computeParticleCount(20, 'high'));
+});
+
+test('posture progression locks upright until Era 2 and raptor/arched until Era 1', () => {
+  assert.equal(POSTURE_MIN_ERA.aquatic, 0);
+  assert.equal(POSTURE_MIN_ERA.quadruped, 0);
+  assert.equal(POSTURE_MIN_ERA.raptor, 1);
+  assert.equal(POSTURE_MIN_ERA.arched, 1);
+  assert.equal(POSTURE_MIN_ERA.upright, 2);
+
+  assert.equal(isPostureUnlockedForEra('aquatic', 0), true);
+  assert.equal(isPostureUnlockedForEra('quadruped', 0), true);
+  assert.equal(isPostureUnlockedForEra('raptor', 0), false);
+  assert.equal(isPostureUnlockedForEra('upright', 0), false);
+  assert.equal(isPostureUnlockedForEra('upright', 1), false);
+  assert.equal(isPostureUnlockedForEra('raptor', 1), true);
+  assert.equal(isPostureUnlockedForEra('upright', 2), true);
+});
+
+test('wings have zero free/Era-0 options and boss drops still respect eraRequired strictly', () => {
+  const wings = PARTS_CATALOG.filter((p) => p.slot === 'wings');
+  assert.ok(wings.length >= 4);
+  for (const w of wings) {
+    assert.equal(w.unlockedByDefault, false, `Wing ${w.id} must not be free at start`);
+    assert.ok((w.eraRequired ?? 0) >= 1, `Wing ${w.id} must require Era >= 1`);
+  }
+
+  // Boss-dropped high-tier wings cannot be equipped before their required era
+  const dragonWings = PARTS_BY_ID['wings_dragon'];
+  assert.ok(dragonWings);
+  assert.equal(isPartEraLocked(dragonWings, 0), true);
+  assert.equal(isPartEraLocked(dragonWings, 3), true);
+  assert.equal(isPartEraLocked(dragonWings, 4), false);
+
+  const eagleWings = PARTS_BY_ID['wings_eagle'];
+  assert.ok(eagleWings);
+  assert.equal(isPartEraLocked(eagleWings, 1), true);
+  assert.equal(isPartEraLocked(eagleWings, 3), false);
+
+  // Reduced starter free parts: core slots have at most 2 free options
+  for (const slot of ['body', 'eyes', 'mouth', 'arms', 'legs', 'tail'] as const) {
+    const freeCount = PARTS_CATALOG.filter((p) => p.slot === slot && p.unlockedByDefault).length;
+    assert.ok(freeCount >= 1 && freeCount <= 2, `Slot ${slot} should have 1..2 free starter parts, got ${freeCount}`);
+  }
+});
+
+test('Era 5 special_jetpack grants jetpack flight + hover with longer endurance than regular wings', () => {
+  const jetpack = PARTS_BY_ID['special_jetpack'];
+  assert.ok(jetpack);
+  assert.equal(jetpack.slot, 'special');
+  assert.equal(jetpack.eraRequired, 5);
+  assert.equal(jetpack.wingType, 'jetpack');
+
+  const base = createPresetSave('amphibian');
+  const withJetpack = [
+    ...base.parts.filter((p) => p.slot !== 'special' && p.slot !== 'wings'),
+    { slot: 'special' as const, partId: 'special_jetpack', attachment: 'mid' as const, scale: 1.0 },
+  ];
+  const withEagle = [
+    ...base.parts.filter((p) => p.slot !== 'special' && p.slot !== 'wings'),
+    { slot: 'wings' as const, partId: 'wings_eagle', attachment: 'mid' as const, scale: 1.0 },
+  ];
+
+  const jetMetrics = computeCreatureStats(withJetpack, base.diet, undefined, 'upright');
+  const eagleMetrics = computeCreatureStats(withEagle, base.diet, undefined, 'upright');
+
+  assert.equal(jetMetrics.derived.hasJetpack, true);
+  assert.equal(jetMetrics.derived.wingType, 'jetpack');
+  assert.equal(jetMetrics.derived.flightCapability, 'jetpack');
+  assert.equal(jetMetrics.derived.canHover, true);
+  assert.equal(jetMetrics.derived.canDoubleJump, true);
+  assert.ok(
+    jetMetrics.derived.flightStaminaPerSec < eagleMetrics.derived.flightStaminaPerSec * 0.65,
+    `Jetpack drain (${jetMetrics.derived.flightStaminaPerSec}) should be much lower than eagle wings (${eagleMetrics.derived.flightStaminaPerSec})`
+  );
+});
+
+test('internal organ capacity scales from 2 in Era 0 up to 5 in Era 5, and placements normalize safely', () => {
+  assert.equal(getMaxInternalOrgansForEra(0), 2);
+  assert.equal(getMaxInternalOrgansForEra(1), 3);
+  assert.equal(getMaxInternalOrgansForEra(2), 3);
+  assert.equal(getMaxInternalOrgansForEra(3), 4);
+  assert.equal(getMaxInternalOrgansForEra(4), 4);
+  assert.equal(getMaxInternalOrgansForEra(5), 5);
+
+  const normalized = normalizeOrganPlacements({
+    organ_bio_heart: { x: 9.5, y: -5.0, z: 0.42 },
+  });
+  assert.deepEqual(normalized.organ_bio_heart, { x: 1, y: -1, z: 0.42 });
+  assert.ok(DEFAULT_ORGAN_PLACEMENTS.organ_bio_heart);
+});
+
+test('new human eyes and two new tails exist in catalog and compute valid stats', () => {
+  const humanEyes = PARTS_BY_ID['eyes_human'];
+  const fluffyTail = PARTS_BY_ID['tail_fluffy_plume'];
+  const scorpionTail = PARTS_BY_ID['tail_scorpion_stinger'];
+
+  assert.ok(humanEyes && humanEyes.slot === 'eyes' && humanEyes.visualStyle === 'eyes_human');
+  assert.ok(fluffyTail && fluffyTail.slot === 'tail' && fluffyTail.visualStyle === 'tail_fluffy_plume');
+  assert.ok(scorpionTail && scorpionTail.slot === 'tail' && scorpionTail.visualStyle === 'tail_scorpion_stinger');
+
+  const base = createPresetSave('amphibian');
+  const upgraded = base.parts.map((p) => {
+    if (p.slot === 'eyes') return { ...p, partId: 'eyes_human' };
+    if (p.slot === 'tail') return { ...p, partId: 'tail_scorpion_stinger' };
+    return p;
+  });
+  const m = computeCreatureStats(upgraded, base.diet);
+  assert.ok(m.derived.meleeBaseDamage > 0);
+  assert.ok(m.core.intellect > 0);
+});
+
+test('generateFactionSpeciesBlueprint creates independent randomized fat, giant, winged & armored enemy species without copying player parts', () => {
+  const factionIds = ['neutral_trade', 'aggressive_raider', 'forest_hunters', 'iron_bastion'] as const;
+  const roles = ['guardian', 'archer', 'infantry'] as const;
+  const seenArchetypes = new Set<string>();
+  const tribeSignatures = new Set<string>();
+
+  for (const fid of factionIds) {
+    let tribeSig = '';
+    for (let wi = 0; wi < 8; wi++) {
+      const bp = generateFactionSpeciesBlueprint({
+        worldSeed: 424242,
+        factionId: fid,
+        eraIndex: 2,
+        role: roles[wi % roles.length],
+        warriorIndex: wi,
+        isCommander: wi === 0,
+      });
+      seenArchetypes.add(bp.archetype);
+      if (wi === 0) tribeSig = `${bp.palette.primary}:${bp.palette.pattern}:${bp.parts.map((p) => p.partId).join(',')}`;
+      assert.ok(bp.parts.length >= 6, 'Enemy creature must have complete anatomical parts');
+      for (const p of bp.parts) {
+        assert.ok(PARTS_BY_ID[p.partId], `Invalid generated partId ${p.partId}`);
+      }
+      if (bp.archetype === 'winged_flier') {
+        assert.equal(bp.hasWings, true);
+        assert.ok(bp.flightAltitude >= 2.5);
+        assert.ok(bp.parts.some((p) => p.slot === 'wings'));
+      }
+      if (bp.archetype === 'fat_brute') {
+        const body = bp.parts.find((p) => p.slot === 'body');
+        assert.ok(body && (body.width ?? 1) >= 1.45, 'Fat brute should have wide body girth');
+        assert.ok(bp.hpMult > 1.3);
+      }
+      if (bp.archetype === 'tall_giant') {
+        assert.ok(bp.scaleMult >= 1.25, 'Tall giant should have towering scale');
+      }
+    }
+    tribeSignatures.add(tribeSig);
+  }
+
+  // Diverse archetypes generated across tribes
+  assert.ok(seenArchetypes.has('fat_brute'), 'Should generate fat_brute enemies');
+  assert.ok(seenArchetypes.has('tall_giant'), 'Should generate tall_giant enemies');
+  assert.ok(seenArchetypes.has('winged_flier'), 'Should generate winged_flier enemies');
+  assert.ok(tribeSignatures.size >= 3, 'Each tribe should look visually distinct');
+
+  // Different world seeds produce different species for the same faction
+  const s1 = generateFactionSpeciesBlueprint({
+    worldSeed: 1001,
+    factionId: 'aggressive_raider',
+    eraIndex: 1,
+    role: 'infantry',
+    warriorIndex: 0,
+  });
+  const s2 = generateFactionSpeciesBlueprint({
+    worldSeed: 987654,
+    factionId: 'aggressive_raider',
+    eraIndex: 1,
+    role: 'infantry',
+    warriorIndex: 0,
+  });
+  assert.notEqual(
+    `${s1.palette.primary}:${s1.parts.map((p) => p.partId).join(',')}`,
+    `${s2.palette.primary}:${s2.parts.map((p) => p.partId).join(',')}`
+  );
+});
+
+test('computeSafeFactionSpawnPos never spawns warriors inside circular wall rings across eras', () => {
+  const campX = 110;
+  const campZ = -60;
+  for (const wallRadius of [11.5, 13.5, 15.5, 18.0, 21.0]) {
+    for (let i = 0; i < 6; i++) {
+      const inside = computeSafeFactionSpawnPos(campX, campZ, wallRadius, i, 6, false);
+      const distIn = Math.hypot(inside.x - campX, inside.z - campZ);
+      assert.ok(distIn <= wallRadius - 3.0, `Courtyard spawn dist ${distIn} too close to wall ${wallRadius}`);
+      assert.ok(distIn >= 3.0, `Courtyard spawn dist ${distIn} too close to central hall`);
+
+      const outside = computeSafeFactionSpawnPos(campX, campZ, wallRadius, i, 6, true);
+      const distOut = Math.hypot(outside.x - campX, outside.z - campZ);
+      assert.ok(distOut >= wallRadius + 3.5, `External spawn dist ${distOut} must clear wall ${wallRadius}`);
+    }
+  }
+});
+
+test('stepNpcUnstuck recovers stalled city warriors and resolveTargetSettlementBreachWaypoint routes through breaches', () => {
+  const st = {
+    stuckTimer: 0,
+    lastCheckX: 102,
+    lastCheckZ: 0,
+    unstuckTimer: 0,
+    unstuckDirX: -1,
+    unstuckDirZ: 0,
+    consecutiveStucks: 0,
+  };
+  // Stall inside own city trying to exit outside walls
+  let res = stepNpcUnstuck(st, {
+    posX: 102,
+    posZ: 0.1,
+    goalX: 50,
+    goalZ: 0,
+    intendedSpeed: 2.5,
+    dt: 0.6,
+    ownCampX: 100,
+    ownCampZ: 0,
+    ownWallRadius: 14,
+  });
+  assert.equal(res.overrideDirX, null);
+
+  // Exceed 1.05s stalled -> triggers gate-aligned unstuck vector
+  res = stepNpcUnstuck(st, {
+    posX: 102.05,
+    posZ: 0.1,
+    goalX: 50,
+    goalZ: 0,
+    intendedSpeed: 2.5,
+    dt: 0.6,
+    ownCampX: 100,
+    ownCampZ: 0,
+    ownWallRadius: 14,
+  });
+  assert.ok(res.overrideDirX !== null && res.overrideDirX < -0.5, 'Unstuck should steer toward West Gate');
+  assert.equal(res.teleportToOwnGateExit, false);
+
+  // Advance past unstuck burst still trapped inside own walls -> second stall cleanly steps to outer West Gate lane
+  st.unstuckTimer = 0;
+  res = stepNpcUnstuck(st, {
+    posX: 102.1,
+    posZ: 0.1,
+    goalX: 50,
+    goalZ: 0,
+    intendedSpeed: 2.5,
+    dt: 1.2,
+    ownCampX: 100,
+    ownCampZ: 0,
+    ownWallRadius: 14,
+  });
+  assert.equal(res.teleportToOwnGateExit, true);
+  assert.ok(res.teleportX < 100 - 14 - 2.5);
+
+  // Target settlement breach routing: routes ground attackers straight to destroyed wall segment, while winged fliers fly directly
+  const walls = [
+    {
+      id: 'w1',
+      ownerId: 'player',
+      centerX: 0,
+      centerZ: 14,
+      halfWidth: 2,
+      halfDepth: 0.6,
+      yaw: 0,
+      hp: 0,
+      maxHp: 500,
+      isGate: false,
+      isOpen: false,
+      destroyed: true,
+    },
+    {
+      id: 'w2',
+      ownerId: 'player',
+      centerX: 14,
+      centerZ: 0,
+      halfWidth: 2,
+      halfDepth: 0.6,
+      yaw: 0,
+      hp: 500,
+      maxHp: 500,
+      isGate: false,
+      isOpen: false,
+      destroyed: false,
+    },
+  ];
+  const groundRoute = resolveTargetSettlementBreachWaypoint(18, 12, 0, 0, 0, 0, 14, walls, 'player', false);
+  assert.equal(groundRoute.routing, true);
+  assert.equal(groundRoute.x, 0);
+  assert.equal(groundRoute.z, 14);
+
+  const flierRoute = resolveTargetSettlementBreachWaypoint(18, 12, 0, 0, 0, 0, 14, walls, 'player', true);
+  assert.equal(flierRoute.routing, false);
+  assert.equal(flierRoute.x, 0);
+  assert.equal(flierRoute.z, 0);
+});
+
+test('pickFactionGatherTarget picks real resource nodes strictly outside faction walls for ambushable patrols', () => {
+  const candidates = [
+    { index: 0, kind: 'wood' as const, x: 105, z: 0, available: true }, // inside wall (dist 5) -> skip
+    { index: 1, kind: 'stone' as const, x: 132, z: 6, available: true }, // outside wall (dist ~32.5) -> valid
+    { index: 2, kind: 'ore' as const, x: 145, z: -12, available: true }, // outside wall (dist ~46.5) -> valid
+    { index: 3, kind: 'fruit' as const, x: 220, z: 0, available: true }, // too far (dist 120) -> skip
+    { index: 4, kind: 'wood' as const, x: 125, z: 0, available: false }, // already collected -> skip
+  ];
+  const picked = pickFactionGatherTarget(100, 0, 14, candidates, 3);
+  assert.ok(picked !== null);
+  assert.ok(picked.index === 1 || picked.index === 2);
+  const dist = Math.hypot(picked.x - 100, picked.z - 0);
+  assert.ok(dist >= 19 && dist <= 78);
+});
+
+test('vehicles take 30 seconds to build initially, persist exact HP across stow/summon cycles, and require 30s rebuild only when destroyed', () => {
+  assert.equal(VEHICLE_BUILD_DURATION_SEC, 30);
+  let fleet = normalizeVehicleFleet(undefined);
+  let resources = { wood: 50, stone: 40, ore: 30 };
+
+  // 1. Insufficient resources blocks build without starting timer
+  const poorAttempt = startVehicleBuild(fleet, 'mount_cart', { wood: 1, stone: 0, ore: 0 });
+  assert.equal(poorAttempt.ok, false);
+  assert.equal(poorAttempt.action, 'insufficient');
+  assert.equal(poorAttempt.fleet.mount_cart?.buildingRemainingSec ?? 0, 0);
+
+  // 2. Starting first build deducts resources and starts 30s countdown
+  const startRes = startVehicleBuild(fleet, 'mount_cart', resources);
+  assert.equal(startRes.ok, true);
+  assert.equal(startRes.action, 'started');
+  fleet = startRes.fleet;
+  resources = startRes.resources;
+  assert.equal(fleet.mount_cart?.crafted, false);
+  assert.equal(fleet.mount_cart?.buildingRemainingSec, 30);
+  assert.equal(resources.wood, 50 - VEHICLES_BY_ID.mount_cart.craftCost.wood);
+  assert.equal(resources.stone, 40 - VEHICLES_BY_ID.mount_cart.craftCost.stone);
+
+  // 3. Re-clicking while building reports remaining seconds without double-charging
+  const dupClick = startVehicleBuild(fleet, 'mount_cart', resources);
+  assert.equal(dupClick.ok, false);
+  assert.equal(dupClick.action, 'building');
+  assert.equal(dupClick.resources.wood, resources.wood);
+
+  // 4. evaluateVehicleAccess reports live building progress
+  const midTick = tickVehicleBuilds(fleet, 12);
+  assert.equal(midTick.changed, true);
+  assert.deepEqual(midTick.completed, []);
+  fleet = midTick.fleet;
+  const midAccess = evaluateVehicleAccess(2, 16, fleet).find((v) => v.def.id === 'mount_cart')!;
+  assert.equal(midAccess.building, true);
+  assert.equal(Math.ceil(midAccess.buildingRemainingSec), 18);
+  assert.equal(midAccess.crafted, false);
+
+  // 5. Completing remaining 18s finishes build at full maxHp
+  const doneTick = tickVehicleBuilds(fleet, 18.5);
+  assert.equal(doneTick.changed, true);
+  assert.deepEqual(doneTick.completed, ['mount_cart']);
+  fleet = doneTick.fleet;
+  assert.equal(fleet.mount_cart?.crafted, true);
+  assert.equal(fleet.mount_cart?.hp, VEHICLES_BY_ID.mount_cart.maxHp);
+  assert.equal(fleet.mount_cart?.buildingRemainingSec ?? 0, 0);
+
+  // 6. Taking damage lowers HP; stowing and re-summoning preserves EXACT HP instantly (0s, 0 cost)
+  const dmgRes = damageVehicleState(fleet, 'mount_cart', 60);
+  assert.equal(dmgRes.destroyed, false);
+  fleet = dmgRes.fleet;
+  const damagedHp = fleet.mount_cart?.hp ?? 0;
+  assert.ok(damagedHp > 0 && damagedHp < VEHICLES_BY_ID.mount_cart.maxHp);
+
+  const resummon = startVehicleBuild(fleet, 'mount_cart', { wood: 0, stone: 0, ore: 0 });
+  assert.equal(resummon.ok, true);
+  assert.equal(resummon.action, 'ready');
+  assert.equal(resummon.fleet.mount_cart?.hp, damagedHp, 'Re-summoning stowed vehicle must preserve exact remaining HP');
+
+  // 7. Once destroyed (hp === 0), vehicle must be rebuilt for 30s again
+  const killRes = damageVehicleState(fleet, 'mount_cart', 999);
+  assert.equal(killRes.destroyed, true);
+  fleet = killRes.fleet;
+  assert.equal(fleet.mount_cart?.hp, 0);
+
+  const rebuildRes = startVehicleBuild(fleet, 'mount_cart', { wood: 50, stone: 50, ore: 50 });
+  assert.equal(rebuildRes.ok, true);
+  assert.equal(rebuildRes.action, 'started');
+  assert.equal(rebuildRes.fleet.mount_cart?.buildingRemainingSec, 30);
+  assert.equal(rebuildRes.fleet.mount_cart?.crafted, false);
+});
+
+
+
 

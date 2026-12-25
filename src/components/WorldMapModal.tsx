@@ -1,16 +1,19 @@
 import React, { useEffect, useRef } from 'react';
-import { Compass, MapPin, X } from 'lucide-react';
-import { FactionCampState, PLAYABLE_SETTLEMENTS, PlayableSettlementId, getSettlementSlot } from '../core/factionsSystem';
-import { MqttSettlementRecord } from '../net/mqttRoom';
-import { BIOME_LABELS, BiomeType, MINI_LAKES, NEST_POS, WORLD_PLAY_RADIUS, getBiomeAt } from '../three/terrain';
+import { X, Compass, MapPin } from 'lucide-react';
+import { BiomeType, getBiomeAt } from '../three/terrain';
+import { ERAS_CATALOG } from '../core/erasCatalog';
+import type { EraIndex } from '../core/erasCatalog';
+import { PLAYABLE_SETTLEMENTS } from '../core/factionsSystem';
+import type { FactionCampState, FactionId, PlayableSettlementId } from '../core/factionsSystem';
+import type { MqttSettlementRecord } from '../net/mqttRoom';
 
 export interface MapMarkerEntity {
   x: number;
   z: number;
+  kind: 'ally' | 'enemy' | 'boss' | 'coop_player';
   label: string;
   dropLabel?: string;
   color: string;
-  kind: 'ally' | 'enemy' | 'vehicle' | 'boss' | 'coop_player';
   isAquatic?: boolean;
   defeated?: boolean;
 }
@@ -22,44 +25,66 @@ interface WorldMapModalProps {
   playerZ: number;
   playerYawDeg: number;
   visionMeters: number;
-  currentBiome: BiomeType;
+  currentBiome?: BiomeType;
+  factions: FactionCampState[];
+  entities: MapMarkerEntity[];
   homeSettlementId?: PlayableSettlementId;
   roomSettlements?: MqttSettlementRecord[];
   localPlayerId?: string | null;
-  factions: FactionCampState[];
-  entities: MapMarkerEntity[];
 }
 
-// Cached offscreen terrain bitmap so opening M map is instantaneous (0ms)!
+const WORLD_MIN = -220;
+const WORLD_MAX = 250;
+const WORLD_SPAN = WORLD_MAX - WORLD_MIN;
+export const MAP_PX = 520;
+const MAP_RES = MAP_PX;
+
 let cachedBiomeCanvas: HTMLCanvasElement | null = null;
-export const MAP_PX = 420;
 
 export function getBiomeBaseCanvas(): HTMLCanvasElement {
   if (cachedBiomeCanvas) return cachedBiomeCanvas;
   const c = document.createElement('canvas');
-  c.width = MAP_PX;
-  c.height = MAP_PX;
+  c.width = MAP_RES;
+  c.height = MAP_RES;
   const ctx = c.getContext('2d')!;
-  const img = ctx.createImageData(MAP_PX, MAP_PX);
+  const img = ctx.createImageData(MAP_RES, MAP_RES);
   const data = img.data;
 
-  const palette: Record<BiomeType, [number, number, number]> = {
-    deep_water: [17, 68, 94],
-    shallow_water: [26, 138, 152],
-    beach: [218, 187, 122],
-    plains: [118, 174, 72],
-    forest: [47, 114, 52],
-    mountains: [112, 116, 124],
-  };
-
-  const span = WORLD_PLAY_RADIUS * 2;
-  for (let py = 0; py < MAP_PX; py++) {
-    const wz = (py / MAP_PX - 0.5) * span;
-    for (let px = 0; px < MAP_PX; px++) {
-      const wx = (px / MAP_PX - 0.5) * span;
-      const b = getBiomeAt(wx, wz);
-      const [r, g, bl] = palette[b];
-      const idx = (py * MAP_PX + px) * 4;
+  for (let py = 0; py < MAP_RES; py++) {
+    const wz = WORLD_MIN + (py / MAP_RES) * WORLD_SPAN;
+    for (let px = 0; px < MAP_RES; px++) {
+      const wx = WORLD_MIN + (px / MAP_RES) * WORLD_SPAN;
+      // Ignore inland mini-lakes on the map bitmap so lakes don't clutter the world map
+      const b = getBiomeAt(wx, wz, true);
+      let r = 80;
+      let g = 145;
+      let bl = 75;
+      if (b === 'deep_water') {
+        r = 14;
+        g = 76;
+        bl = 114;
+      } else if (b === 'shallow_water') {
+        r = 38;
+        g = 152;
+        bl = 178;
+      } else if (b === 'beach') {
+        r = 224;
+        g = 198;
+        bl = 136;
+      } else if (b === 'plains') {
+        r = 128;
+        g = 178;
+        bl = 84;
+      } else if (b === 'forest') {
+        r = 56;
+        g = 124;
+        bl = 64;
+      } else if (b === 'mountains') {
+        r = 132;
+        g = 130;
+        bl = 136;
+      }
+      const idx = (py * MAP_RES + px) * 4;
       data[idx] = r;
       data[idx + 1] = g;
       data[idx + 2] = bl;
@@ -67,19 +92,98 @@ export function getBiomeBaseCanvas(): HTMLCanvasElement {
     }
   }
   ctx.putImageData(img, 0, 0);
-
-  // Subtle biome labels
-  ctx.font = 'bold 12px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillStyle = 'rgba(255,255,255,0.72)';
-  const toPx = (v: number) => ((v / span) + 0.5) * MAP_PX;
-  ctx.fillText('МОРЕ', toPx(-145), toPx(0));
-  ctx.fillText('ЛЕС', toPx(148), toPx(-175));
-  ctx.fillText('РАВНИНА', toPx(195), toPx(42));
-  ctx.fillText('ГОРЫ И СКАЛЫ', toPx(135), toPx(172));
-
   cachedBiomeCanvas = c;
   return c;
+}
+
+function worldToMap(x: number, z: number): { mx: number; my: number } {
+  return {
+    mx: ((x - WORLD_MIN) / WORLD_SPAN) * MAP_RES,
+    my: ((z - WORLD_MIN) / WORLD_SPAN) * MAP_RES,
+  };
+}
+
+/**
+ * Short 1-word boss names for crisp, clutter-free map badges.
+ */
+function getShortBossLabel(rawLabel: string): string {
+  const lower = rawLabel.toLowerCase();
+  if (lower.includes('краб') || lower.includes('кракен')) return 'Краб';
+  if (lower.includes('голем')) return 'Голем';
+  if (lower.includes('колосс')) return 'Колосс';
+  if (lower.includes('левиафан')) return 'Левиафан';
+  if (lower.includes('мегалодон')) return 'Мегалодон';
+  const parts = rawLabel.trim().split(/[\s-]+/);
+  return parts[parts.length - 1] || rawLabel;
+}
+
+/**
+ * Draw a crisp, unmistakable fortified city emblem (shield/citadel shape + halo + bold title)
+ */
+function drawCityMarker(
+  ctx: CanvasRenderingContext2D,
+  mx: number,
+  my: number,
+  opts: {
+    fillColor: string;
+    borderColor: string;
+    label: string;
+    subBadge?: string;
+    isOwn?: boolean;
+    destroyed?: boolean;
+  }
+) {
+  const r = opts.isOwn ? 13 : 11;
+
+  ctx.save();
+  // Soft outer contrast ring so cities stand out immediately against any biome
+  ctx.beginPath();
+  ctx.arc(mx, my, r + 5, 0, Math.PI * 2);
+  ctx.fillStyle = opts.isOwn ? 'rgba(250, 204, 21, 0.24)' : 'rgba(6, 18, 22, 0.42)';
+  ctx.fill();
+
+  // Fortified octagon/citadel badge
+  ctx.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const a = (i * Math.PI) / 4 + Math.PI / 8;
+    const px = mx + Math.cos(a) * r;
+    const py = my + Math.sin(a) * r;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fillStyle = opts.destroyed ? '#475569' : opts.fillColor;
+  ctx.fill();
+  ctx.strokeStyle = opts.borderColor;
+  ctx.lineWidth = opts.isOwn ? 2.8 : 2.2;
+  ctx.stroke();
+
+  // Inner castle/tower silhouette (3 battlements)
+  ctx.fillStyle = '#071317';
+  const bw = opts.isOwn ? 11 : 9;
+  const bh = opts.isOwn ? 8 : 7;
+  ctx.fillRect(mx - bw / 2, my - bh / 2 + 2, bw, bh - 2);
+  const toothW = bw / 5;
+  ctx.fillRect(mx - bw / 2, my - bh / 2 - 1, toothW, 3);
+  ctx.fillRect(mx - toothW / 2, my - bh / 2 - 1, toothW, 3);
+  ctx.fillRect(mx + bw / 2 - toothW, my - bh / 2 - 1, toothW, 3);
+
+  // Crisp dark label backdrop below the city emblem
+  ctx.font = opts.isOwn ? 'bold 11.5px system-ui, sans-serif' : 'bold 10.5px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  const titleText = opts.subBadge ? `${opts.label} (${opts.subBadge})` : opts.label;
+  const textW = ctx.measureText(titleText).width;
+  const boxX = mx - textW / 2 - 5;
+  const boxY = my + r + 4;
+  ctx.fillStyle = 'rgba(5, 16, 20, 0.88)';
+  ctx.fillRect(boxX, boxY, textW + 10, 16);
+  ctx.strokeStyle = opts.isOwn ? 'rgba(250, 204, 21, 0.65)' : 'rgba(255, 255, 255, 0.22)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(boxX, boxY, textW + 10, 16);
+
+  ctx.fillStyle = opts.destroyed ? '#94a3b8' : opts.isOwn ? '#fef08a' : '#f8fafc';
+  ctx.fillText(titleText, mx, boxY + 11.5);
+  ctx.restore();
 }
 
 export const WorldMapModal: React.FC<WorldMapModalProps> = ({
@@ -89,302 +193,280 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
   playerZ,
   playerYawDeg,
   visionMeters,
-  currentBiome,
-  homeSettlementId = 'player',
-  roomSettlements,
-  localPlayerId = null,
   factions,
   entities,
+  homeSettlementId = 'player',
+  roomSettlements = [],
+  localPlayerId = null,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
-    if (!open || !canvasRef.current) return;
-    const ctx = canvasRef.current.getContext('2d');
+    if (!open) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const base = getBiomeBaseCanvas();
-    ctx.drawImage(base, 0, 0);
+    // 1. Cached biome base (without inland mini-lakes)
+    ctx.drawImage(getBiomeBaseCanvas(), 0, 0);
 
-    const span = WORLD_PLAY_RADIUS * 2;
-    const toX = (wx: number) => ((wx / span) + 0.5) * MAP_PX;
-    const toY = (wz: number) => ((wz / span) + 0.5) * MAP_PX;
-    const pxPerMeter = MAP_PX / span;
-
-    // Player vision range circle
-    const ppx = toX(playerX);
-    const ppy = toY(playerZ);
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(ppx, ppy, Math.max(12, visionMeters * pxPerMeter), 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
-    ctx.lineWidth = 1.5;
-    ctx.setLineDash([4, 4]);
-    ctx.stroke();
-    ctx.restore();
-
-    const roomById = new Map<PlayableSettlementId, MqttSettlementRecord>();
-    if (roomSettlements) {
-      for (const rs of roomSettlements) roomById.set(rs.id, rs);
-    }
-
-    // Draw 5 inland freshwater mini-lakes (drinkable water + freshwater fish!)
-    for (const lake of MINI_LAKES) {
-      const lx = toX(lake.x);
-      const ly = toY(lake.z);
-      const lr = Math.max(5.5, lake.radius * pxPerMeter);
-      ctx.save();
+    // 2. Subtle compass grid
+    ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+    ctx.lineWidth = 1;
+    for (let i = 1; i < 6; i++) {
+      const p = (MAP_RES / 6) * i;
       ctx.beginPath();
-      ctx.arc(lx, ly, lr, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(20, 184, 166, 0.85)';
-      ctx.fill();
-      ctx.strokeStyle = '#99f6e4';
-      ctx.lineWidth = 1.4;
+      ctx.moveTo(p, 0);
+      ctx.lineTo(p, MAP_RES);
       ctx.stroke();
-      ctx.font = 'bold 9px system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.lineWidth = 2.6;
-      ctx.strokeStyle = 'rgba(2, 6, 23, 0.85)';
-      ctx.strokeText('Озеро', lx, ly - lr - 3);
-      ctx.fillStyle = '#bae6fd';
-      ctx.fillText('Озеро', lx, ly - lr - 3);
-      ctx.restore();
+      ctx.beginPath();
+      ctx.moveTo(0, p);
+      ctx.lineTo(MAP_RES, p);
+      ctx.stroke();
     }
 
-    // Own camp marker (supports ANY of the 5 settlements!)
-    const ownSlot = getSettlementSlot(homeSettlementId);
-    const ownX = homeSettlementId === 'player' ? NEST_POS.x : ownSlot.posX;
-    const ownZ = homeSettlementId === 'player' ? NEST_POS.z : ownSlot.posZ;
-    const nx = toX(ownX);
-    const ny = toY(ownZ);
-    ctx.fillStyle = '#2dd4bf';
-    ctx.strokeStyle = '#042f2e';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(nx, ny, 7, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-    ctx.font = 'bold 11px system-ui, sans-serif';
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = 'rgba(2, 6, 23, 0.9)';
+    // 3. Minimal biome labels (keep clear of city spots)
+    ctx.font = 'bold 10px system-ui, sans-serif';
     ctx.textAlign = 'center';
-    ctx.strokeText(`Ваш лагерь`, nx, ny - 10);
-    ctx.fillStyle = '#99f6e4';
-    ctx.fillText(`Ваш лагерь`, nx, ny - 10);
-
-    // If local player chose another settlement, still draw the 'player' bay slot if another player owns it!
-    if (homeSettlementId !== 'player') {
-      const bayRec = roomById.get('player');
-      const bx = toX(NEST_POS.x);
-      const by = toY(NEST_POS.z);
-      const isHumanPeer = Boolean(bayRec?.ownerId && bayRec.ownerId !== localPlayerId);
-      ctx.fillStyle = isHumanPeer ? '#38bdf8' : '#94a3b8';
-      ctx.strokeStyle = '#0f172a';
-      ctx.lineWidth = 2;
-      ctx.fillRect(bx - 5.5, by - 5.5, 11, 11);
-      ctx.strokeRect(bx - 5.5, by - 5.5, 11, 11);
-      ctx.font = 'bold 10px system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = 'rgba(2, 6, 23, 0.85)';
-      const bayLabel = isHumanPeer
-        ? `★ ${bayRec?.ownerName ?? 'Игрок'} (Эп.${bayRec?.eraIndex ?? 0})`
-        : `${PLAYABLE_SETTLEMENTS[0].name}`;
-      ctx.strokeText(bayLabel, bx, by - 9);
-      ctx.fillStyle = isHumanPeer ? '#bae6fd' : '#cbd5e1';
-      ctx.fillText(bayLabel, bx, by - 9);
+    ctx.fillStyle = 'rgba(255,255,255,0.52)';
+    const biomeTags: { x: number; z: number; text: string }[] = [
+      { x: -120, z: 0, text: 'ОКЕАН' },
+      { x: 108, z: -160, text: 'ЛЕС' },
+      { x: 146, z: 146, text: 'ГОРЫ' },
+    ];
+    for (const lb of biomeTags) {
+      const p = worldToMap(lb.x, lb.z);
+      ctx.fillText(lb.text, p.mx, p.my);
     }
 
-    // 4 Biome settlements (either AI bot tribe or another co-op player's base!)
+    // 4. Player eye-vision circle (subtle)
+    const playerP = worldToMap(playerX, playerZ);
+    const visionPx = (visionMeters / WORLD_SPAN) * MAP_RES;
+    ctx.beginPath();
+    ctx.arc(playerP.mx, playerP.my, visionPx, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.08)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(125, 211, 252, 0.45)';
+    ctx.setLineDash([5, 4]);
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // 5. Cities / Settlements — unmistakable fortified markers
+    const claimedByMap = new Map<PlayableSettlementId, MqttSettlementRecord>();
+    for (const rec of roomSettlements) {
+      if (rec.ownerId) claimedByMap.set(rec.id, rec);
+    }
+
+    // Local player's own home city
+    const ownSettlement =
+      PLAYABLE_SETTLEMENTS.find((s) => s.id === homeSettlementId) ?? PLAYABLE_SETTLEMENTS[0];
+    const homeP = worldToMap(ownSettlement.posX, ownSettlement.posZ);
+    drawCityMarker(ctx, homeP.mx, homeP.my, {
+      fillColor: '#facc15',
+      borderColor: '#ffffff',
+      label: 'Ваш город',
+      isOwn: true,
+    });
+
+    // If local player settled elsewhere in co-op, show 'player' bay if another human claimed it
+    if (homeSettlementId !== 'player') {
+      const baySettlement = PLAYABLE_SETTLEMENTS[0];
+      const bayClaim = claimedByMap.get('player');
+      if (bayClaim && bayClaim.ownerId && bayClaim.ownerId !== localPlayerId) {
+        const bp = worldToMap(baySettlement.posX, baySettlement.posZ);
+        drawCityMarker(ctx, bp.mx, bp.my, {
+          fillColor: '#38bdf8',
+          borderColor: '#e0f2fe',
+          label: bayClaim.ownerName || baySettlement.name,
+          subBadge: 'Игрок',
+        });
+      }
+    }
+
+    // Neighboring cities & tribes
     for (const f of factions) {
-      if (f.id === homeSettlementId) continue;
-      const fx = toX(f.posX);
-      const fy = toY(f.posZ);
-      const rs = roomById.get(f.id);
-      const isHumanPeer = Boolean(rs?.ownerId && rs.ownerId !== localPlayerId);
-      const col = isHumanPeer
-        ? '#38bdf8'
-        : f.relation === 'captured' || f.relation === 'vassal'
-          ? '#4ade80'
-          : f.relation === 'allied' || f.relation === 'tributary'
-            ? '#38bdf8'
-            : f.relation === 'hostile'
-              ? '#fb7185'
-              : '#fbbf24';
-      ctx.fillStyle = col;
-      ctx.strokeStyle = isHumanPeer ? '#e0f2fe' : '#0f172a';
-      ctx.lineWidth = 2;
-      if (isHumanPeer) {
-        ctx.beginPath();
-        ctx.arc(fx, fy, 6.5, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-      } else {
-        ctx.fillRect(fx - 5.5, fy - 5.5, 11, 11);
-        ctx.strokeRect(fx - 5.5, fy - 5.5, 11, 11);
+      if (f.id === (homeSettlementId as FactionId)) continue;
+      const fp = worldToMap(f.posX, f.posZ);
+      const claim = claimedByMap.get(f.id);
+      if (claim && claim.ownerId && claim.ownerId !== localPlayerId) {
+        drawCityMarker(ctx, fp.mx, fp.my, {
+          fillColor: '#38bdf8',
+          borderColor: '#e0f2fe',
+          label: claim.ownerName || f.name,
+          subBadge: 'Игрок',
+        });
+        continue;
       }
 
-      ctx.font = 'bold 10px system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = 'rgba(2, 6, 23, 0.85)';
-      const eraBadge = isHumanPeer
-        ? `★ ${rs?.ownerName ?? 'Игрок'} (Эп.${rs?.eraIndex ?? 0}${rs?.eraSubStage === 1 ? '★' : ''})`
-        : `${f.name} (Эп.${f.eraIndex}${f.eraSubStage === 1 ? '★' : ''})`;
-      ctx.strokeText(eraBadge, fx, fy - 10);
-      ctx.fillStyle = isHumanPeer ? '#bae6fd' : '#ffffff';
-      ctx.fillText(eraBadge, fx, fy - 10);
+      const eraEntry = ERAS_CATALOG[f.eraIndex as EraIndex];
+      const eraLabel = `Эп.${eraEntry?.index ?? f.eraIndex}`;
+      const col =
+        f.relation === 'destroyed'
+          ? '#64748b'
+          : f.relation === 'allied'
+            ? '#22c55e'
+            : f.relation === 'vassal'
+              ? '#a855f7'
+              : f.relation === 'hostile'
+                ? '#ef4444'
+                : f.primaryColor;
+      drawCityMarker(ctx, fp.mx, fp.my, {
+        fillColor: col,
+        borderColor: f.relation === 'hostile' ? '#fecaca' : '#f8fafc',
+        label: f.name,
+        subBadge: f.relation === 'destroyed' ? 'Руины' : eraLabel,
+        destroyed: f.relation === 'destroyed',
+      });
     }
 
-    // Entities (squad, vehicles, detected predators, colossal bosses, co-op players)
+    // 6. Entities: ONLY bosses (short 1-word label), squad allies, and co-op teammates — NO regular wild mobs!
     for (const ent of entities) {
-      const ex = toX(ent.x);
-      const ey = toY(ent.z);
+      if (ent.kind === 'enemy') continue;
+
+      const ep = worldToMap(ent.x, ent.z);
       if (ent.kind === 'boss') {
-        const isWaterBoss = Boolean(ent.isAquatic);
+        const shortName = getShortBossLabel(ent.label);
+        const bossCol = ent.defeated ? '#64748b' : ent.isAquatic ? '#06b6d4' : '#ef4444';
+
+        // Crisp boss diamond icon
         ctx.save();
-        ctx.globalAlpha = ent.defeated ? 0.55 : 1.0;
-        // Subtle outer danger halo
         ctx.beginPath();
-        ctx.arc(ex, ey, 11.5, 0, Math.PI * 2);
-        ctx.fillStyle = isWaterBoss ? 'rgba(6, 182, 212, 0.25)' : 'rgba(220, 38, 38, 0.24)';
+        ctx.moveTo(ep.mx, ep.my - 8);
+        ctx.lineTo(ep.mx + 8, ep.my);
+        ctx.lineTo(ep.mx, ep.my + 8);
+        ctx.lineTo(ep.mx - 8, ep.my);
+        ctx.closePath();
+        ctx.fillStyle = bossCol;
         ctx.fill();
-        ctx.strokeStyle = isWaterBoss ? '#67e8f9' : '#fca5a5';
-        ctx.lineWidth = 1.25;
+        ctx.strokeStyle = ent.defeated ? '#cbd5e1' : '#fef08a';
+        ctx.lineWidth = 2;
         ctx.stroke();
 
-        ctx.translate(ex, ey);
-        ctx.rotate(Math.PI / 4);
-        ctx.fillStyle = ent.color;
-        ctx.strokeStyle = isWaterBoss ? '#e0f2fe' : '#fef08a';
-        ctx.lineWidth = 2.2;
-        ctx.fillRect(-6, -6, 12, 12);
-        ctx.strokeRect(-6, -6, 12, 12);
-        ctx.restore();
-
-        ctx.font = 'bold 9.5px system-ui, sans-serif';
+        // Short 1-word boss tag (no full titles, no relic drop subtitle)
+        ctx.font = 'bold 10px system-ui, sans-serif';
         ctx.textAlign = 'center';
-        ctx.lineWidth = 3;
-        ctx.strokeStyle = 'rgba(2, 6, 23, 0.92)';
-        const bossTitle = ent.defeated ? `${ent.label} (возр.)` : ent.label;
-        const titleHalfW = ctx.measureText(bossTitle).width * 0.5;
-        const titleX = Math.max(titleHalfW + 6, Math.min(MAP_PX - titleHalfW - 6, ex));
-        ctx.strokeText(bossTitle, titleX, ey + 19);
-        ctx.fillStyle = isWaterBoss ? '#67e8f9' : '#fde047';
-        ctx.fillText(bossTitle, titleX, ey + 19);
-        if (ent.dropLabel) {
-          ctx.font = 'bold 8.5px system-ui, sans-serif';
-          ctx.lineWidth = 2.6;
-          ctx.strokeStyle = 'rgba(2, 6, 23, 0.92)';
-          const shortRelic = ent.dropLabel
-            .replace('Перепончатые драконьи крылья', 'Крылья дракона')
-            .replace('Широкие орлиные крылья', 'Орлиные крылья')
-            .replace('Панцирь и костяная чешуя', 'Костяной панцирь');
-          const relicLine = `★ ${shortRelic}`;
-          const relicHalfW = ctx.measureText(relicLine).width * 0.5;
-          const relicX = Math.max(relicHalfW + 6, Math.min(MAP_PX - relicHalfW - 6, ex));
-          ctx.strokeText(relicLine, relicX, ey + 30);
-          ctx.fillStyle = '#fef08a';
-          ctx.fillText(relicLine, relicX, ey + 30);
-        }
+        const tag = ent.defeated ? `${shortName} ✓` : shortName;
+        const tw = ctx.measureText(tag).width;
+        ctx.fillStyle = 'rgba(7, 17, 22, 0.84)';
+        ctx.fillRect(ep.mx - tw / 2 - 4, ep.my - 23, tw + 8, 13);
+        ctx.fillStyle = ent.defeated ? '#94a3b8' : ent.isAquatic ? '#a5f3fc' : '#fecaca';
+        ctx.fillText(tag, ep.mx, ep.my - 13);
+        ctx.restore();
       } else if (ent.kind === 'coop_player') {
+        ctx.beginPath();
+        ctx.arc(ep.mx, ep.my, 5.5, 0, Math.PI * 2);
         ctx.fillStyle = '#38bdf8';
+        ctx.fill();
         ctx.strokeStyle = '#ffffff';
         ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(ex, ey, 5.5, 0, Math.PI * 2);
-        ctx.fill();
         ctx.stroke();
         ctx.font = 'bold 10px system-ui, sans-serif';
-        ctx.fillStyle = '#bae6fd';
         ctx.textAlign = 'center';
-        ctx.fillText(ent.label, ex, ey - 8);
-      } else {
-        ctx.fillStyle = ent.color;
+        ctx.fillStyle = '#e0f2fe';
+        ctx.fillText(ent.label, ep.mx, ep.my - 9);
+      } else if (ent.kind === 'ally') {
         ctx.beginPath();
-        ctx.arc(ex, ey, ent.kind === 'vehicle' ? 4.5 : 3.2, 0, Math.PI * 2);
+        ctx.arc(ep.mx, ep.my, 3.2, 0, Math.PI * 2);
+        ctx.fillStyle = '#4ade80';
         ctx.fill();
+        ctx.strokeStyle = '#052e16';
+        ctx.lineWidth = 1;
+        ctx.stroke();
       }
     }
 
-    // Player directional triangle
-    const rad = ((playerYawDeg + 180) * Math.PI) / 180;
+    // 7. Player directional arrow
+    const rad = (playerYawDeg * Math.PI) / 180;
     ctx.save();
-    ctx.translate(ppx, ppy);
-    ctx.rotate(rad);
-    ctx.fillStyle = '#ffffff';
-    ctx.strokeStyle = '#0f172a';
-    ctx.lineWidth = 2;
+    ctx.translate(playerP.mx, playerP.my);
+    ctx.rotate(-rad);
     ctx.beginPath();
-    ctx.moveTo(0, -8);
-    ctx.lineTo(6, 7);
+    ctx.moveTo(0, -10);
+    ctx.lineTo(7, 8);
     ctx.lineTo(0, 4);
-    ctx.lineTo(-6, 7);
+    ctx.lineTo(-7, 8);
     ctx.closePath();
+    ctx.fillStyle = '#ffffff';
     ctx.fill();
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 1.8;
     ctx.stroke();
     ctx.restore();
-  }, [open, playerX, playerZ, playerYawDeg, visionMeters, homeSettlementId, roomSettlements, localPlayerId, factions, entities]);
+  }, [
+    open,
+    playerX,
+    playerZ,
+    playerYawDeg,
+    visionMeters,
+    factions,
+    entities,
+    homeSettlementId,
+    roomSettlements,
+    localPlayerId,
+  ]);
 
   if (!open) return null;
 
   return (
     <div
       data-testid="world-map-modal"
-      className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-[#061317]/80 p-4"
+      className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-[#041014]/82 p-3"
+      onClick={onClose}
     >
-      <div className="w-full max-w-[490px] rounded-2xl bg-[#0c2228] border border-white/15 p-4 text-stone-100 shadow-2xl">
-        <div className="flex items-center justify-between mb-3">
+      <div
+        className="w-full max-w-[560px] rounded-2xl bg-[#0c2329] border border-teal-400/35 p-4 text-stone-100 shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between gap-2 mb-3">
           <div className="flex items-center gap-2">
-            <Compass className="w-5 h-5 text-teal-300" />
-            <div>
-              <h2 className="font-display text-base font-bold leading-tight">Карта острова</h2>
-              <p className="text-[11px] text-teal-200/80">
-                Биом: {BIOME_LABELS[currentBiome]} · Обзор глаз: {visionMeters} м
-              </p>
-            </div>
+            <Compass className="w-5 h-5 text-amber-300" />
+            <h2 className="font-display text-lg font-bold leading-tight">Карта мира</h2>
           </div>
           <button
             type="button"
+            data-testid="close-world-map-btn"
             onClick={onClose}
-            aria-label="Закрыть карту"
             className="rounded-lg bg-white/10 p-1.5 hover:bg-white/20 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="relative rounded-xl overflow-hidden border border-white/15 bg-slate-900">
+        <div className="relative rounded-xl overflow-hidden border border-white/15 bg-[#092836]">
           <canvas
             ref={canvasRef}
-            width={MAP_PX}
-            height={MAP_PX}
+            width={MAP_RES}
+            height={MAP_RES}
             className="w-full h-auto block"
           />
+          <div className="absolute top-2 left-2 rounded-md bg-[#041014]/85 px-2 py-0.5 text-[10px] font-bold text-stone-200 border border-white/10">
+            С ↑
+          </div>
         </div>
 
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[10px] text-stone-300">
+        {/* Clean concise legend */}
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-stone-300">
           <div className="flex flex-wrap items-center gap-3">
-            <span className="inline-flex items-center gap-1">
-              <span className="w-2.5 h-2.5 rounded-full bg-teal-400 inline-block" /> Лагерь
+            <span className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-full bg-white inline-block" /> Вы
             </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="w-2.5 h-2.5 rounded-sm bg-amber-400 inline-block" /> Нейтрал.
+            <span className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-yellow-400 inline-block" /> Ваш город
             </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="w-2.5 h-2.5 rounded-sm bg-rose-400 inline-block" /> Враги
+            <span className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-emerald-400 border border-white/50 inline-block" /> Города
             </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="w-2.5 h-2.5 rotate-45 bg-red-600 border border-yellow-300 inline-block" /> Босс (суша)
+            <span className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rotate-45 bg-red-500 border border-yellow-200 inline-block" /> Боссы
             </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="w-2.5 h-2.5 rotate-45 bg-cyan-500 border border-sky-100 inline-block" /> Босс (вода)
+            <span className="flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 inline-block" /> Стая
             </span>
           </div>
-          <span className="inline-flex items-center gap-1 text-stone-400">
-            <MapPin className="w-3 h-3" /> M / Esc — закрыть
+          <span className="text-[10px] text-stone-400 flex items-center gap-1">
+            <MapPin className="w-3 h-3 text-amber-300" /> M / Esc
           </span>
         </div>
       </div>

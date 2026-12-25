@@ -14,6 +14,7 @@ import {
   Users,
   Maximize2,
   Minimize2,
+  Sliders,
 } from 'lucide-react';
 import {
   CreatureSaveData,
@@ -21,7 +22,13 @@ import {
   createPresetSave,
   parseSporeAnalogDna,
 } from '../core/dnaContract';
+import {
+  GraphicsSettings,
+  computeShadowMapSize,
+  readGraphicsSettings,
+} from '../core/graphicsSettings';
 import { PLAYABLE_SETTLEMENTS } from '../core/factionsSystem';
+import { GraphicsSettingsModal } from './GraphicsSettingsModal';
 import {
   CoopReconnectCheckpoint,
   MqttCoopSessionConfig,
@@ -93,6 +100,14 @@ export const StartScreen: React.FC<StartScreenProps> = ({
   const [copiedMqttLink, setCopiedMqttLink] = useState(false);
   const [mqttError, setMqttError] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(() => Boolean(document.fullscreenElement));
+  const [graphicsSettings, setGraphicsSettings] = useState<GraphicsSettings>(() => readGraphicsSettings());
+  const graphicsSettingsRef = useRef<GraphicsSettings>(graphicsSettings);
+  graphicsSettingsRef.current = graphicsSettings;
+  const [graphicsOpen, setGraphicsOpen] = useState(false);
+  const startRendererRef = useRef<THREE.WebGLRenderer | null>(null);
+  const startSunRef = useRef<THREE.DirectionalLight | null>(null);
+  const startPropsRef = useRef<{ setDecorVisible: (visible: boolean) => void } | null>(null);
+  const startSoftGlRef = useRef<boolean>(false);
   const [reconnectRemainingMs, setReconnectRemainingMs] = useState<number>(() =>
     getRemainingReconnectMs(reconnectCheckpoint ?? null)
   );
@@ -133,7 +148,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
   // Enter / Space shortcut to start primary path when modal is closed and in Solo mode
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (importOpen || menuMode === 'coop') return;
+      if (importOpen || graphicsOpen || menuMode === 'coop') return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
       if (e.key === 'Enter' || e.key === ' ') {
@@ -143,7 +158,30 @@ export const StartScreen: React.FC<StartScreenProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [importOpen, menuMode, onStartAmphibian]);
+  }, [importOpen, graphicsOpen, menuMode, onStartAmphibian]);
+
+  // Apply live graphics changes to StartScreen showcase renderer
+  useEffect(() => {
+    const renderer = startRendererRef.current;
+    const container = mountRef.current;
+    if (!renderer || !container) return;
+    const isSoft = startSoftGlRef.current;
+    const dpr = isSoft ? 1 : Math.min(window.devicePixelRatio || 1, graphicsSettings.resolutionScale);
+    renderer.setPixelRatio(Math.max(0.55, dpr));
+    renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
+    const shadowSize = isSoft ? 0 : computeShadowMapSize(graphicsSettings.shadows);
+    renderer.shadowMap.enabled = shadowSize > 0;
+    if (startSunRef.current) {
+      startSunRef.current.castShadow = shadowSize > 0;
+      if (shadowSize > 0 && startSunRef.current.shadow.mapSize.x !== shadowSize) {
+        startSunRef.current.shadow.mapSize.set(shadowSize, shadowSize);
+        startSunRef.current.shadow.map?.dispose();
+        startSunRef.current.shadow.map = null;
+      }
+      renderer.shadowMap.needsUpdate = true;
+    }
+    startPropsRef.current?.setDecorVisible(graphicsSettings.showFoliageDecor);
+  }, [graphicsSettings]);
 
   // Live 3D Coastal Showcase matching the reference artwork
   useEffect(() => {
@@ -151,14 +189,31 @@ export const StartScreen: React.FC<StartScreenProps> = ({
     if (!container) return;
 
     const isSoftwareGl = detectSoftwareGl();
-    const renderer = createStandardRenderer(container, isSoftwareGl);
+    startSoftGlRef.current = isSoftwareGl;
+    const initGfx = graphicsSettingsRef.current;
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = createStandardRenderer(container, isSoftwareGl);
+      if (!isSoftwareGl) {
+        renderer.setPixelRatio(Math.max(0.55, Math.min(window.devicePixelRatio || 1, initGfx.resolutionScale)));
+      }
+      startRendererRef.current = renderer;
+    } catch (err) {
+      console.warn('[StartScreen] WebGL unavailable, using static backdrop:', err);
+      return;
+    }
 
     const scene = new THREE.Scene();
     const skyColor = new THREE.Color('#8ed1f5');
     scene.background = skyColor;
     scene.fog = new THREE.FogExp2('#9ad5f2', 0.011);
 
-    const envTex = applyStudioEnvironment(renderer, scene);
+    let envTex: THREE.Texture | null = null;
+    try {
+      envTex = applyStudioEnvironment(renderer, scene);
+    } catch {
+      envTex = null;
+    }
 
     const camera = new THREE.PerspectiveCamera(
       46,
@@ -173,9 +228,11 @@ export const StartScreen: React.FC<StartScreenProps> = ({
 
     const sun = new THREE.DirectionalLight('#ffefd0', 1.65);
     sun.position.set(24, 34, 18);
-    if (!isSoftwareGl) {
+    const initShadowSize = isSoftwareGl ? 0 : computeShadowMapSize(initGfx.shadows);
+    renderer.shadowMap.enabled = initShadowSize > 0;
+    if (initShadowSize > 0) {
       sun.castShadow = true;
-      sun.shadow.mapSize.set(1024, 1024);
+      sun.shadow.mapSize.set(initShadowSize, initShadowSize);
       sun.shadow.camera.left = -26;
       sun.shadow.camera.right = 26;
       sun.shadow.camera.top = 26;
@@ -183,6 +240,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
       sun.shadow.bias = -0.0005;
       sun.shadow.normalBias = 0.02;
     }
+    startSunRef.current = sun;
     scene.add(sun);
 
     const terrain = buildTerrainMesh();
@@ -192,6 +250,8 @@ export const StartScreen: React.FC<StartScreenProps> = ({
     scene.add(water.mesh);
 
     const props = buildWorldProps({ compact: true });
+    props.setDecorVisible(initGfx.showFoliageDecor);
+    startPropsRef.current = props;
     scene.add(props.group);
 
     // Hero amphibian standing right at the shoreline, emerging from turquoise water!
@@ -279,9 +339,12 @@ export const StartScreen: React.FC<StartScreenProps> = ({
       camera.lookAt(1.3, 1.45, 0.2);
 
       renderer.render(scene, camera);
-    });
+    }, { getFpsCap: () => graphicsSettingsRef.current.fpsCap });
 
     return () => {
+      startRendererRef.current = null;
+      startSunRef.current = null;
+      startPropsRef.current = null;
       loop.stop();
       window.removeEventListener('resize', onResize);
       heroRig.dispose();
@@ -293,7 +356,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
       water.mesh.geometry.dispose();
       water.material.dispose();
       water.rippleTex.dispose();
-      envTex.dispose();
+      envTex?.dispose();
       renderer.dispose();
       if (renderer.domElement.parentElement === container) {
         container.removeChild(renderer.domElement);
@@ -338,18 +401,31 @@ export const StartScreen: React.FC<StartScreenProps> = ({
         }}
       />
 
-      {/* Subtle top-right Fullscreen toggle */}
-      <button
-        type="button"
-        data-testid="start-fullscreen-btn"
-        onClick={toggleFullscreen}
-        title={isFullscreen ? 'Выйти из полноэкранного режима (Esc)' : 'Развернуть на весь экран (F11)'}
-        aria-label={isFullscreen ? 'Выйти из полноэкранного режима' : 'Развернуть на весь экран'}
-        className="pointer-events-auto fixed top-3 right-3 z-30 inline-flex items-center gap-1.5 rounded-xl bg-[#0d272c]/85 border border-white/15 hover:border-amber-300/50 px-2.5 py-1.5 text-[11px] font-semibold text-stone-100 shadow-lg cursor-pointer transition"
-      >
-        {isFullscreen ? <Minimize2 className="w-3.5 h-3.5 text-amber-300" /> : <Maximize2 className="w-3.5 h-3.5 text-teal-300" />}
-        <span className="hidden sm:inline">{isFullscreen ? 'Окно' : 'Весь экран'}</span>
-      </button>
+      {/* Top-right Graphics Settings & Fullscreen toggles */}
+      <div className="pointer-events-auto fixed top-3 right-3 z-30 flex items-center gap-1.5">
+        <button
+          type="button"
+          data-testid="start-graphics-btn"
+          onClick={() => setGraphicsOpen(true)}
+          title="Настройки графики (для слабых ноутбуков и планшетов)"
+          aria-label="Настройки графики"
+          className="inline-flex items-center gap-1.5 rounded-xl bg-[#0d272c]/88 border border-teal-400/35 hover:border-amber-300/60 px-2.5 py-1.5 text-[11px] font-semibold text-teal-100 shadow-lg cursor-pointer transition"
+        >
+          <Sliders className="w-3.5 h-3.5 text-amber-300" />
+          <span>Графика</span>
+        </button>
+        <button
+          type="button"
+          data-testid="start-fullscreen-btn"
+          onClick={toggleFullscreen}
+          title={isFullscreen ? 'Выйти из полноэкранного режима (Esc)' : 'Развернуть на весь экран (F11)'}
+          aria-label={isFullscreen ? 'Выйти из полноэкранного режима' : 'Развернуть на весь экран'}
+          className="inline-flex items-center gap-1.5 rounded-xl bg-[#0d272c]/85 border border-white/15 hover:border-amber-300/50 px-2.5 py-1.5 text-[11px] font-semibold text-stone-100 shadow-lg cursor-pointer transition"
+        >
+          {isFullscreen ? <Minimize2 className="w-3.5 h-3.5 text-amber-300" /> : <Maximize2 className="w-3.5 h-3.5 text-teal-300" />}
+          <span className="hidden sm:inline">{isFullscreen ? 'Окно' : 'Весь экран'}</span>
+        </button>
+      </div>
 
       {/* Title & Entry Actions anchored in calm left third — sized to fit even compact 600px browser viewports cleanly */}
       <main className="relative z-20 flex h-full w-full flex-col justify-between gap-2 px-5 py-3 sm:px-8 sm:py-4 lg:px-11 lg:py-5 pointer-events-none">
@@ -808,6 +884,13 @@ export const StartScreen: React.FC<StartScreenProps> = ({
           </div>
         </div>
       )}
+
+      <GraphicsSettingsModal
+        open={graphicsOpen}
+        settings={graphicsSettings}
+        onChange={setGraphicsSettings}
+        onClose={() => setGraphicsOpen(false)}
+      />
     </div>
   );
 };

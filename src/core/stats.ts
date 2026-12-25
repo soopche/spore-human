@@ -29,7 +29,7 @@ export interface PlayerProgression {
   bonusStats: CoreStats;
 }
 
-export type FlightCapability = 'none' | 'glide_only' | 'flight' | 'heavy_flight' | 'hover';
+export type FlightCapability = 'none' | 'glide_only' | 'flight' | 'heavy_flight' | 'hover' | 'jetpack';
 
 export interface DerivedStats {
   maxHp: number;
@@ -57,6 +57,7 @@ export interface DerivedStats {
   visionRange: number;
   maxSquadSize: number;
   hasGlide: boolean;
+  hasJetpack: boolean;
   wingType: WingFlightType;
   wingLift: number;
   flightLiftRatio: number; // wingLift / mass — determines true flight vs glide!
@@ -221,6 +222,8 @@ export function computeCreatureStats(
   let techBonus = 0;
   let wingType: WingFlightType = 'none';
   let wingLift = 0;
+  let hasJetpack = false;
+  let jetpackLift = 0;
 
   // Spore-style morph contributions tracked across independent body parts
   let extraMassFromMorph = 0;
@@ -306,7 +309,13 @@ export function computeCreatureStats(
     if (def.diet) diet = def.diet;
     if (def.visualStyle === 'special_gills') hasUnderwaterBreathing = true;
     if (def.visualStyle === 'mouth_sapient') hasSpeechMouth = true;
-    if (def.wingType && def.wingType !== 'none') {
+    if (def.visualStyle === 'special_jetpack' || def.wingType === 'jetpack') {
+      hasJetpack = true;
+      jetpackLift = Math.max(
+        jetpackLift,
+        (def.wingLift ?? 3.1) * (0.65 + scale * 0.35)
+      );
+    } else if (def.wingType && def.wingType !== 'none') {
       wingType = def.wingType;
       // Wing span (scale + length + width) strongly controls lift power!
       wingLift =
@@ -315,6 +324,10 @@ export function computeCreatureStats(
         (0.55 + len * 0.45) *
         (0.7 + wid * 0.3);
     }
+  }
+  if (hasJetpack) {
+    wingType = 'jetpack';
+    wingLift = Math.max(wingLift + jetpackLift * 0.35, jetpackLift);
   }
 
   // Posture-based evolutionary traits (Fish-Amphibian -> Quadruped -> Upright Humanoid)
@@ -472,7 +485,9 @@ export function computeCreatureStats(
   const flightLiftRatio = wingType === 'none' ? 0 : Math.round((wingLift / Math.max(0.7, mass)) * 100) / 100;
   const hasGlide = wingType !== 'none';
   let flightCapability: FlightCapability = 'none';
-  if (wingType !== 'none') {
+  if (hasJetpack) {
+    flightCapability = 'jetpack';
+  } else if (wingType !== 'none') {
     if (wingType === 'dragonfly' && flightLiftRatio >= 0.78) {
       flightCapability = 'hover';
     } else if (wingType === 'dragon' && flightLiftRatio >= 0.75) {
@@ -485,23 +500,31 @@ export function computeCreatureStats(
   }
 
   const canDoubleJump =
-    wingType !== 'none' &&
-    flightLiftRatio >= 0.52 &&
-    (wingType === 'feathered' || wingType === 'eagle' || wingType === 'dragon' || wingType === 'dragonfly');
-  const canHover = flightCapability === 'hover';
-  // Flight is a costly tactical luxury: holding Space drains stamina 3x faster so unupgraded builds can only clear walls/gaps,
-  // while heavily upgraded Stamina + Agility + high-tier wings still allow long flights!
+    hasJetpack ||
+    (wingType !== 'none' &&
+      flightLiftRatio >= 0.52 &&
+      (wingType === 'feathered' || wingType === 'eagle' || wingType === 'dragon' || wingType === 'dragonfly'));
+  const canHover = flightCapability === 'hover' || flightCapability === 'jetpack';
+  // Flight is a costly tactical luxury on biological wings; the Era 5 Jetpack backpack flies ~2x longer!
+  const rawFlightDrain =
+    wingType === 'none'
+      ? 0
+      : Math.max(
+          52,
+          Math.min(132, (mass * 85.5) / Math.max(0.55, wingLift + core.agility * 0.045 + core.stamina * 0.025))
+        );
   const flightStaminaPerSec =
     wingType === 'none'
       ? 0
-      : Math.round(
-          Math.max(
-            52,
-            Math.min(132, (mass * 85.5) / Math.max(0.55, wingLift + core.agility * 0.045 + core.stamina * 0.025))
-          ) * 10
-        ) / 10;
+      : hasJetpack
+        ? Math.round(Math.max(24, Math.min(54, rawFlightDrain * 0.52)) * 10) / 10
+        : Math.round(rawFlightDrain * 10) / 10;
   const glideStaminaPerSec =
-    wingType === 'none' ? 0 : Math.round(Math.max(28, Math.min(68, flightStaminaPerSec * 0.5)) * 10) / 10;
+    wingType === 'none'
+      ? 0
+      : hasJetpack
+        ? Math.round(Math.max(12, Math.min(28, flightStaminaPerSec * 0.45)) * 10) / 10
+        : Math.round(Math.max(28, Math.min(68, flightStaminaPerSec * 0.5)) * 10) / 10;
 
   return {
     core,
@@ -531,6 +554,7 @@ export function computeCreatureStats(
       visionRange,
       maxSquadSize,
       hasGlide,
+      hasJetpack,
       wingType,
       wingLift: Math.round(wingLift * 100) / 100,
       flightLiftRatio,
@@ -786,9 +810,13 @@ export function tickNeeds(
   }
 ): NeedsState {
   const activityMult = opts.isFlying
-    ? 2.45
+    ? derived.hasJetpack
+      ? 1.55
+      : 2.45
     : opts.isGliding
-      ? 1.75
+      ? derived.hasJetpack
+        ? 1.25
+        : 1.75
       : opts.isSprinting
         ? 1.65
         : opts.isSwimming

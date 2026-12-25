@@ -94,9 +94,11 @@ function shorelineX(z: number): number {
 /**
  * Pure biome classification for any world coordinate (used by terrain colors, props, fauna & Map!).
  */
-export function getBiomeAt(x: number, z: number): BiomeType {
-  const lake = findMiniLakeAt(x, z, -0.3);
-  if (lake) return 'shallow_water';
+export function getBiomeAt(x: number, z: number, ignoreLakes = false): BiomeType {
+  if (!ignoreLakes) {
+    const lake = findMiniLakeAt(x, z, -0.3);
+    if (lake) return 'shallow_water';
+  }
 
   const h = groundHeightAt(x, z);
   if (h < -2.2) return 'deep_water';

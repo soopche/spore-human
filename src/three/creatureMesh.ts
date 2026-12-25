@@ -4,7 +4,10 @@ import { SquadClass } from '../core/factionsSystem';
 import {
   BodyPoseConfig,
   BodyPosture,
+  DEFAULT_ORGAN_PLACEMENTS,
   EquippedPart,
+  InternalOrganId,
+  OrganPlacement,
   PARTS_BY_ID,
   WingFlightType,
   normalizeBodyPose,
@@ -35,6 +38,13 @@ export interface CreatureAnimState {
   equippedRangedWeapon?: string;
 }
 
+export interface EditorOrgansVisualConfig {
+  enabled: boolean;
+  organs: InternalOrganId[];
+  placements?: Partial<Record<InternalOrganId, OrganPlacement>>;
+  selectedOrganId?: InternalOrganId | null;
+}
+
 export interface CreatureRig {
   root: THREE.Group;
   bodyGroup: THREE.Group;
@@ -52,6 +62,10 @@ export interface CreatureRig {
   contactShadow: THREE.Mesh;
   skinMat: THREE.MeshPhysicalMaterial;
   accentMat: THREE.MeshPhysicalMaterial;
+  /** Editor-only torso raycast targets for click-to-place organs (empty in gameplay). */
+  organBodyTargets?: THREE.Object3D[];
+  /** Converts a world-space point clicked on the creature torso into normalized OrganPlacement (-1..+1). */
+  worldPointToOrganPlacement?: (worldPoint: THREE.Vector3) => OrganPlacement;
   update: (state: CreatureAnimState) => void;
   dispose: () => void;
 }
@@ -366,11 +380,14 @@ export function buildCreatureRig(
     eraGearIndex?: number;
     squadRole?: SquadClass;
     factionBannerColor?: string;
+    /** EDITOR-ONLY translucent X-ray + 3D internal organ visualization. Never passed in WorldScene gameplay! */
+    editorOrgansVisual?: EditorOrgansVisualConfig;
   }
 ): CreatureRig {
   const root = new THREE.Group();
   const bodyGroup = new THREE.Group();
   root.add(bodyGroup);
+  const xrayMode = Boolean(opts?.editorOrgansVisual?.enabled);
 
   const disposableGeos: THREE.BufferGeometry[] = [];
   const disposableMats: THREE.Material[] = [];
@@ -415,6 +432,7 @@ export function buildCreatureRig(
     metalness: 0.02,
     clearcoat: 0.5,
     clearcoatRoughness: 0.22,
+    ...(xrayMode ? { transparent: true, opacity: 0.16, depthWrite: false } : {}),
   });
 
   const limbBaseColor = new THREE.Color(palette.limbs || palette.secondary || palette.primary).lerp(
@@ -435,6 +453,7 @@ export function buildCreatureRig(
     metalness: 0.03,
     clearcoat: 0.44,
     clearcoatRoughness: 0.25,
+    ...(xrayMode ? { transparent: true, opacity: 0.42, depthWrite: false } : {}),
   });
 
   const accentColorHex = skinPattern === 'solid' || skinPattern === 'gradient' ? palette.secondary : patternColorHex;
@@ -450,6 +469,7 @@ export function buildCreatureRig(
     metalness: 0.04,
     clearcoat: 0.55,
     clearcoatRoughness: 0.2,
+    ...(xrayMode ? { transparent: true, opacity: 0.42, depthWrite: false } : {}),
   });
 
   const bellyMat = new THREE.MeshPhysicalMaterial({
@@ -457,6 +477,7 @@ export function buildCreatureRig(
     roughness: 0.48,
     metalness: 0.0,
     clearcoat: 0.22,
+    ...(xrayMode ? { transparent: true, opacity: 0.24, depthWrite: false } : {}),
   });
 
   const finMat = new THREE.MeshPhysicalMaterial({
@@ -471,6 +492,7 @@ export function buildCreatureRig(
     metalness: 0.02,
     clearcoat: 0.65,
     side: THREE.DoubleSide,
+    ...(xrayMode ? { transparent: true, opacity: 0.38, depthWrite: false } : {}),
   });
 
   const clawMat = new THREE.MeshStandardMaterial({
@@ -651,6 +673,7 @@ export function buildCreatureRig(
   };
 
   // Continuous smooth torso along spinePoint(u) — dense enough that narrow or long bodies never pinch into gaps!
+  const organBodyTargets: THREE.Object3D[] = [];
   const renderSegs = Math.max(7, segCount * 2);
   for (let i = 0; i < renderSegs; i++) {
     // u = 0 is rear/pelvis, u = 1 is front/chest
@@ -669,8 +692,13 @@ export function buildCreatureRig(
     );
     seg.position.set(0, pt.y, pt.z);
     seg.rotation.x = -spinePitchRad * (1 - uprightFactor * 0.85);
-    seg.castShadow = true;
-    seg.receiveShadow = true;
+    seg.castShadow = !xrayMode;
+    seg.receiveShadow = !xrayMode;
+    if (xrayMode) {
+      seg.renderOrder = 3;
+      seg.userData.isOrganPlacementTarget = true;
+      organBodyTargets.push(seg);
+    }
     bodyGroup.add(seg);
 
     // Dorsal ridge accents along spine (every second dense segment so silhouette stays clean)
@@ -1038,6 +1066,61 @@ export function buildCreatureRig(
       sideEye.rotation.y = side * 0.55;
       addStandardEyeOrb(sideEye, 0.082 * eScale, 0, 0, accentMat);
       eyeMount.add(sideEye);
+    } else if (style === 'eyes_human') {
+      // Sculpted human-like eyes: recessed socket, almond white sclera, colorful iris, crisp pupil, dual catchlights, eyelids & expressive brow!
+      eyeMount.position.set(side * 0.2 * bodyScale, 0.17 * bodyScale, 0.34 * bodyScale);
+      eyeMount.rotation.y = side * 0.1;
+
+      const r = 0.125 * eScale;
+      const eyeBall = new THREE.Mesh(new THREE.SphereGeometry(r, 16, 14), scleraMat);
+      eyeBall.scale.set(1.16, 0.84, 0.76);
+      eyeMount.add(eyeBall);
+
+      const iris = new THREE.Mesh(new THREE.SphereGeometry(r * 0.54, 14, 12), irisMat);
+      iris.scale.set(1.0, 1.0, 0.35);
+      iris.position.set(0, 0, r * 0.64);
+      eyeMount.add(iris);
+
+      const pupil = new THREE.Mesh(new THREE.SphereGeometry(r * 0.27, 10, 8), pupilMat);
+      pupil.scale.set(1.0, 1.0, 0.35);
+      pupil.position.set(0, 0, r * 0.76);
+      eyeMount.add(pupil);
+
+      const glintMain = new THREE.Mesh(new THREE.SphereGeometry(r * 0.13, 6, 6), specMat);
+      glintMain.position.set(r * 0.2, r * 0.18, r * 0.82);
+      eyeMount.add(glintMain);
+
+      const glintSub = new THREE.Mesh(new THREE.SphereGeometry(r * 0.06, 6, 6), specMat);
+      glintSub.position.set(-r * 0.16, -r * 0.12, r * 0.81);
+      eyeMount.add(glintSub);
+
+      // Upper animated eyelid + soft lower eyelid rim
+      const upperLid = new THREE.Mesh(
+        new THREE.SphereGeometry(r * 1.1, 14, 8, 0, Math.PI * 2, 0, Math.PI * 0.5),
+        skinMat
+      );
+      upperLid.scale.set(1.16, 0.88, 0.82);
+      upperLid.rotation.x = -0.95;
+      eyeMount.add(upperLid);
+      eyelids.push(upperLid);
+
+      const lowerLid = new THREE.Mesh(
+        new THREE.SphereGeometry(r * 1.08, 12, 8, 0, Math.PI * 2, Math.PI * 0.65, Math.PI * 0.35),
+        skinMat
+      );
+      lowerLid.scale.set(1.16, 0.84, 0.82);
+      eyeMount.add(lowerLid);
+
+      // Sculpted expressive eyebrow arch
+      const browCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(-side * r * 1.05, r * 0.92, r * 0.36),
+        new THREE.Vector3(0, r * 1.18, r * 0.48),
+        new THREE.Vector3(side * r * 1.12, r * 0.82, r * 0.28),
+      ]);
+      const browGeo = new THREE.TubeGeometry(browCurve, 8, r * 0.22, 6, false);
+      disposableGeos.push(browGeo);
+      const brow = new THREE.Mesh(browGeo, accentMat);
+      eyeMount.add(brow);
     } else {
       // eyes_wide or eyes_hawk
       const isHawk = style === 'eyes_hawk';
@@ -2006,103 +2089,200 @@ export function buildCreatureRig(
   bodyGroup.add(tailGroup);
 
   const isWhip = tailDef?.visualStyle === 'tail_whip';
-  const tailTotalLen = (isWhip ? 1.32 : tailDef?.visualStyle === 'tail_spiked' ? 1.04 : 0.96) * tScale;
-  const tailRootR = Math.min(bodyHeight * 0.56, (isWhip ? 0.17 : 0.22) * tScale);
-  const tailEndR = (isWhip ? 0.042 : tailDef?.visualStyle === 'tail_spiked' ? 0.085 : 0.075) * tScale;
-  const tailSegCount = 7;
+  const isFluffyPlume = tailDef?.visualStyle === 'tail_fluffy_plume';
+  const isScorpion = tailDef?.visualStyle === 'tail_scorpion_stinger';
 
-  const tailPts: THREE.Vector3[] = [];
-  const tailRadii: number[] = [];
-  for (let i = 0; i <= tailSegCount; i++) {
-    const u = i / tailSegCount;
-    const z = -u * tailTotalLen;
-    // Gentle organic S-sweep downward then slight poise lift at tip
-    const y = Math.sin(u * Math.PI) * 0.055 * tScale - u * 0.11 * tScale;
-    tailPts.push(new THREE.Vector3(0, y, z));
-    // Smooth quadratic taper from pelvis root down to tip
-    const r = THREE.MathUtils.lerp(tailRootR, tailEndR, Math.pow(u, 0.85));
-    tailRadii.push(r);
-  }
-
-  for (let i = 0; i < tailSegCount; i++) {
-    addTaperedConnector(tailGroup, tailPts[i], tailPts[i + 1], tailRadii[i], tailRadii[i + 1], skinMat, 10, 1.08);
-    // Smooth joint sphere at each bend so the silhouette has zero facets or cracks
-    const jGeo = new THREE.SphereGeometry(tailRadii[i + 1] * 1.02, 10, 8);
-    disposableGeos.push(jGeo);
-    const jMesh = new THREE.Mesh(jGeo, skinMat);
-    jMesh.position.copy(tailPts[i + 1]);
-    jMesh.castShadow = true;
-    tailGroup.add(jMesh);
-
-    if (i < tailSegCount - 1) {
-      const rMid = (tailRadii[i] + tailRadii[i + 1]) * 0.5;
-      const ridgeGeo = new THREE.SphereGeometry(Math.max(0.028, rMid * 0.36), 8, 6);
-      disposableGeos.push(ridgeGeo);
-      const ridge = new THREE.Mesh(ridgeGeo, accentMat);
-      ridge.scale.set(0.62, 1.15, 1.35);
-      ridge.position.copy(tailPts[i]).lerp(tailPts[i + 1], 0.5);
-      ridge.position.y += rMid * 0.88;
-      tailGroup.add(ridge);
+  if (isScorpion) {
+    // Segmented armored chitinous scorpion tail curving up & forward with glowing venomous stinger!
+    const scorpPts: THREE.Vector3[] = [
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(0, 0.04 * tScale, -0.34 * tScale),
+      new THREE.Vector3(0, 0.24 * tScale, -0.64 * tScale),
+      new THREE.Vector3(0, 0.58 * tScale, -0.78 * tScale),
+      new THREE.Vector3(0, 0.94 * tScale, -0.68 * tScale),
+      new THREE.Vector3(0, 1.18 * tScale, -0.4 * tScale),
+      new THREE.Vector3(0, 1.24 * tScale, -0.1 * tScale),
+    ];
+    const scorpRadii = [0.21, 0.18, 0.155, 0.135, 0.115, 0.095, 0.08].map((r) => r * tScale);
+    for (let i = 0; i < scorpPts.length - 1; i++) {
+      addTaperedConnector(tailGroup, scorpPts[i], scorpPts[i + 1], scorpRadii[i], scorpRadii[i + 1], shellMat, 9, 1.12);
+      const plateGeo = new THREE.SphereGeometry(scorpRadii[i + 1] * 1.18, 10, 8);
+      disposableGeos.push(plateGeo);
+      const plate = new THREE.Mesh(plateGeo, i % 2 === 0 ? shellMat : accentMat);
+      plate.scale.set(1.15, 0.92, 1.1);
+      plate.position.copy(scorpPts[i + 1]);
+      plate.castShadow = !xrayMode;
+      tailGroup.add(plate);
     }
-  }
-
-  const tailEndPt = tailPts[tailSegCount];
-  if (tailDef?.visualStyle === 'tail_fish_fan') {
-    const finShape = new THREE.Shape();
-    finShape.moveTo(0, 0);
-    finShape.quadraticCurveTo(-0.46 * tScale, 0.48 * tScale, -0.92 * tScale, 0.58 * tScale);
-    finShape.quadraticCurveTo(-0.62 * tScale, 0.06 * tScale, -0.86 * tScale, -0.46 * tScale);
-    finShape.quadraticCurveTo(-0.42 * tScale, -0.34 * tScale, 0, -0.04 * tScale);
-    finShape.closePath();
-
-    const fanGeo = new THREE.ExtrudeGeometry(finShape, {
-      depth: 0.045 * tScale,
-      bevelEnabled: true,
-      bevelThickness: 0.016 * tScale,
-      bevelSize: 0.014 * tScale,
-      bevelSegments: 2,
+    const venomBulbMat = new THREE.MeshPhysicalMaterial({
+      color: '#a855f7',
+      emissive: '#7e22ce',
+      emissiveIntensity: 0.72,
+      roughness: 0.2,
+      clearcoat: 0.8,
     });
-    disposableGeos.push(fanGeo);
-    const fan = new THREE.Mesh(fanGeo, finMat);
-    fan.rotation.y = Math.PI / 2;
-    // Overlap fan base directly into tailEndPt!
-    fan.position.set(-0.022 * tScale, tailEndPt.y, tailEndPt.z + 0.06 * tScale);
-    fan.castShadow = true;
-    tailGroup.add(fan);
-  } else if (tailDef?.visualStyle === 'tail_spiked') {
-    const clubGeo = new THREE.SphereGeometry(0.21 * tScale, 10, 8);
-    disposableGeos.push(clubGeo);
-    const club = new THREE.Mesh(clubGeo, shellMat);
-    club.position.set(0, tailEndPt.y, tailEndPt.z - 0.04 * tScale);
-    club.castShadow = true;
-    tailGroup.add(club);
-    for (let s = 0; s < 5; s++) {
-      const a = (s / 5) * Math.PI * 2;
-      const spikeGeo = new THREE.ConeGeometry(0.06 * tScale, 0.26 * tScale, 6);
-      disposableGeos.push(spikeGeo);
-      const spike = new THREE.Mesh(spikeGeo, clawMat);
-      spike.position.set(
-        Math.cos(a) * 0.20 * tScale,
-        tailEndPt.y + Math.sin(a) * 0.20 * tScale,
-        tailEndPt.z - 0.04 * tScale
-      );
-      spike.rotation.z = a - Math.PI / 2;
-      tailGroup.add(spike);
+    const stingerTipMat = new THREE.MeshStandardMaterial({
+      color: '#4ade80',
+      emissive: '#16a34a',
+      emissiveIntensity: 0.85,
+      roughness: 0.18,
+    });
+    disposableMats.push(venomBulbMat, stingerTipMat);
+    const tipAnchor = scorpPts[scorpPts.length - 1];
+    const bulbGeo = new THREE.SphereGeometry(0.145 * tScale, 12, 10);
+    disposableGeos.push(bulbGeo);
+    const bulb = new THREE.Mesh(bulbGeo, venomBulbMat);
+    bulb.scale.set(0.95, 0.92, 1.35);
+    bulb.position.set(0, tipAnchor.y, tipAnchor.z + 0.08 * tScale);
+    tailGroup.add(bulb);
+
+    const barbGeo = new THREE.ConeGeometry(0.055 * tScale, 0.34 * tScale, 8);
+    disposableGeos.push(barbGeo);
+    const barb = new THREE.Mesh(barbGeo, stingerTipMat);
+    barb.rotation.x = Math.PI * 0.62;
+    barb.position.set(0, tipAnchor.y - 0.06 * tScale, tipAnchor.z + 0.28 * tScale);
+    tailGroup.add(barb);
+  } else if (isFluffyPlume) {
+    // Lush layered fluffy fox/squirrel fan tail curving gently upward with soft cream-tinted tip!
+    const plumePts: THREE.Vector3[] = [];
+    const plumeSegs = 6;
+    for (let i = 0; i <= plumeSegs; i++) {
+      const u = i / plumeSegs;
+      const z = -u * 1.15 * tScale;
+      const y = Math.pow(u, 1.55) * 0.44 * tScale - Math.sin(u * Math.PI) * 0.06 * tScale;
+      plumePts.push(new THREE.Vector3(0, y, z));
     }
+    for (let i = 0; i < plumeSegs; i++) {
+      const u = (i + 0.5) / plumeSegs;
+      const tuftR = (0.17 + Math.sin(u * Math.PI) * 0.19) * tScale;
+      const tuftGeo = new THREE.SphereGeometry(tuftR, 12, 10);
+      disposableGeos.push(tuftGeo);
+      const isTipTuft = i >= plumeSegs - 2;
+      const tuft = new THREE.Mesh(tuftGeo, isTipTuft ? bellyMat : i % 2 === 0 ? skinMat : accentMat);
+      tuft.scale.set(1.12, 1.06, 1.32);
+      tuft.position.copy(plumePts[i]).lerp(plumePts[i + 1], 0.5);
+      tuft.castShadow = !xrayMode;
+      tailGroup.add(tuft);
+      // Side feather/fur puffs for lush fan silhouette
+      for (const s of [-1, 1]) {
+        const puffGeo = new THREE.SphereGeometry(tuftR * 0.62, 8, 7);
+        disposableGeos.push(puffGeo);
+        const puff = new THREE.Mesh(puffGeo, isTipTuft ? bellyMat : accentMat);
+        puff.position.set(
+          s * tuftR * 0.68,
+          tuft.position.y + tuftR * 0.14,
+          tuft.position.z - 0.03 * tScale
+        );
+        tailGroup.add(puff);
+      }
+    }
+    const endTipGeo = new THREE.ConeGeometry(0.16 * tScale, 0.34 * tScale, 9);
+    disposableGeos.push(endTipGeo);
+    const endTip = new THREE.Mesh(endTipGeo, bellyMat);
+    endTip.rotation.x = -Math.PI * 0.36;
+    const lastPt = plumePts[plumeSegs];
+    endTip.position.set(0, lastPt.y + 0.08 * tScale, lastPt.z - 0.12 * tScale);
+    tailGroup.add(endTip);
   } else {
-    const tipGeo = new THREE.ConeGeometry(tailEndR * 1.15, 0.42 * tScale, 8);
-    disposableGeos.push(tipGeo);
-    const tip = new THREE.Mesh(tipGeo, accentMat);
-    tip.rotation.x = -Math.PI / 2;
-    // Anchor base of pointed tip directly onto tailEndPt with slight overlap!
-    tip.position.set(0, tailEndPt.y, tailEndPt.z - 0.17 * tScale);
-    tip.castShadow = true;
-    tailGroup.add(tip);
+    const tailTotalLen = (isWhip ? 1.32 : tailDef?.visualStyle === 'tail_spiked' ? 1.04 : 0.96) * tScale;
+    const tailRootR = Math.min(bodyHeight * 0.56, (isWhip ? 0.17 : 0.22) * tScale);
+    const tailEndR = (isWhip ? 0.042 : tailDef?.visualStyle === 'tail_spiked' ? 0.085 : 0.075) * tScale;
+    const tailSegCount = 7;
+
+    const tailPts: THREE.Vector3[] = [];
+    const tailRadii: number[] = [];
+    for (let i = 0; i <= tailSegCount; i++) {
+      const u = i / tailSegCount;
+      const z = -u * tailTotalLen;
+      // Gentle organic S-sweep downward then slight poise lift at tip
+      const y = Math.sin(u * Math.PI) * 0.055 * tScale - u * 0.11 * tScale;
+      tailPts.push(new THREE.Vector3(0, y, z));
+      // Smooth quadratic taper from pelvis root down to tip
+      const r = THREE.MathUtils.lerp(tailRootR, tailEndR, Math.pow(u, 0.85));
+      tailRadii.push(r);
+    }
+
+    for (let i = 0; i < tailSegCount; i++) {
+      addTaperedConnector(tailGroup, tailPts[i], tailPts[i + 1], tailRadii[i], tailRadii[i + 1], skinMat, 10, 1.08);
+      // Smooth joint sphere at each bend so the silhouette has zero facets or cracks
+      const jGeo = new THREE.SphereGeometry(tailRadii[i + 1] * 1.02, 10, 8);
+      disposableGeos.push(jGeo);
+      const jMesh = new THREE.Mesh(jGeo, skinMat);
+      jMesh.position.copy(tailPts[i + 1]);
+      jMesh.castShadow = !xrayMode;
+      tailGroup.add(jMesh);
+
+      if (i < tailSegCount - 1) {
+        const rMid = (tailRadii[i] + tailRadii[i + 1]) * 0.5;
+        const ridgeGeo = new THREE.SphereGeometry(Math.max(0.028, rMid * 0.36), 8, 6);
+        disposableGeos.push(ridgeGeo);
+        const ridge = new THREE.Mesh(ridgeGeo, accentMat);
+        ridge.scale.set(0.62, 1.15, 1.35);
+        ridge.position.copy(tailPts[i]).lerp(tailPts[i + 1], 0.5);
+        ridge.position.y += rMid * 0.88;
+        tailGroup.add(ridge);
+      }
+    }
+
+    const tailEndPt = tailPts[tailSegCount];
+    if (tailDef?.visualStyle === 'tail_fish_fan') {
+      const finShape = new THREE.Shape();
+      finShape.moveTo(0, 0);
+      finShape.quadraticCurveTo(-0.46 * tScale, 0.48 * tScale, -0.92 * tScale, 0.58 * tScale);
+      finShape.quadraticCurveTo(-0.62 * tScale, 0.06 * tScale, -0.86 * tScale, -0.46 * tScale);
+      finShape.quadraticCurveTo(-0.42 * tScale, -0.34 * tScale, 0, -0.04 * tScale);
+      finShape.closePath();
+
+      const fanGeo = new THREE.ExtrudeGeometry(finShape, {
+        depth: 0.045 * tScale,
+        bevelEnabled: true,
+        bevelThickness: 0.016 * tScale,
+        bevelSize: 0.014 * tScale,
+        bevelSegments: 2,
+      });
+      disposableGeos.push(fanGeo);
+      const fan = new THREE.Mesh(fanGeo, finMat);
+      fan.rotation.y = Math.PI / 2;
+      // Overlap fan base directly into tailEndPt!
+      fan.position.set(-0.022 * tScale, tailEndPt.y, tailEndPt.z + 0.06 * tScale);
+      fan.castShadow = !xrayMode;
+      tailGroup.add(fan);
+    } else if (tailDef?.visualStyle === 'tail_spiked') {
+      const clubGeo = new THREE.SphereGeometry(0.21 * tScale, 10, 8);
+      disposableGeos.push(clubGeo);
+      const club = new THREE.Mesh(clubGeo, shellMat);
+      club.position.set(0, tailEndPt.y, tailEndPt.z - 0.04 * tScale);
+      club.castShadow = !xrayMode;
+      tailGroup.add(club);
+      for (let s = 0; s < 5; s++) {
+        const a = (s / 5) * Math.PI * 2;
+        const spikeGeo = new THREE.ConeGeometry(0.06 * tScale, 0.26 * tScale, 6);
+        disposableGeos.push(spikeGeo);
+        const spike = new THREE.Mesh(spikeGeo, clawMat);
+        spike.position.set(
+          Math.cos(a) * 0.20 * tScale,
+          tailEndPt.y + Math.sin(a) * 0.20 * tScale,
+          tailEndPt.z - 0.04 * tScale
+        );
+        spike.rotation.z = a - Math.PI / 2;
+        tailGroup.add(spike);
+      }
+    } else {
+      const tipGeo = new THREE.ConeGeometry(tailEndR * 1.15, 0.42 * tScale, 8);
+      disposableGeos.push(tipGeo);
+      const tip = new THREE.Mesh(tipGeo, accentMat);
+      tip.rotation.x = -Math.PI / 2;
+      // Anchor base of pointed tip directly onto tailEndPt with slight overlap!
+      tip.position.set(0, tailEndPt.y, tailEndPt.z - 0.17 * tScale);
+      tip.castShadow = !xrayMode;
+      tailGroup.add(tip);
+    }
   }
 
-  // 7. SPECIAL ARMOR / GILLS / HORNS / BRAIN CREST
+  // 7. SPECIAL ARMOR / JETPACK / GILLS / HORNS / BRAIN CREST
   const specialPart = bySlot.get('special');
   const specialDef = specialPart ? PARTS_BY_ID[specialPart.partId] : undefined;
+  const jetpackFlames: THREE.Mesh[] = [];
   if (specialDef && specialPart) {
     const spScale = specialPart.scale * bodyScale;
     if (specialDef.visualStyle === 'special_gills') {
@@ -2122,22 +2302,294 @@ export function buildCreatureRig(
       );
       carapace.scale.set(1.08, 0.72, 1.52);
       carapace.position.set(0, bodyHeight * 0.35, -0.04 * bodyScale);
-      carapace.castShadow = true;
+      carapace.castShadow = !xrayMode;
       bodyGroup.add(carapace);
     } else if (specialDef.visualStyle === 'special_horns') {
       for (const side of [-1, 1]) {
         const horn = new THREE.Mesh(new THREE.ConeGeometry(0.085 * spScale, 0.5 * spScale, 8), clawMat);
         horn.position.set(side * 0.26 * bodyScale, 0.36 * bodyScale, -0.04 * bodyScale);
         horn.rotation.set(-0.55, 0, -side * 0.55);
-        horn.castShadow = true;
+        horn.castShadow = !xrayMode;
         headGroup.add(horn);
       }
     } else if (specialDef.visualStyle === 'special_crest') {
       const crest = new THREE.Mesh(new THREE.SphereGeometry(0.34 * spScale, 14, 10), accentMat);
       crest.scale.set(0.75, 0.95, 1.48);
       crest.position.set(0, 0.36 * bodyScale, -0.08 * bodyScale);
-      crest.castShadow = true;
+      crest.castShadow = !xrayMode;
       headGroup.add(crest);
+    } else if (specialDef.visualStyle === 'special_jetpack') {
+      // Era 5 Armored Dual-Thruster Jetpack Backpack mounted neatly along the upper back!
+      const jpGroup = new THREE.Group();
+      const jpAnchor = spinePoint(0.66);
+      const dorsalDist = bodyHeight * 0.95;
+      jpGroup.position.set(
+        0,
+        jpAnchor.y + dorsalDist * cosP,
+        jpAnchor.z - dorsalDist * sinP
+      );
+      // Align thrusters downward/backward regardless of upright or horizontal posture
+      jpGroup.rotation.x = THREE.MathUtils.lerp(-0.42, 0.08, uprightFactor);
+
+      const jpMetalMat = new THREE.MeshStandardMaterial({
+        color: '#e2e8f0',
+        roughness: 0.26,
+        metalness: 0.78,
+      });
+      const jpDarkMat = new THREE.MeshStandardMaterial({
+        color: '#1e293b',
+        roughness: 0.45,
+        metalness: 0.62,
+      });
+      const jpGlowMat = new THREE.MeshStandardMaterial({
+        color: '#38bdf8',
+        emissive: '#0284c7',
+        emissiveIntensity: 1.35,
+        roughness: 0.15,
+      });
+      const flameOuterMat = new THREE.MeshBasicMaterial({
+        color: '#38bdf8',
+        transparent: true,
+        opacity: 0.85,
+      });
+      const flameInnerMat = new THREE.MeshBasicMaterial({
+        color: '#fef08a',
+        transparent: true,
+        opacity: 0.95,
+      });
+      disposableMats.push(jpMetalMat, jpDarkMat, jpGlowMat, flameOuterMat, flameInnerMat);
+
+      // Central armored reactor chassis + glowing power core
+      const chassisGeo = new THREE.BoxGeometry(0.46 * spScale, 0.5 * spScale, 0.24 * spScale);
+      const coreGeo = new THREE.CylinderGeometry(0.11 * spScale, 0.11 * spScale, 0.08 * spScale, 12);
+      const thrusterGeo = new THREE.CylinderGeometry(0.115 * spScale, 0.135 * spScale, 0.56 * spScale, 12);
+      const nozzleGeo = new THREE.CylinderGeometry(0.085 * spScale, 0.13 * spScale, 0.16 * spScale, 12);
+      const finGeo = new THREE.BoxGeometry(0.04 * spScale, 0.26 * spScale, 0.22 * spScale);
+      const flameOuterGeo = new THREE.ConeGeometry(0.11 * spScale, 0.58 * spScale, 10);
+      const flameInnerGeo = new THREE.ConeGeometry(0.06 * spScale, 0.36 * spScale, 8);
+      disposableGeos.push(chassisGeo, coreGeo, thrusterGeo, nozzleGeo, finGeo, flameOuterGeo, flameInnerGeo);
+
+      const chassis = new THREE.Mesh(chassisGeo, jpDarkMat);
+      chassis.castShadow = !xrayMode;
+      jpGroup.add(chassis);
+
+      const core = new THREE.Mesh(coreGeo, jpGlowMat);
+      core.rotation.x = Math.PI / 2;
+      core.position.set(0, 0.04 * spScale, -0.11 * spScale);
+      jpGroup.add(core);
+
+      for (const side of [-1, 1]) {
+        const tank = new THREE.Mesh(thrusterGeo, jpMetalMat);
+        tank.position.set(side * 0.24 * spScale, 0.02 * spScale, -0.04 * spScale);
+        tank.castShadow = !xrayMode;
+        jpGroup.add(tank);
+
+        const cap = new THREE.Mesh(new THREE.SphereGeometry(0.115 * spScale, 10, 8), jpGlowMat);
+        cap.position.set(side * 0.24 * spScale, 0.3 * spScale, -0.04 * spScale);
+        jpGroup.add(cap);
+
+        const winglet = new THREE.Mesh(finGeo, jpMetalMat);
+        winglet.position.set(side * 0.36 * spScale, 0.08 * spScale, -0.06 * spScale);
+        winglet.rotation.z = -side * 0.28;
+        jpGroup.add(winglet);
+
+        const nozzle = new THREE.Mesh(nozzleGeo, jpDarkMat);
+        nozzle.position.set(side * 0.24 * spScale, -0.3 * spScale, -0.04 * spScale);
+        jpGroup.add(nozzle);
+
+        const flameOuter = new THREE.Mesh(flameOuterGeo, flameOuterMat);
+        flameOuter.rotation.x = Math.PI;
+        flameOuter.position.set(side * 0.24 * spScale, -0.62 * spScale, -0.04 * spScale);
+        flameOuter.visible = false;
+        jpGroup.add(flameOuter);
+        jetpackFlames.push(flameOuter);
+
+        const flameInner = new THREE.Mesh(flameInnerGeo, flameInnerMat);
+        flameInner.rotation.x = Math.PI;
+        flameInner.position.set(side * 0.24 * spScale, -0.52 * spScale, -0.04 * spScale);
+        flameInner.visible = false;
+        jpGroup.add(flameInner);
+        jetpackFlames.push(flameInner);
+      }
+
+      bodyGroup.add(jpGroup);
+    }
+  }
+
+  // 7B. EDITOR-ONLY 3D INTERNAL ORGANS VISUALIZATION (Zero meshes created in live gameplay!)
+  const editorOrganMeshes: Array<{ id: InternalOrganId; group: THREE.Group; baseScale: number }> = [];
+  const organToTorsoLocal = (placement: OrganPlacement): THREE.Vector3 => {
+    const u = THREE.MathUtils.clamp((placement.z + 1) * 0.5, 0.08, 0.92);
+    const sp = spinePoint(u);
+    const taper = torsoTaperAt(u);
+    const x = THREE.MathUtils.clamp(placement.x, -1, 1) * bodyWidth * 0.54 * taper;
+    const dorsal = THREE.MathUtils.clamp(placement.y, -1, 1) * bodyHeight * 0.46 * taper;
+    return new THREE.Vector3(
+      x,
+      sp.y + dorsal * cosP,
+      sp.z - dorsal * sinP
+    );
+  };
+
+  const worldPointToOrganPlacement = (worldPoint: THREE.Vector3): OrganPlacement => {
+    const local = bodyGroup.worldToLocal(worldPoint.clone());
+    // Sample closest u along spinePoint(0..1)
+    let bestU = 0.5;
+    let bestDistSq = Infinity;
+    for (let s = 0; s <= 24; s++) {
+      const u = s / 24;
+      const pt = spinePoint(u);
+      const dy = local.y - pt.y;
+      const dz = local.z - pt.z;
+      const dSq = dy * dy + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestU = u;
+      }
+    }
+    const sp = spinePoint(bestU);
+    const taper = Math.max(0.45, torsoTaperAt(bestU));
+    const normZ = THREE.MathUtils.clamp(bestU * 2 - 1, -0.88, 0.88);
+    const normX = THREE.MathUtils.clamp(local.x / Math.max(0.12, bodyWidth * 0.54 * taper), -0.85, 0.85);
+    const dorsalProj = (local.y - sp.y) * cosP - (local.z - sp.z) * sinP;
+    const normY = THREE.MathUtils.clamp(dorsalProj / Math.max(0.12, bodyHeight * 0.46 * taper), -0.82, 0.82);
+    return {
+      x: Math.round(normX * 100) / 100,
+      y: Math.round(normY * 100) / 100,
+      z: Math.round(normZ * 100) / 100,
+    };
+  };
+
+  if (xrayMode && opts?.editorOrgansVisual) {
+    const equippedOrgans = opts.editorOrgansVisual.organs;
+    const placementsMap = opts.editorOrgansVisual.placements ?? {};
+    const selectedId = opts.editorOrgansVisual.selectedOrganId ?? null;
+
+    const ORGAN_VISUAL_SPECS: Record<
+      InternalOrganId,
+      { color: string; emissive: string; shape: 'heart' | 'lungs' | 'stomach' | 'brain' | 'crystal' | 'leaf' | 'drop' | 'ribs' | 'ring' }
+    > = {
+      organ_bio_heart: { color: '#ef4444', emissive: '#b91c1c', shape: 'heart' },
+      organ_air_sac: { color: '#38bdf8', emissive: '#0284c7', shape: 'lungs' },
+      organ_iron_stomach: { color: '#f59e0b', emissive: '#b45309', shape: 'stomach' },
+      organ_regen_gland: { color: '#10b981', emissive: '#047857', shape: 'crystal' },
+      organ_chloroplast: { color: '#84cc16', emissive: '#4d7c0f', shape: 'leaf' },
+      organ_venom_sac: { color: '#a855f7', emissive: '#6b21a8', shape: 'drop' },
+      organ_adrenal_gland: { color: '#facc15', emissive: '#ca8a04', shape: 'crystal' },
+      organ_water_reservoir: { color: '#06b6d4', emissive: '#0e7490', shape: 'drop' },
+      organ_neural_cortex: { color: '#f472b6', emissive: '#be185d', shape: 'brain' },
+      organ_hollow_bones: { color: '#f8fafc', emissive: '#94a3b8', shape: 'ribs' },
+      organ_blubber_layer: { color: '#fdba74', emissive: '#c2410c', shape: 'stomach' },
+      organ_pheromone_gland: { color: '#ec4899', emissive: '#9d174d', shape: 'ring' },
+    };
+
+    const organSize = 0.185 * bodyScale;
+
+    for (const bodyTarget of organBodyTargets) {
+      bodyTarget.renderOrder = 5;
+    }
+
+    for (const orgId of equippedOrgans) {
+      const spec = ORGAN_VISUAL_SPECS[orgId];
+      if (!spec) continue;
+      const isSelected = selectedId === orgId;
+      const placement = placementsMap[orgId] ?? DEFAULT_ORGAN_PLACEMENTS[orgId] ?? { x: 0, y: 0, z: 0 };
+
+      const oGroup = new THREE.Group();
+      oGroup.position.copy(organToTorsoLocal(placement));
+
+      const mat = new THREE.MeshPhysicalMaterial({
+        color: spec.color,
+        emissive: spec.emissive,
+        emissiveIntensity: isSelected ? 1.15 : 0.72,
+        roughness: 0.18,
+        clearcoat: 0.85,
+        depthTest: false,
+        depthWrite: false,
+      });
+      disposableMats.push(mat);
+
+      if (spec.shape === 'heart') {
+        const lobeL = new THREE.Mesh(new THREE.SphereGeometry(organSize * 0.78, 12, 10), mat);
+        lobeL.position.set(-organSize * 0.36, organSize * 0.18, 0);
+        const lobeR = new THREE.Mesh(new THREE.SphereGeometry(organSize * 0.78, 12, 10), mat);
+        lobeR.position.set(organSize * 0.36, organSize * 0.18, 0);
+        const tip = new THREE.Mesh(new THREE.ConeGeometry(organSize * 0.85, organSize * 1.25, 10), mat);
+        tip.rotation.x = Math.PI;
+        tip.position.set(0, -organSize * 0.42, 0);
+        const aorta = new THREE.Mesh(new THREE.CylinderGeometry(organSize * 0.22, organSize * 0.25, organSize * 0.85, 8), mat);
+        aorta.position.set(0, organSize * 0.68, 0);
+        oGroup.add(lobeL, lobeR, tip, aorta);
+      } else if (spec.shape === 'lungs') {
+        for (const s of [-1, 1]) {
+          const lung = new THREE.Mesh(new THREE.SphereGeometry(organSize * 0.76, 12, 10), mat);
+          lung.scale.set(0.85, 1.35, 0.95);
+          lung.position.set(s * organSize * 0.62, 0, 0);
+          oGroup.add(lung);
+        }
+        const trachea = new THREE.Mesh(new THREE.CylinderGeometry(organSize * 0.18, organSize * 0.2, organSize * 0.8, 8), mat);
+        trachea.position.set(0, organSize * 0.62, 0);
+        oGroup.add(trachea);
+      } else if (spec.shape === 'brain') {
+        for (const s of [-1, 1]) {
+          const hemi = new THREE.Mesh(new THREE.SphereGeometry(organSize * 0.78, 12, 10), mat);
+          hemi.scale.set(0.88, 0.92, 1.28);
+          hemi.position.set(s * organSize * 0.42, 0, 0);
+          oGroup.add(hemi);
+        }
+      } else if (spec.shape === 'stomach') {
+        const sac = new THREE.Mesh(new THREE.CapsuleGeometry(organSize * 0.65, organSize * 0.85, 6, 10), mat);
+        sac.rotation.z = 0.72;
+        oGroup.add(sac);
+      } else if (spec.shape === 'crystal') {
+        const gem = new THREE.Mesh(new THREE.OctahedronGeometry(organSize * 1.0, 0), mat);
+        const gem2 = new THREE.Mesh(new THREE.OctahedronGeometry(organSize * 0.58, 0), mat);
+        gem2.position.set(organSize * 0.62, -organSize * 0.24, 0.04);
+        oGroup.add(gem, gem2);
+      } else if (spec.shape === 'leaf') {
+        const pod = new THREE.Mesh(new THREE.SphereGeometry(organSize * 0.92, 12, 10), mat);
+        pod.scale.set(1.25, 0.55, 1.35);
+        oGroup.add(pod);
+      } else if (spec.shape === 'drop') {
+        const orb = new THREE.Mesh(new THREE.SphereGeometry(organSize * 0.82, 12, 10), mat);
+        const neck = new THREE.Mesh(new THREE.ConeGeometry(organSize * 0.68, organSize * 1.05, 10), mat);
+        neck.position.set(0, organSize * 0.62, 0);
+        oGroup.add(orb, neck);
+      } else if (spec.shape === 'ribs') {
+        for (let r = -1; r <= 1; r++) {
+          const rib = new THREE.Mesh(new THREE.TorusGeometry(organSize * 0.85, organSize * 0.14, 6, 12, Math.PI * 1.3), mat);
+          rib.position.set(0, 0, r * organSize * 0.55);
+          rib.rotation.z = -Math.PI * 0.15;
+          oGroup.add(rib);
+        }
+      } else {
+        const core = new THREE.Mesh(new THREE.SphereGeometry(organSize * 0.75, 12, 10), mat);
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(organSize * 1.05, organSize * 0.14, 8, 16), mat);
+        ring.rotation.x = Math.PI / 2;
+        oGroup.add(core, ring);
+      }
+
+      if (isSelected) {
+        const haloMat = new THREE.MeshBasicMaterial({
+          color: '#fef08a',
+          transparent: true,
+          opacity: 0.92,
+          side: THREE.DoubleSide,
+          depthTest: false,
+          depthWrite: false,
+        });
+        disposableMats.push(haloMat);
+        const haloGeo = new THREE.TorusGeometry(organSize * 1.48, organSize * 0.11, 8, 24);
+        disposableGeos.push(haloGeo);
+        const halo = new THREE.Mesh(haloGeo, haloMat);
+        oGroup.add(halo);
+      }
+
+      oGroup.traverse((child) => {
+        child.renderOrder = isSelected ? 22 : 20;
+      });
+      bodyGroup.add(oGroup);
+      editorOrganMeshes.push({ id: orgId, group: oGroup, baseScale: isSelected ? 1.16 : 1.0 });
     }
   }
 
@@ -2350,6 +2802,34 @@ export function buildCreatureRig(
       }
     }
 
+    // Jetpack plasma exhaust flames ignite dynamically during flight/hover/glide!
+    if (jetpackFlames.length > 0) {
+      const activeThrust = airborneFlight && !s.isGrounded;
+      const pulse = 0.85 + Math.sin(t * 42) * 0.22;
+      for (let fi = 0; fi < jetpackFlames.length; fi++) {
+        const flame = jetpackFlames[fi];
+        flame.visible = activeThrust;
+        if (activeThrust) {
+          const thrustBoost = s.isFlying ? 1.22 : s.isHovering ? 1.0 : 0.72;
+          flame.scale.set(0.95 + (pulse - 0.85) * 0.4, thrustBoost * pulse, 0.95 + (pulse - 0.85) * 0.4);
+        }
+      }
+    }
+
+    // Editor-only internal organ heartbeat & breathing animation
+    if (editorOrganMeshes.length > 0) {
+      for (let oi = 0; oi < editorOrganMeshes.length; oi++) {
+        const entry = editorOrganMeshes[oi];
+        const pulse =
+          entry.id === 'organ_bio_heart'
+            ? 1 + Math.pow(Math.max(0, Math.sin(t * 5.2)), 4) * 0.22
+            : entry.id === 'organ_air_sac'
+              ? 1 + Math.sin(t * 2.6) * 0.12
+              : 1 + Math.sin(t * 2.2 + oi * 1.1) * 0.06;
+        entry.group.scale.setScalar(entry.baseScale * pulse);
+      }
+    }
+
     // Eye blink
     const blinkCycle = t % 4.6;
     const blinkAmt = blinkCycle > 4.44 ? Math.sin(((blinkCycle - 4.44) / 0.16) * Math.PI) : 0;
@@ -2374,13 +2854,14 @@ export function buildCreatureRig(
     rightLeg,
     tailGroup,
     wingsGroup,
-    wingType,
+    wingType: specialDef?.visualStyle === 'special_jetpack' ? 'jetpack' : wingType,
     eyelids,
     weaponMeshes,
     rangedWeaponMeshes,
     contactShadow,
     skinMat,
     accentMat,
+    ...(xrayMode ? { organBodyTargets, worldPointToOrganPlacement } : {}),
     update,
     dispose,
   };

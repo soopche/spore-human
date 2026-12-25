@@ -32,9 +32,13 @@ export interface VehicleDefinition {
   accentColor: string;
 }
 
+export const VEHICLE_BUILD_DURATION_SEC = 30;
+
 export interface VehicleInstanceState {
   crafted: boolean;
   hp: number;
+  /** Countdown in seconds while the vehicle is being built (30s -> 0s). */
+  buildingRemainingSec?: number;
 }
 
 export type VehicleFleetState = Partial<Record<VehicleId, VehicleInstanceState>>;
@@ -177,18 +181,144 @@ export function normalizeVehicleFleet(raw: unknown): VehicleFleetState {
     if (entry && typeof entry === 'object') {
       const rec = entry as Record<string, unknown>;
       const crafted = Boolean(rec.crafted);
+      const buildingRemainingSec =
+        typeof rec.buildingRemainingSec === 'number' && Number.isFinite(rec.buildingRemainingSec)
+          ? Math.max(0, Math.min(VEHICLE_BUILD_DURATION_SEC, rec.buildingRemainingSec))
+          : 0;
       const hp =
         typeof rec.hp === 'number' && Number.isFinite(rec.hp)
           ? Math.max(0, Math.min(def.maxHp, Math.round(rec.hp)))
           : crafted
             ? def.maxHp
             : 0;
-      if (crafted) {
-        out[def.id] = { crafted: true, hp };
+      if (crafted || buildingRemainingSec > 0) {
+        out[def.id] = {
+          crafted,
+          hp,
+          ...(buildingRemainingSec > 0 ? { buildingRemainingSec } : {}),
+        };
       }
     }
   }
   return out;
+}
+
+/**
+ * Starts a 30-second construction timer for an unbuilt or destroyed vehicle:
+ * - Already crafted & alive (`hp > 0`): returns `ready` immediately (exact HP preserved, zero build wait!).
+ * - Currently under construction: returns `building` with remaining seconds.
+ * - Unbuilt or destroyed (`hp <= 0`): deducts resources and starts a 30-second build countdown!
+ */
+export function startVehicleBuild(
+  fleet: VehicleFleetState,
+  vehicleId: VehicleId,
+  resources: CampResources,
+  buildDurationSec = VEHICLE_BUILD_DURATION_SEC
+): {
+  ok: boolean;
+  action: 'ready' | 'started' | 'building' | 'insufficient';
+  fleet: VehicleFleetState;
+  resources: CampResources;
+  message: string;
+} {
+  const def = VEHICLES_BY_ID[vehicleId];
+  const cur = fleet[vehicleId];
+
+  // Already built & alive -> instant summon with preserved HP!
+  if (cur?.crafted && cur.hp > 0 && !(cur.buildingRemainingSec && cur.buildingRemainingSec > 0)) {
+    return {
+      ok: true,
+      action: 'ready',
+      fleet,
+      resources,
+      message: `Транспорт: ${def.name} (${cur.hp}/${def.maxHp} HP)`,
+    };
+  }
+
+  // Already being built -> report live remaining time
+  if (cur?.buildingRemainingSec && cur.buildingRemainingSec > 0) {
+    const secs = Math.ceil(cur.buildingRemainingSec);
+    return {
+      ok: false,
+      action: 'building',
+      fleet,
+      resources,
+      message: `«${def.shortName}» ещё строится — осталось ${secs} сек`,
+    };
+  }
+
+  const isRebuild = Boolean(cur?.crafted && cur.hp <= 0);
+  const cost = isRebuild ? def.repairCost : def.craftCost;
+  if (!canAffordCampCost(resources, cost)) {
+    const missing: string[] = [];
+    if (resources.wood < cost.wood) missing.push(`Дерево ${resources.wood}/${cost.wood}`);
+    if (resources.stone < cost.stone) missing.push(`Камень ${resources.stone}/${cost.stone}`);
+    if (resources.ore < cost.ore) missing.push(`Руда ${resources.ore}/${cost.ore}`);
+    return {
+      ok: false,
+      action: 'insufficient',
+      fleet,
+      resources,
+      message: `${isRebuild ? 'Для восстановления' : 'Для постройки'} «${def.shortName}» нужно: ${missing.join(', ')}`,
+    };
+  }
+
+  const nextResources: CampResources = {
+    wood: resources.wood - cost.wood,
+    stone: resources.stone - cost.stone,
+    ore: resources.ore - cost.ore,
+  };
+  const nextFleet: VehicleFleetState = {
+    ...fleet,
+    [vehicleId]: {
+      crafted: false,
+      hp: 0,
+      buildingRemainingSec: Math.max(1, buildDurationSec),
+    },
+  };
+  return {
+    ok: true,
+    action: 'started',
+    fleet: nextFleet,
+    resources: nextResources,
+    message: `Строительство «${def.shortName}» начато (${Math.round(buildDurationSec)} сек · ${formatResourceCostLabel(cost)})`,
+  };
+}
+
+/**
+ * Advances all active 30-second vehicle construction timers by `dt` seconds.
+ * When a build finishes, the vehicle becomes `crafted: true` at full `maxHp` and persists until destroyed!
+ */
+export function tickVehicleBuilds(
+  fleet: VehicleFleetState,
+  dt: number
+): {
+  fleet: VehicleFleetState;
+  completed: VehicleId[];
+  changed: boolean;
+} {
+  if (dt <= 0) return { fleet, completed: [], changed: false };
+  let changed = false;
+  const completed: VehicleId[] = [];
+  let nextFleet: VehicleFleetState = fleet;
+
+  for (const def of VEHICLES_CATALOG) {
+    const inst = fleet[def.id];
+    if (!inst || !inst.buildingRemainingSec || inst.buildingRemainingSec <= 0) continue;
+    if (!changed) {
+      nextFleet = { ...fleet };
+      changed = true;
+    }
+    const rem = inst.buildingRemainingSec - dt;
+    if (rem <= 0) {
+      nextFleet[def.id] = { crafted: true, hp: def.maxHp };
+      completed.push(def.id);
+    } else {
+      nextFleet[def.id] = { crafted: false, hp: 0, buildingRemainingSec: rem };
+    }
+  }
+
+  return { fleet: nextFleet, completed, changed };
 }
 
 export function craftOrRepairVehicle(
@@ -212,7 +342,7 @@ export function craftOrRepairVehicle(
       action: 'ready',
       fleet,
       resources,
-      message: `Транспорт: ${def.name} (V — выйти)`,
+      message: `Транспорт: ${def.name} (V — выбор / выйти)`,
     };
   }
 
@@ -330,6 +460,8 @@ export interface VehicleAccessStatus {
   canDrive: boolean;
   crafted: boolean;
   broken: boolean;
+  building: boolean;
+  buildingRemainingSec: number;
   hp: number;
   maxHp: number;
   missingReason: string | null;
@@ -344,7 +476,9 @@ export function evaluateVehicleAccess(
     const unlockedByEra = eraIndex >= def.requiredEra;
     const hasInt = intellect >= def.minIntellect || eraIndex > def.requiredEra;
     const inst = fleet?.[def.id];
-    const crafted = Boolean(inst?.crafted);
+    const buildingRemainingSec = Math.max(0, inst?.buildingRemainingSec ?? 0);
+    const building = buildingRemainingSec > 0;
+    const crafted = Boolean(inst?.crafted) && !building;
     const hp = crafted ? Math.max(0, inst?.hp ?? 0) : 0;
     const broken = crafted && hp <= 0;
     let missingReason: string | null = null;
@@ -359,6 +493,8 @@ export function evaluateVehicleAccess(
       canDrive: unlockedByEra && hasInt,
       crafted,
       broken,
+      building,
+      buildingRemainingSec,
       hp,
       maxHp: def.maxHp,
       missingReason,

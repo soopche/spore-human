@@ -38,20 +38,26 @@ import {
   BodyPoseConfig,
   BodyPosture,
   DEFAULT_BODY_POSE,
+  DEFAULT_ORGAN_PLACEMENTS,
   DIET_LABELS,
   EquippedPart,
   INTERNAL_ORGANS_BY_ID,
   INTERNAL_ORGANS_CATALOG,
   InternalOrganDefinition,
   InternalOrganId,
-  MAX_EQUIPPED_INTERNAL_ORGANS,
+  OrganPlacement,
   PARTS_BY_ID,
   PARTS_CATALOG,
   PartDefinition,
   PartSlot,
   SLOT_LABELS,
   WingFlightType,
+  getMaxInternalOrgansForEra,
+  getMinEraForPosture,
+  isPartEraLocked,
+  isPostureUnlockedForEra,
   normalizeBodyPose,
+  normalizeOrganPlacements,
 } from '../core/partsCatalog';
 import { FlightCapability, computeCreatureStats } from '../core/stats';
 import { computeVisionProfile } from '../core/visionSystem';
@@ -96,6 +102,7 @@ const WING_MODE_LABELS: Record<WingFlightType, string> = {
   eagle: 'Парение и набор',
   dragon: 'Тяжёлый полёт',
   dragonfly: 'Зависание + рывок',
+  jetpack: 'Реактивный полёт (джетпак)',
 };
 
 const FLIGHT_CAP_LABELS: Record<FlightCapability, { label: string; tone: string }> = {
@@ -104,14 +111,15 @@ const FLIGHT_CAP_LABELS: Record<FlightCapability, { label: string; tone: string 
   flight: { label: 'Свободный полёт и набор высоты', tone: 'text-emerald-300' },
   heavy_flight: { label: 'Мощный полёт (крупные крылья)', tone: 'text-teal-300' },
   hover: { label: 'Зависание в воздухе + рывок', tone: 'text-sky-300' },
+  jetpack: { label: 'Реактивный ранец: долгий полёт + зависание', tone: 'text-cyan-300' },
 };
 
 const POSTURE_OPTIONS: { id: BodyPosture; label: string; minEra: number; hint: string }[] = [
-  { id: 'aquatic', label: 'Рыба', minEra: 0, hint: 'Горизонтальный обтекаемый силуэт (быстрее в воде)' },
-  { id: 'quadruped', label: 'Зверь', minEra: 0, hint: 'Устойчивая четвероногая посадка' },
-  { id: 'raptor', label: 'Хищник', minEra: 0, hint: 'Наклонная двуногая спина (~36°, быстрее бег и прыжки)' },
-  { id: 'arched', label: 'Изогнут.', minEra: 0, hint: 'Выгнутая спина и высокая шея (лучше обзор)' },
-  { id: 'upright', label: 'Прямоход.', minEra: 0, hint: 'Вертикальная осанка (сильнее оружие и лидерство)' },
+  { id: 'aquatic', label: 'Рыба', minEra: getMinEraForPosture('aquatic'), hint: 'Горизонтальный обтекаемый силуэт (быстрее в воде)' },
+  { id: 'quadruped', label: 'Зверь', minEra: getMinEraForPosture('quadruped'), hint: 'Устойчивая четвероногая посадка' },
+  { id: 'raptor', label: 'Хищник', minEra: getMinEraForPosture('raptor'), hint: 'Наклонная двуногая спина (открывается в Эпохе 1)' },
+  { id: 'arched', label: 'Изогнут.', minEra: getMinEraForPosture('arched'), hint: 'Выгнутая спина и высокая шея (открывается в Эпохе 1)' },
+  { id: 'upright', label: 'Прямоход.', minEra: getMinEraForPosture('upright'), hint: 'Вертикальное прямохождение (открывается в Эпохе 2)' },
 ];
 
 const QUICK_PALETTES: {
@@ -156,12 +164,16 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
   const rigRef = useRef<CreatureRig | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
+  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
 
   const [activeTab, setActiveTab] = useState<EditorTab>('eyes');
   const [openDrawer, setOpenDrawer] = useState<'none' | 'pose' | 'morph' | 'palette'>('none');
   const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [manualOrganXray, setManualOrganXray] = useState(false);
+  const [selectedOrganId, setSelectedOrganId] = useState<InternalOrganId | null>(null);
   const bodyPose = useMemo(() => normalizeBodyPose(save.bodyPose), [save.bodyPose]);
+  const maxOrgansForEra = useMemo(() => getMaxInternalOrgansForEra(save.eraIndex), [save.eraIndex]);
   const equippedOrgans = useMemo<InternalOrganId[]>(
     () => (save.internalOrgans ?? []).filter((id) => Boolean(INTERNAL_ORGANS_BY_ID[id])),
     [save.internalOrgans]
@@ -170,6 +182,23 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
     () => save.unlockedOrgans ?? [],
     [save.unlockedOrgans]
   );
+  const organPlacements = useMemo(
+    () => normalizeOrganPlacements(save.organPlacements),
+    [save.organPlacements]
+  );
+  const showOrganXray = activeTab === 'organs' || manualOrganXray;
+  const activeSelectedOrganId: InternalOrganId | null =
+    selectedOrganId && equippedOrgans.includes(selectedOrganId)
+      ? selectedOrganId
+      : equippedOrgans[0] ?? null;
+
+  const saveRef = useRef(save);
+  saveRef.current = save;
+  const showOrganXrayRef = useRef(showOrganXray);
+  showOrganXrayRef.current = showOrganXray;
+  const selectedOrganRef = useRef<InternalOrganId | null>(activeSelectedOrganId);
+  selectedOrganRef.current = activeSelectedOrganId;
+  const onPlaceOrganRef = useRef<((organId: InternalOrganId, placement: OrganPlacement) => void) | null>(null);
   const currentAppearance = useMemo<CreatureAppearance>(
     () => normalizeAppearance(save.appearance, save.palette),
     [save.appearance, save.palette]
@@ -243,6 +272,7 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
       160
     );
     camera.position.set(3.8, 2.7, 5.6);
+    cameraRef.current = camera;
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.target.set(0, 1.15, 0);
@@ -327,22 +357,53 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
     };
     window.addEventListener('resize', onResize);
 
+    const raycaster = new THREE.Raycaster();
+    const pointerNdc = new THREE.Vector2();
+    let downX = 0;
+    let downY = 0;
+    const onCanvasPointerDown = (e: PointerEvent) => {
+      downX = e.clientX;
+      downY = e.clientY;
+    };
+    const onCanvasPointerUp = (e: PointerEvent) => {
+      if (!showOrganXrayRef.current) return;
+      const targetOrgan = selectedOrganRef.current;
+      const rig = rigRef.current;
+      if (!targetOrgan || !rig || !rig.organBodyTargets?.length || !rig.worldPointToOrganPlacement) return;
+      const dist = Math.hypot(e.clientX - downX, e.clientY - downY);
+      if (dist > 6) return; // Ignore OrbitControls drag
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointerNdc, camera);
+      const hits = raycaster.intersectObjects(rig.organBodyTargets, false);
+      if (hits.length > 0) {
+        const nextPlacement = rig.worldPointToOrganPlacement(hits[0].point);
+        onPlaceOrganRef.current?.(targetOrgan, nextPlacement);
+      }
+    };
+    renderer.domElement.addEventListener('pointerdown', onCanvasPointerDown);
+    renderer.domElement.addEventListener('pointerup', onCanvasPointerUp);
+
     const loop = startPacedLoop(renderer, isSoftwareGl, (_dt, elapsed) => {
       controls.update();
       if (rigRef.current) {
         const previewWings = rigRef.current.wingType !== 'none';
+        const previewFlightPulse = previewWings && Math.sin(elapsed * 0.7) > 0.35;
+        const isJetpackPulse = rigRef.current.wingType === 'jetpack' && previewFlightPulse;
         rigRef.current.update({
           moveSpeed: 0.35,
           walkPhase: elapsed * 1.8,
           isSwimming: false,
-          isGrounded: true,
+          isGrounded: !isJetpackPulse,
           isGliding: false,
-          isFlying: previewWings && Math.sin(elapsed * 0.7) > 0.35,
+          isFlying: previewFlightPulse,
           attackProgress: 0,
           hitFlash: 0,
           squashY: 1 + Math.sin(elapsed * 2.4) * 0.014,
           time: elapsed,
-          equippedRangedWeapon: save.skills.ranged.equippedWeaponId,
+          equippedRangedWeapon: saveRef.current.skills.ranged.equippedWeaponId,
         });
       }
       renderer.render(scene, camera);
@@ -351,7 +412,10 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
     return () => {
       loop.stop();
       window.removeEventListener('resize', onResize);
+      renderer.domElement.removeEventListener('pointerdown', onCanvasPointerDown);
+      renderer.domElement.removeEventListener('pointerup', onCanvasPointerUp);
       controls.dispose();
+      cameraRef.current = null;
       if (rigRef.current) {
         scene.remove(rigRef.current.root);
         rigRef.current.dispose();
@@ -382,6 +446,14 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
       eraGearIndex: save.eraIndex,
       posture: save.posture ?? 'aquatic',
       bodyPose: normalizeBodyPose(save.bodyPose),
+      editorOrgansVisual: showOrganXray
+        ? {
+            enabled: true,
+            organs: equippedOrgans,
+            placements: organPlacements,
+            selectedOrganId: activeSelectedOrganId,
+          }
+        : undefined,
     });
     nextRig.root.scale.setScalar(1.14);
     scene.add(nextRig.root);
@@ -408,6 +480,9 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
       ctrl.object.position.copy(ctrl.target).add(offset);
       ctrl.update();
     }
+    if (cameraRef.current) {
+      renderer.render(scene, cameraRef.current);
+    }
   }, [
     resolvedPalette,
     save.parts,
@@ -416,10 +491,15 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
     save.eraIndex,
     save.posture,
     save.bodyPose,
+    showOrganXray,
+    equippedOrgans,
+    organPlacements,
+    activeSelectedOrganId,
   ]);
 
   const commitSave = (next: CreatureSaveData) => {
-    const nextOrgans = (next.internalOrgans ?? []).slice(0, MAX_EQUIPPED_INTERNAL_ORGANS);
+    const eraOrganCap = getMaxInternalOrgansForEra(next.eraIndex);
+    const nextOrgans = (next.internalOrgans ?? []).slice(0, eraOrganCap);
     const nextAppearance = normalizeAppearance(next.appearance, next.palette);
     const nextPalette = syncPaletteWithAppearance(next.palette, nextAppearance);
     const nextMetrics = computeCreatureStats(
@@ -478,14 +558,52 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
     });
   };
 
+  const handleOrganPlacementChange = (organId: InternalOrganId, partial: Partial<OrganPlacement>) => {
+    const cur = organPlacements[organId] ?? DEFAULT_ORGAN_PLACEMENTS[organId] ?? { x: 0, y: 0, z: 0 };
+    const nextPlacements = normalizeOrganPlacements({
+      ...save.organPlacements,
+      [organId]: {
+        x: partial.x ?? cur.x,
+        y: partial.y ?? cur.y,
+        z: partial.z ?? cur.z,
+      },
+    });
+    commitSave({
+      ...save,
+      organPlacements: nextPlacements,
+    });
+  };
+
+  onPlaceOrganRef.current = (organId: InternalOrganId, placement: OrganPlacement) => {
+    soundEngine.play('pickup');
+    const curSave = saveRef.current;
+    const nextPlacements = normalizeOrganPlacements({
+      ...curSave.organPlacements,
+      [organId]: placement,
+    });
+    commitSave({
+      ...curSave,
+      organPlacements: nextPlacements,
+    });
+  };
+
+  const handleResetOrganPlacement = (organId: InternalOrganId) => {
+    const def = DEFAULT_ORGAN_PLACEMENTS[organId] ?? { x: 0, y: 0, z: 0 };
+    soundEngine.play('footstep');
+    handleOrganPlacementChange(organId, def);
+  };
+
   const handleSelectPart = (partDef: PartDefinition) => {
     const isUnlocked =
       partDef.unlockedByDefault || save.unlockedParts.includes(partDef.id);
-    const eraLocked = !isUnlocked && partDef.eraRequired !== undefined && save.eraIndex < partDef.eraRequired;
+    // Strict era lock: even if a boss dropped the blueprint early, equipping requires the era
+    const eraLocked = isPartEraLocked(partDef, save.eraIndex);
     if (eraLocked) return;
 
     const autoPosture: BodyPosture | undefined =
-      partDef.id === 'body_humanoid_upright' ? 'upright' : undefined;
+      partDef.id === 'body_humanoid_upright' && isPostureUnlockedForEra('upright', save.eraIndex)
+        ? 'upright'
+        : undefined;
 
     if (!isUnlocked) {
       if (save.dnaPoints < partDef.dnaCost) return;
@@ -518,10 +636,9 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
       if (save.dnaPoints < organ.dnaCost) return;
       soundEngine.play('dna');
       const nextUnlocked = Array.from(new Set([...unlockedOrgans, organ.id]));
-      const nextEquipped =
-        equippedOrgans.length < MAX_EQUIPPED_INTERNAL_ORGANS
-          ? [...equippedOrgans, organ.id]
-          : equippedOrgans;
+      const canEquipNow = equippedOrgans.length < maxOrgansForEra;
+      const nextEquipped = canEquipNow ? [...equippedOrgans, organ.id] : equippedOrgans;
+      if (canEquipNow) setSelectedOrganId(organ.id);
       commitSave({
         ...save,
         dnaPoints: save.dnaPoints - organ.dnaCost,
@@ -533,15 +650,20 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
 
     if (isEquipped) {
       soundEngine.play('footstep');
+      const remaining = equippedOrgans.filter((id) => id !== organ.id);
+      if (selectedOrganId === organ.id) {
+        setSelectedOrganId(remaining[0] ?? null);
+      }
       commitSave({
         ...save,
-        internalOrgans: equippedOrgans.filter((id) => id !== organ.id),
+        internalOrgans: remaining,
       });
       return;
     }
 
-    if (equippedOrgans.length >= MAX_EQUIPPED_INTERNAL_ORGANS) return;
+    if (equippedOrgans.length >= maxOrgansForEra) return;
     soundEngine.play('pickup');
+    setSelectedOrganId(organ.id);
     commitSave({
       ...save,
       internalOrgans: [...equippedOrgans, organ.id],
@@ -595,6 +717,7 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
   };
 
   const handlePostureChange = (posture: BodyPosture) => {
+    if (!isPostureUnlockedForEra(posture, save.eraIndex)) return;
     soundEngine.play('pickup');
     commitSave({ ...save, posture });
   };
@@ -730,6 +853,21 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
             >
               <RotateCcw className="w-4 h-4" />
             </button>
+            <button
+              type="button"
+              data-testid="editor-toggle-xray"
+              onClick={() => setManualOrganXray((v) => !v)}
+              aria-label="Рентген внутренних органов (только в редакторе)"
+              title="Прозрачная кожа и 3D-органы (только в редакторе, в игре скрыто ради FPS)"
+              className={`rounded-lg px-2 py-1 text-[10.5px] font-bold flex items-center gap-1 cursor-pointer transition ${
+                showOrganXray
+                  ? 'bg-emerald-400 text-slate-950'
+                  : 'text-emerald-200 hover:bg-[#193b42]'
+              }`}
+            >
+              <HeartPulse className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">Органы 3D</span>
+            </button>
           </div>
 
           <button
@@ -862,7 +1000,7 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
         aria-label="Панель деталей существа"
         className="fixed left-4 top-20 bottom-4 z-20 w-[312px] sm:w-[334px] max-w-[44vw] flex flex-col rounded-2xl bg-[#0f262b]/92 border border-white/15 text-stone-100 shadow-2xl overflow-hidden"
       >
-        {/* Body Posture Selector (5 Distinct Spine Stances Unlocked From Start) */}
+        {/* Body Posture Selector (Progressively Unlocked Across Eras) */}
         <div
           data-testid="posture-selector"
           className="px-2.5 py-2 border-b border-white/10 bg-[#09181c]/95 space-y-1.5"
@@ -881,20 +1019,25 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
           <div className="grid grid-cols-5 gap-1">
             {POSTURE_OPTIONS.map((opt) => {
               const active = (save.posture ?? 'aquatic') === opt.id;
+              const unlocked = isPostureUnlockedForEra(opt.id, save.eraIndex);
               return (
                 <button
                   key={opt.id}
                   type="button"
-                  title={opt.hint}
+                  disabled={!unlocked}
+                  title={unlocked ? opt.hint : `${opt.label}: откроется в Эпохе ${opt.minEra}`}
                   data-testid={`posture-${opt.id}`}
                   onClick={() => handlePostureChange(opt.id)}
-                  className={`rounded-lg py-1 px-1 text-[9.5px] font-bold flex items-center justify-center transition truncate cursor-pointer ${
+                  className={`rounded-lg py-1 px-1 text-[9.5px] font-bold flex items-center justify-center gap-0.5 transition truncate ${
                     active
-                      ? 'bg-teal-400 text-slate-950'
-                      : 'bg-white/8 text-stone-200 hover:bg-white/15'
+                      ? 'bg-teal-400 text-slate-950 cursor-pointer'
+                      : unlocked
+                        ? 'bg-white/8 text-stone-200 hover:bg-white/15 cursor-pointer'
+                        : 'bg-black/35 text-stone-500 border border-white/5 opacity-70 cursor-not-allowed'
                   }`}
                 >
-                  <span>{opt.label}</span>
+                  {!unlocked && <Lock className="w-2.5 h-2.5 shrink-0 text-rose-300" />}
+                  <span className="truncate">{unlocked ? opt.label : `Э${opt.minEra}`}</span>
                 </button>
               );
             })}
@@ -934,13 +1077,119 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
                   <HeartPulse className="w-4 h-4 text-emerald-400" />
                   Внутренние органы
                 </h2>
-                <span className="font-mono-num text-[11px] font-bold text-emerald-300">
-                  {equippedOrgans.length} / {MAX_EQUIPPED_INTERNAL_ORGANS}
+                <span
+                  data-testid="organs-slot-counter"
+                  className="font-mono-num text-[11px] font-bold text-emerald-300"
+                >
+                  {equippedOrgans.length} / {maxOrgansForEra}
                 </span>
               </div>
               <p className="text-[10.5px] text-stone-300/90 leading-snug">
-                Скрытая физиология организма. Органы этапа Рыбы переносятся автоматически; одновременно активно до {MAX_EQUIPPED_INTERNAL_ORGANS}.
+                3D-органы видны только в редакторе (в игре скрыты, чтобы не нагружать устройство). Лимит растёт с эпохами: 2 → 3 → 4 → 5.
               </p>
+
+              {/* Editor-only 3D Organ Placement Inspector */}
+              {equippedOrgans.length > 0 && activeSelectedOrganId && (() => {
+                const selDef = INTERNAL_ORGANS_BY_ID[activeSelectedOrganId];
+                const curPos = organPlacements[activeSelectedOrganId] ?? DEFAULT_ORGAN_PLACEMENTS[activeSelectedOrganId] ?? { x: 0, y: 0, z: 0 };
+                return (
+                  <div
+                    data-testid="organ-placement-inspector"
+                    className="rounded-xl bg-emerald-950/65 border border-emerald-400/40 p-2.5 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-emerald-200 truncate">
+                        Позиция: {selDef?.name ?? activeSelectedOrganId}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleResetOrganPlacement(activeSelectedOrganId)}
+                        className="text-[10px] text-stone-300 hover:text-white underline cursor-pointer shrink-0"
+                      >
+                        Сбросить
+                      </button>
+                    </div>
+                    {equippedOrgans.length > 1 && (
+                      <div className="flex flex-wrap gap-1">
+                        {equippedOrgans.map((oid) => {
+                          const d = INTERNAL_ORGANS_BY_ID[oid];
+                          const isSel = oid === activeSelectedOrganId;
+                          return (
+                            <button
+                              key={oid}
+                              type="button"
+                              onClick={() => setSelectedOrganId(oid)}
+                              className={`rounded-md px-1.5 py-0.5 text-[9.5px] font-semibold cursor-pointer transition ${
+                                isSel
+                                  ? 'bg-amber-400 text-slate-950'
+                                  : 'bg-white/10 text-emerald-100 hover:bg-white/20'
+                              }`}
+                            >
+                              {d?.name ?? oid}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                    <p className="text-[9.5px] text-teal-200/90">
+                      Кликните по телу существа в 3D или двигайте ползунки ниже, чтобы разместить орган.
+                    </p>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <div>
+                        <div className="flex justify-between text-[9.5px] text-stone-300">
+                          <label htmlFor="organ-pos-x">Бок</label>
+                          <span className="font-mono-num text-emerald-300">{Math.round(curPos.x * 100)}</span>
+                        </div>
+                        <input
+                          id="organ-pos-x"
+                          data-testid="organ-slider-x"
+                          type="range"
+                          min={-1}
+                          max={1}
+                          step={0.05}
+                          value={curPos.x}
+                          onChange={(e) => handleOrganPlacementChange(activeSelectedOrganId, { x: parseFloat(e.target.value) })}
+                          className="evo-slider w-full"
+                        />
+                      </div>
+                      <div>
+                        <div className="flex justify-between text-[9.5px] text-stone-300">
+                          <label htmlFor="organ-pos-y">Высота</label>
+                          <span className="font-mono-num text-emerald-300">{Math.round(curPos.y * 100)}</span>
+                        </div>
+                        <input
+                          id="organ-pos-y"
+                          data-testid="organ-slider-y"
+                          type="range"
+                          min={-1}
+                          max={1}
+                          step={0.05}
+                          value={curPos.y}
+                          onChange={(e) => handleOrganPlacementChange(activeSelectedOrganId, { y: parseFloat(e.target.value) })}
+                          className="evo-slider w-full"
+                        />
+                      </div>
+                      <div>
+                        <div className="flex justify-between text-[9.5px] text-stone-300">
+                          <label htmlFor="organ-pos-z">Вперёд</label>
+                          <span className="font-mono-num text-emerald-300">{Math.round(curPos.z * 100)}</span>
+                        </div>
+                        <input
+                          id="organ-pos-z"
+                          data-testid="organ-slider-z"
+                          type="range"
+                          min={-1}
+                          max={1}
+                          step={0.05}
+                          value={curPos.z}
+                          onChange={(e) => handleOrganPlacementChange(activeSelectedOrganId, { z: parseFloat(e.target.value) })}
+                          className="evo-slider w-full"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div className="space-y-2" data-testid="internal-organs-list">
                 {INTERNAL_ORGANS_CATALOG.map((organ) => {
@@ -948,7 +1197,7 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
                   const isUnlocked = organ.unlockedByDefault || unlockedOrgans.includes(organ.id);
                   const isEquipped = equippedOrgans.includes(organ.id);
                   const canAfford = save.dnaPoints >= organ.dnaCost;
-                  const slotsFull = !isEquipped && isUnlocked && equippedOrgans.length >= MAX_EQUIPPED_INTERNAL_ORGANS;
+                  const slotsFull = !isEquipped && isUnlocked && equippedOrgans.length >= maxOrgansForEra;
 
                   return (
                     <button
@@ -994,7 +1243,7 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
                           </span>
                         ) : slotsFull ? (
                           <span className="shrink-0 text-[10px] text-stone-400">
-                            Лимит 4/4
+                            Лимит {maxOrgansForEra}/{maxOrgansForEra}
                           </span>
                         ) : (
                           <span className="shrink-0 text-[10px] text-teal-200/80">
@@ -1035,7 +1284,7 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
                 {slotParts.map((part) => {
                   const isUnlocked =
                     part.unlockedByDefault || save.unlockedParts.includes(part.id);
-                  const eraLocked = !isUnlocked && part.eraRequired !== undefined && save.eraIndex < part.eraRequired;
+                  const eraLocked = isPartEraLocked(part, save.eraIndex);
                   const isEquipped = save.parts.some((p) => p.partId === part.id);
                   const canAfford = save.dnaPoints >= part.dnaCost;
 
@@ -1063,7 +1312,7 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
                         {eraLocked ? (
                           <span className="shrink-0 inline-flex items-center gap-1 text-[10px] font-bold text-rose-300">
                             <Lock className="w-3 h-3" />
-                            Эпоха {part.eraRequired}
+                            {isUnlocked ? `Трофей · Эпоха ${part.eraRequired}` : `Эпоха ${part.eraRequired}`}
                           </span>
                         ) : !isUnlocked ? (
                           <span className="shrink-0 inline-flex items-center gap-1 font-mono-num text-[11px] font-bold text-amber-300">
@@ -1754,7 +2003,7 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
             <div className="flex items-center justify-between text-[11px]">
               <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-200">
                 <HeartPulse className="w-3.5 h-3.5 text-emerald-400" />
-                Органы ({equippedOrgans.length}/{MAX_EQUIPPED_INTERNAL_ORGANS})
+                Органы ({equippedOrgans.length}/{maxOrgansForEra})
               </span>
               <button
                 type="button"

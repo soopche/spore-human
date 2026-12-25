@@ -1,4 +1,5 @@
 import express from 'express';
+import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -137,8 +138,58 @@ function pruneStaleRooms() {
   }
 }
 
+function getNewestMtimeMs(targetPath: string): number {
+  let newest = 0;
+  try {
+    const stat = fs.statSync(targetPath);
+    if (stat.isFile()) return stat.mtimeMs;
+    if (stat.isDirectory()) {
+      for (const entry of fs.readdirSync(targetPath, { withFileTypes: true })) {
+        if (entry.name === 'node_modules' || entry.name === 'dist' || entry.name.startsWith('.')) {
+          continue;
+        }
+        const childNewest = getNewestMtimeMs(path.join(targetPath, entry.name));
+        if (childNewest > newest) newest = childNewest;
+      }
+    }
+  } catch {
+    return 0;
+  }
+  return newest;
+}
+
+function hasFreshDistBuild(distDir: string): boolean {
+  const distIndex = path.join(distDir, 'index.html');
+  try {
+    const distStat = fs.statSync(distIndex);
+    const srcNewest = Math.max(
+      getNewestMtimeMs(path.join(__dirname, 'src')),
+      getNewestMtimeMs(path.join(__dirname, 'index.html')),
+      getNewestMtimeMs(path.join(__dirname, 'vite.config.ts'))
+    );
+    return distStat.mtimeMs >= srcNewest;
+  } catch {
+    return false;
+  }
+}
+
 async function startServer() {
   const app = express();
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Vary', 'Origin');
+    }
+    if (req.method === 'OPTIONS') {
+      res.setHeader('Access-Control-Allow-Methods', 'GET,HEAD,POST,PUT,DELETE,OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', req.headers['access-control-request-headers'] || 'Content-Type, Authorization');
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
   app.use(express.json({ limit: '300kb' }));
 
   // Health check
@@ -484,23 +535,54 @@ async function startServer() {
     });
   });
 
-  if (IS_PROD) {
-    const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
+  const distDir = path.resolve(__dirname, 'dist');
+  const useStaticDist = IS_PROD || hasFreshDistBuild(distDir);
+
+  if (useStaticDist) {
+    app.use(
+      express.static(distDir, {
+        index: false,
+        setHeaders(res, filePath) {
+          if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
+    app.get('*', (req, res) => {
+      // Never serve HTML for missing JS/CSS/asset requests (prevents silent module MIME errors)
+      if (
+        req.path.startsWith('/assets/') ||
+        req.path.startsWith('/src/') ||
+        req.path.startsWith('/api/') ||
+        /\.(?:js|mjs|css|map|json|png|jpg|jpeg|webp|svg|ico|woff2?)$/i.test(req.path)
+      ) {
+        res.status(404).type('text/plain').send('Asset not found');
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        allowedHosts: true,
+        cors: { origin: true, credentials: true },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   }
 
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`[evo-server] Listening on http://0.0.0.0:${PORT} (mode=${IS_PROD ? 'prod' : 'dev'})`);
+    console.log(
+      `[evo-server] Listening on http://0.0.0.0:${PORT} (mode=${useStaticDist ? (IS_PROD ? 'prod' : 'dev-dist') : 'dev-vite'})`
+    );
   });
 }
 

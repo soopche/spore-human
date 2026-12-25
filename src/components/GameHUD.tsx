@@ -4,7 +4,6 @@ import {
   Anchor,
   Car,
   Check,
-  Compass,
   Copy,
   Crosshair,
   Crown,
@@ -14,6 +13,7 @@ import {
   EyeOff,
   Flame,
   Handshake,
+  HelpCircle,
   Map as MapIcon,
   MapPin,
   Maximize2,
@@ -42,6 +42,13 @@ import {
   X,
 } from 'lucide-react';
 import { readTouchControlsEnabled, writeTouchControlsEnabled } from '../core/touchControlsPref';
+import {
+  GRAPHICS_PRESETS,
+  GraphicsSettings,
+  readGraphicsSettings,
+  writeGraphicsSettings,
+} from '../core/graphicsSettings';
+import { GraphicsSettingsModal } from './GraphicsSettingsModal';
 import { TouchControlsOverlay } from './TouchControlsOverlay';
 import {
   AMMO_RULES,
@@ -82,7 +89,6 @@ import {
   PlayableSettlementId,
   RecruitQueueItem,
   SQUAD_CLASS_LABELS,
-  SQUAD_CLASS_ROLES_DESC,
   SquadClass,
   SquadCombatStance,
   SquadFormation,
@@ -100,13 +106,14 @@ import {
   getSquadRecruitCost,
   getUnitTrainingDurationSeconds,
 } from '../core/factionsSystem';
-import { DIET_LABELS, WEAPONS_BY_ID, WEAPONS_CATALOG } from '../core/partsCatalog';
+import { WEAPONS_BY_ID, WEAPONS_CATALOG } from '../core/partsCatalog';
 import {
   ComputedCreatureMetrics,
   CoreStats,
   getEffectiveMaxStamina,
 } from '../core/stats';
 import {
+  VEHICLE_BUILD_DURATION_SEC,
   VEHICLES_BY_ID,
   VehicleFleetState,
   VehicleId,
@@ -116,7 +123,7 @@ import {
   formatResourceCostLabel,
 } from '../core/vehiclesSystem';
 import { VisionProfile } from '../core/visionSystem';
-import { BIOME_LABELS, BiomeType } from '../three/terrain';
+import { BiomeType } from '../three/terrain';
 import {
   DEFAULT_MQTT_COOP_SETTINGS,
   MqttCoopSettings,
@@ -194,6 +201,8 @@ export interface WorldHudSnapshot {
   isUnderwater: boolean;
   isFlying: boolean;
   isGuarding: boolean;
+  guardActiveSec?: number;
+  guardCooldownSec?: number;
   onRampart: boolean;
   activeVehicleId: VehicleId | null;
   vehicles: VehicleFleetState;
@@ -317,6 +326,8 @@ interface GameHUDProps {
   diplomacyFactionId: FactionId | null;
   conquestFaction: FactionCampState | null;
   mapOpen: boolean;
+  vehicleMenuOpen: boolean;
+  onSetVehicleMenuOpen: (open: boolean) => void;
   focusMode: boolean;
   isFullscreen: boolean;
   muted: boolean;
@@ -395,8 +406,11 @@ interface GameHUDProps {
   onTouchToggleAim?: () => void;
   onTouchShoot?: () => void;
   onTouchJump?: () => void;
+  onTriggerGuard?: () => void;
   onTouchGuard?: (held: boolean) => void;
   onTouchRise?: (held: boolean) => void;
+  graphicsSettings?: GraphicsSettings;
+  onChangeGraphicsSettings?: (next: GraphicsSettings) => void;
 }
 
 function formatClock(timeOfDay: number): string {
@@ -415,6 +429,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   diplomacyFactionId,
   conquestFaction,
   mapOpen,
+  vehicleMenuOpen,
+  onSetVehicleMenuOpen,
   focusMode,
   isFullscreen,
   muted,
@@ -492,17 +508,33 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onTouchAttack,
   onTouchToggleAim,
   onTouchJump,
+  onTriggerGuard,
   onTouchGuard,
   onTouchRise,
+  graphicsSettings: externalGraphicsSettings,
+  onChangeGraphicsSettings,
 }) => {
   const [devOpen, setDevOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [campTab, setCampTab] = useState<'era' | 'weapons' | 'squad'>('era');
+  const [pauseHelpOpen, setPauseHelpOpen] = useState(false);
+  const [graphicsOpen, setGraphicsOpen] = useState(false);
+  const [localGraphicsSettings, setLocalGraphicsSettings] = useState<GraphicsSettings>(() => readGraphicsSettings());
+  const activeGraphicsSettings = externalGraphicsSettings ?? localGraphicsSettings;
+  const handleGraphicsChange = (next: GraphicsSettings) => {
+    const saved = writeGraphicsSettings(next);
+    setLocalGraphicsSettings(saved);
+    onChangeGraphicsSettings?.(saved);
+  };
+  const graphicsPresetShortLabel =
+    activeGraphicsSettings.preset === 'custom'
+      ? 'Свой'
+      : GRAPHICS_PRESETS[activeGraphicsSettings.preset].label.split(' · ')[0];
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [coopPanelOpen, setCoopPanelOpen] = useState(false);
   const [coopSettingsOpen, setCoopSettingsOpen] = useState(true);
   const [chatInput, setChatInput] = useState('');
   const [copiedRoomLink, setCopiedRoomLink] = useState(false);
-  const [vehicleMenuOpen, setVehicleMenuOpen] = useState(false);
   const [hireRole, setHireRole] = useState<SquadClass>('infantry');
   const [pendingConquestChoice, setPendingConquestChoice] = useState<ConquestChoice | null>(null);
   const [conquestClickShield, setConquestClickShield] = useState(false);
@@ -521,6 +553,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     const timer = window.setTimeout(() => setConquestClickShield(false), 650);
     return () => window.clearTimeout(timer);
   }, [conquestFaction?.id]);
+
+  useEffect(() => {
+    if (gameState !== 'paused') {
+      setPauseHelpOpen(false);
+    }
+  }, [gameState]);
 
   const toggleDetailsPopover = () => {
     setDetailsOpen((prev) => {
@@ -586,6 +624,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const vehicleStatuses = evaluateVehicleAccess(hud.eraIndex, metrics.core.intellect, hud.vehicles);
   const activeVehicleDef = hud.activeVehicleId ? VEHICLES_BY_ID[hud.activeVehicleId] : null;
   const activeVehicleState = hud.activeVehicleId ? hud.vehicles[hud.activeVehicleId] ?? null : null;
+  const buildingVehicle = vehicleStatuses.find((vs) => vs.building) ?? null;
 
   const rangedWeapon = WEAPONS_BY_ID[hud.equippedRangedId] ?? WEAPONS_BY_ID['ranged_stone'];
   const currentAmmoType = getAmmoTypeForWeapon(rangedWeapon.id);
@@ -622,6 +661,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     Boolean(activeDiplomacyFaction) ||
     Boolean(conquestFaction) ||
     mapOpen ||
+    vehicleMenuOpen ||
     gameState !== 'playing';
 
   return (
@@ -892,44 +932,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       )}
 
-      {/* COMPACT TOP-CENTER RADAR / COMPASS (Hidden in Focus Mode) */}
-      {!focusMode && (
-        <div
-          data-testid="world-compass"
-          aria-label="Компас"
-          className="fixed top-[50px] right-2.5 sm:top-3 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 z-20 w-[184px] sm:w-[210px] rounded-xl bg-[#0a1e24]/85 border border-white/15 px-2 sm:px-2.5 py-1 shadow-lg"
-        >
-          <div className="flex items-center justify-between text-[9px] font-mono-num text-stone-400/90">
-            <span>З</span>
-            <span className="inline-flex items-center gap-1 text-teal-300 font-semibold">
-              <Compass className="w-2.5 h-2.5" />
-              {Math.round(((hud.cameraYawDeg % 360) + 360) % 360)}°
-            </span>
-            <span>В</span>
-          </div>
-          <div className="relative h-3.5 mt-0.5 overflow-hidden">
-            <div className="absolute left-1/2 top-0 bottom-0 w-px bg-amber-400/45 -translate-x-1/2" />
-            {hud.compassMarkers.map((mk) => (
-              <div
-                key={mk.id}
-                title={`${mk.label} (${mk.distance}м)`}
-                className="absolute top-0.5 -translate-x-1/2 flex items-center gap-0.5"
-                style={{ left: `${mk.offsetPct}%` }}
-              >
-                <span
-                  className={
-                    mk.kind === 'boss'
-                      ? 'w-2.5 h-2.5 rotate-45 border border-yellow-200 inline-block'
-                      : 'w-2 h-2 rounded-full border border-slate-950'
-                  }
-                  style={{ backgroundColor: mk.color }}
-                />
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
       {/* FREE MOUSE CURSOR MODE INDICATOR BANNER */}
       {hud.cursorFree && gameState === 'playing' && !modalOpen && (
         <div
@@ -1168,6 +1170,23 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               <div className="h-full rounded-full bg-amber-400 transition-all" style={{ width: `${stamPct}%` }} />
             </div>
           </div>
+          {/* Slim Level & XP bar directly under Stamina */}
+          <div data-testid="hud-xp-bar">
+            <div className="flex justify-between text-[9px] font-semibold leading-tight">
+              <span className="text-sky-300">Лвл {hud.playerLevel}</span>
+              <span className="font-mono-num text-stone-400">
+                {Math.round(hud.playerXp)}/{Math.round(hud.playerNextXp)}
+              </span>
+            </div>
+            <div className="h-1 rounded-full bg-white/10 overflow-hidden mt-0.5">
+              <div
+                className="h-full rounded-full bg-sky-400 transition-all"
+                style={{
+                  width: `${Math.max(0, Math.min(100, (hud.playerXp / Math.max(1, hud.playerNextXp)) * 100))}%`,
+                }}
+              />
+            </div>
+          </div>
         </div>
 
         {!focusMode && (
@@ -1176,7 +1195,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               <button
                 type="button"
                 onClick={onEatBestFood}
-                title="Голод — нажмите чтобы поесть (C)"
+                title="Голод — поесть (C)"
                 className="rounded bg-white/8 hover:bg-white/15 py-0.5 text-orange-300 cursor-pointer flex items-center justify-center gap-0.5"
               >
                 <ResourceIcon kind="food" size={11} />
@@ -1185,7 +1204,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               <button
                 type="button"
                 onClick={onDrinkReserve}
-                title="Жажда — нажмите чтобы попить"
+                title="Жажда — попить"
                 className="rounded bg-white/8 hover:bg-white/15 py-0.5 text-sky-300 cursor-pointer flex items-center justify-center gap-0.5"
               >
                 <span className="w-2 h-2 rounded-full bg-sky-400 inline-block" />
@@ -1194,7 +1213,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               <button
                 type="button"
                 onClick={onSleep}
-                title="Бодрость (R в лагере)"
+                title="Бодрость — сон (R)"
                 className="rounded bg-white/8 hover:bg-white/15 py-0.5 text-violet-300 cursor-pointer flex items-center justify-center gap-0.5"
               >
                 <HudActionIcon kind="star" size={10} className="text-violet-300" />
@@ -1202,47 +1221,86 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </button>
             </div>
 
-            {/* Always-Visible Eat Food to Heal Button [C] + Guard / Shield Stance Indicator [X] */}
-            <button
-              type="button"
-              data-testid="hud-eat-heal-btn"
-              onClick={onEatBestFood}
-              title="Съесть еду для плавного восстановления HP и сытости (клавиша C)"
-              className={`mt-1.5 w-full rounded-lg border px-2 py-1 text-[10px] font-bold flex items-center justify-between transition cursor-pointer ${
-                totalFoodCount <= 0
-                  ? 'bg-white/5 border-white/10 text-stone-400 hover:bg-white/10'
-                  : (hud.foodHealBuffer ?? 0) > 0.5
-                    ? 'bg-lime-500/24 border-lime-300/55 text-lime-100 hover:bg-lime-500/35'
-                    : hpPct < 85 || hud.hunger < 65
-                      ? 'bg-emerald-500/28 border-emerald-300/60 text-emerald-100 hover:bg-emerald-500/40'
-                      : 'bg-emerald-500/16 border-emerald-400/35 text-emerald-200 hover:bg-emerald-500/28'
-              }`}
-            >
-              <span className="inline-flex items-center gap-1">
-                <ResourceIcon kind="food" size={12} />
-                {(hud.foodHealBuffer ?? 0) > 0.5
-                  ? `Лечение +${Math.ceil(hud.foodHealBuffer ?? 0)} [C]`
-                  : 'Поесть [C]'}
-              </span>
-              <span className="font-mono-num">{totalFoodCount}</span>
-            </button>
+            {/* Quick Action Row: Eat [C] + Sleep [R] */}
+            <div className="mt-1.5 grid grid-cols-2 gap-1">
+              <button
+                type="button"
+                data-testid="hud-eat-heal-btn"
+                onClick={onEatBestFood}
+                title="Поесть / лечение (C)"
+                className={`rounded-lg border px-1.5 py-1 text-[10px] font-bold flex items-center justify-between transition cursor-pointer ${
+                  totalFoodCount <= 0
+                    ? 'bg-white/5 border-white/10 text-stone-400 hover:bg-white/10'
+                    : (hud.foodHealBuffer ?? 0) > 0.5
+                      ? 'bg-lime-500/24 border-lime-300/55 text-lime-100 hover:bg-lime-500/35'
+                      : hpPct < 85 || hud.hunger < 65
+                        ? 'bg-emerald-500/28 border-emerald-300/60 text-emerald-100 hover:bg-emerald-500/40'
+                        : 'bg-emerald-500/16 border-emerald-400/35 text-emerald-200 hover:bg-emerald-500/28'
+                }`}
+              >
+                <span className="inline-flex items-center gap-1 truncate">
+                  <ResourceIcon kind="food" size={11} />
+                  <span>[C]</span>
+                </span>
+                <span className="font-mono-num text-[9px]">{totalFoodCount}</span>
+              </button>
 
-            <div
-              data-testid="hud-guard-badge"
-              data-active={hud.isGuarding ? 'true' : 'false'}
-              title="Удерживайте X для блока: −50% урона от выстрелов и ближнего боя"
-              className={`mt-1 w-full rounded-lg border px-2 py-0.5 text-[10px] font-bold flex items-center justify-between transition ${
-                hud.isGuarding
-                  ? 'bg-sky-500/35 border-sky-300 text-sky-100 shadow-[0_0_12px_rgba(56,189,248,0.45)]'
-                  : 'bg-white/5 border-white/10 text-stone-300'
-              }`}
-            >
-              <span className="inline-flex items-center gap-1">
-                <HudActionIcon kind="shield" size={12} className={hud.isGuarding ? 'text-sky-200' : 'text-sky-400'} />
-                {hud.isGuarding ? 'БЛОК АКТИВЕН' : 'Защита [X]'}
-              </span>
-              <span className="font-mono-num text-[9px] text-sky-300">−50%</span>
+              <button
+                type="button"
+                data-testid="hud-sleep-btn"
+                onClick={onSleep}
+                title="Сон / отдых (R)"
+                className={`rounded-lg border px-1.5 py-1 text-[10px] font-bold flex items-center justify-between transition cursor-pointer ${
+                  hud.fatigue > 60
+                    ? 'bg-indigo-500/30 border-indigo-300/60 text-indigo-100 hover:bg-indigo-500/40'
+                    : 'bg-indigo-500/16 border-indigo-400/35 text-indigo-200 hover:bg-indigo-500/28'
+                }`}
+              >
+                <span className="inline-flex items-center gap-1 truncate">
+                  <Moon className="w-3 h-3 text-indigo-300 shrink-0" />
+                  <span>Сон</span>
+                </span>
+                <span className="font-mono-num text-[9px] text-indigo-200">[R]</span>
+              </button>
             </div>
+
+            {/* 1s Full Invulnerability Shield [X] with 6s Cooldown */}
+            {(() => {
+              const gActive = hud.guardActiveSec ?? (hud.isGuarding ? 1 : 0);
+              const gCd = hud.guardCooldownSec ?? 0;
+              const isInvuln = gActive > 0.02 || hud.isGuarding;
+              const isCooling = !isInvuln && gCd > 0.05;
+              return (
+                <button
+                  type="button"
+                  data-testid="hud-guard-badge"
+                  data-active={isInvuln ? 'true' : 'false'}
+                  data-cooldown={isCooling ? 'true' : 'false'}
+                  disabled={isCooling || isInvuln}
+                  onClick={() => onTriggerGuard?.()}
+                  title="Защита (X): полная неуязвимость 1 сек · перезарядка 6 сек"
+                  className={`mt-1 w-full rounded-lg border px-2 py-0.5 text-[10px] font-bold flex items-center justify-between transition ${
+                    isInvuln
+                      ? 'bg-sky-500/40 border-sky-300 text-sky-50 shadow-[0_0_12px_rgba(56,189,248,0.5)]'
+                      : isCooling
+                        ? 'bg-white/5 border-white/10 text-stone-400 cursor-not-allowed'
+                        : 'bg-sky-500/14 border-sky-400/35 text-sky-100 hover:bg-sky-500/25 cursor-pointer'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-1">
+                    <HudActionIcon
+                      kind="shield"
+                      size={12}
+                      className={isInvuln ? 'text-white' : isCooling ? 'text-stone-500' : 'text-sky-300'}
+                    />
+                    {isInvuln ? 'НЕУЯЗВИМ!' : 'Защита [X]'}
+                  </span>
+                  <span className="font-mono-num text-[9px] text-sky-300">
+                    {isInvuln ? `${gActive.toFixed(1)}с` : isCooling ? `КД ${gCd.toFixed(1)}с` : '1с'}
+                  </span>
+                </button>
+              );
+            })()}
 
             {((hud.playerPoisonTimer ?? 0) > 0.05 || (hud.playerStunTimer ?? 0) > 0.05) && (
               <div className="mt-1 flex flex-col gap-1">
@@ -1444,62 +1502,32 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </button>
       </div>
 
-      {/* EXPANDABLE DETAILS POPOVER (opens when clicking DNA chip) */}
+      {/* SLIM DNA POPOVER (opens when clicking DNA chip) */}
       {detailsOpen && !focusMode && gameState === 'playing' && (
         <div
           data-testid="hud-details-popover"
-          className="pointer-events-auto fixed top-12 right-3 z-30 w-[256px] rounded-xl bg-[#0a1e24]/96 border border-white/15 p-3 text-stone-100 shadow-2xl space-y-2 text-[11px]"
+          className="pointer-events-auto fixed top-12 right-3 z-30 w-[236px] rounded-xl bg-[#0a1e24]/96 border border-white/15 p-2.5 text-stone-100 shadow-2xl space-y-2 text-[11px]"
         >
           <div className="flex items-center justify-between border-b border-white/10 pb-1.5">
-            <div>
-              <div className="font-bold text-amber-300">{save.species}</div>
-              <div className="text-[10px] text-stone-400 flex items-center gap-1.5">
-                <span>Ур.{hud.playerLevel} ({hud.playerXp}/{hud.playerNextXp})</span>
-                <span>·</span>
-                <span>{DIET_LABELS[save.diet]}</span>
-              </div>
-            </div>
-            <button type="button" onClick={() => setDetailsOpen(false)} aria-label="Закрыть сводку" className="text-stone-400 hover:text-white cursor-pointer">
+            <span className="font-bold text-amber-300 truncate">{save.species}</span>
+            <button type="button" onClick={() => setDetailsOpen(false)} aria-label="Закрыть" className="text-stone-400 hover:text-white cursor-pointer">
               <X className="w-3.5 h-3.5" />
             </button>
           </div>
 
-          <div className="flex items-center justify-between rounded-lg bg-white/5 px-2.5 py-1.5 text-[11px]">
-            <span className="inline-flex items-center gap-1.5 font-mono-num font-bold text-stone-100">
-              {isNight ? <Moon className="w-3.5 h-3.5 text-indigo-300" /> : <Sun className="w-3.5 h-3.5 text-amber-300" />}
-              {formatClock(hud.timeOfDay)}
+          <div className="flex items-center justify-between rounded-lg bg-white/5 px-2 py-1 text-[10px]">
+            <span className="inline-flex items-center gap-1 font-mono-num font-bold text-stone-100">
+              {isNight ? <Moon className="w-3 h-3 text-indigo-300" /> : <Sun className="w-3 h-3 text-amber-300" />}
+              {formatClock(hud.timeOfDay)} · Д.{hud.dayCount}
             </span>
-            <span className="text-[10px] text-amber-200 font-semibold">
-              День {hud.dayCount} · Инт {metrics.core.intellect}
-            </span>
+            <span className="font-bold text-teal-300">Эп.{hud.eraIndex}</span>
           </div>
 
-          <div className="grid grid-cols-2 gap-1.5 text-[10px]">
-            <div className="rounded bg-white/5 px-2 py-1">
-              <span className="text-stone-400 block">Эпоха</span>
-              <span className="font-bold text-teal-300">{eraDef.name}</span>
-            </div>
-            <div className="rounded bg-white/5 px-2 py-1">
-              <span className="text-stone-400 block">Биом</span>
-              <span className="font-bold text-emerald-300">{BIOME_LABELS[hud.currentBiome]}</span>
-            </div>
-            <div className="rounded bg-white/5 px-2 py-1">
-              <span className="text-stone-400 block">Обзор глаз</span>
-              <span className="font-bold text-sky-300">{hud.vision.effectiveRangeMeters} м</span>
-            </div>
-            <div className="rounded bg-white/5 px-2 py-1">
-              <span className="text-stone-400 block">База</span>
-              <span className="font-bold text-amber-200 truncate block">
-                {PLAYABLE_SETTLEMENTS.find((s) => s.id === homeSettlementId)?.name ?? 'Гнездо'}
-              </span>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-1.5 rounded bg-white/5 px-2 py-1 text-[10px] font-mono-num">
+          <div className="grid grid-cols-3 gap-1 rounded-lg bg-white/5 px-2 py-1.5 text-[10px] font-mono-num">
             <span title="Дерево" className="inline-flex items-center gap-1"><ResourceIcon kind="wood" size={12} /> {hud.campResources.wood}</span>
             <span title="Камень" className="inline-flex items-center gap-1"><ResourceIcon kind="stone" size={12} /> {hud.campResources.stone}</span>
             <span title="Руда" className="inline-flex items-center gap-1"><ResourceIcon kind="ore" size={12} /> {hud.campResources.ore}</span>
-            <span title="Морской жемчуг" className="inline-flex items-center gap-1"><ResourceIcon kind="pearls" size={12} /> {hud.pearls}</span>
+            <span title="Жемчуг" className="inline-flex items-center gap-1"><ResourceIcon kind="pearls" size={12} /> {hud.pearls}</span>
             <span title="Плоды" className="inline-flex items-center gap-1"><ResourceIcon kind="food" size={12} /> {hud.fruits}</span>
             <span title="Рыба" className="inline-flex items-center gap-1"><ResourceIcon kind="fish" size={12} /> {hud.fish}</span>
           </div>
@@ -1509,23 +1537,39 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               data-testid="world-escalation-badge"
               className="flex items-center justify-between rounded-lg bg-rose-500/15 border border-rose-400/30 px-2 py-1 text-[10px] font-bold text-rose-200"
             >
-              <span>Усиление фауны и боссов</span>
+              <span>Усиление мира</span>
               <span className="font-mono-num text-amber-300">
-                +{(hud.worldEscalationTier ?? 0) * 20}% ({hud.worldEscalationTier}/8)
+                +{(hud.worldEscalationTier ?? 0) * 20}%
               </span>
             </div>
           )}
 
-          <button
-            type="button"
-            onClick={() => {
-              setDetailsOpen(false);
-              onOpenCampModal(true);
-            }}
-            className="w-full rounded-lg bg-teal-500/20 hover:bg-teal-500/30 border border-teal-400/30 py-1.5 text-[10px] font-bold text-teal-200 cursor-pointer"
-          >
-            Открыть лагерь и эволюцию
-          </button>
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              data-testid="dna-popover-camp-btn"
+              onClick={() => {
+                setDetailsOpen(false);
+                onOpenCampModal(true);
+              }}
+              className="flex items-center justify-center gap-1 rounded-lg bg-teal-500/22 hover:bg-teal-500/35 border border-teal-400/40 py-1.5 text-[11px] font-bold text-teal-100 cursor-pointer"
+            >
+              <Wrench className="w-3.5 h-3.5 text-amber-300" />
+              <span>Лагерь</span>
+            </button>
+            <button
+              type="button"
+              data-testid="dna-popover-editor-btn"
+              onClick={() => {
+                setDetailsOpen(false);
+                onOpenEditor();
+              }}
+              className="flex items-center justify-center gap-1 rounded-lg bg-amber-400/22 hover:bg-amber-400/35 border border-amber-300/45 py-1.5 text-[11px] font-bold text-amber-100 cursor-pointer"
+            >
+              <Dna className="w-3.5 h-3.5 text-amber-300" />
+              <span>Редактор</span>
+            </button>
+          </div>
         </div>
       )}
 
@@ -1816,6 +1860,18 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             </button>
             <button
               type="button"
+              data-testid="hud-graphics-btn"
+              onClick={() => {
+                setToolsOpen(false);
+                setGraphicsOpen(true);
+              }}
+              className="col-span-2 rounded-lg bg-teal-500/20 hover:bg-teal-500/32 border border-teal-400/40 py-1.5 px-2 text-[10px] font-semibold text-teal-100 flex items-center justify-center gap-1.5 cursor-pointer transition"
+            >
+              <Sliders className="w-3.5 h-3.5 text-amber-300" />
+              <span>Графика и FPS: {graphicsPresetShortLabel}</span>
+            </button>
+            <button
+              type="button"
               data-testid="touch-controls-toggle-btn"
               onClick={toggleTouchControls}
               className={`col-span-2 rounded-lg border py-1.5 px-2 text-[10px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition ${
@@ -1953,7 +2009,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
       {/* TOAST & CONTEXT ACTION PROMPT */}
       {hud.toast && (
-        <div className="fixed bottom-[216px] sm:bottom-24 left-1/2 -translate-x-1/2 z-30 max-w-[92vw] sm:max-w-none text-center rounded-xl bg-[#0a1f25]/92 border border-teal-300/35 px-3 sm:px-3.5 py-1 text-[10px] sm:text-[11px] font-semibold text-teal-100 shadow-lg transition-all pointer-events-none">
+        <div className="fixed bottom-[216px] sm:bottom-24 left-1/2 -translate-x-1/2 z-50 max-w-[92vw] sm:max-w-none text-center rounded-xl bg-[#0a1f25]/95 border border-teal-300/40 px-3 sm:px-3.5 py-1.5 text-[10px] sm:text-xs font-semibold text-teal-100 shadow-xl transition-all pointer-events-none">
           {hud.toast}
         </div>
       )}
@@ -1968,130 +2024,260 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </button>
       )}
 
-      {/* VEHICLE PICKER POPOVER (Craft Costs + Durability + Repair!) */}
-      {vehicleMenuOpen && !focusMode && gameState === 'playing' && (
+      {/* CENTERED VEHICLE SELECTION MODAL (V Key — frees mouse immediately, auto re-locks on choice/close) */}
+      {vehicleMenuOpen && gameState === 'playing' && (
         <div
-          data-testid="vehicle-menu"
-          className="pointer-events-auto fixed bottom-16 left-1/2 -translate-x-1/2 z-30 w-[370px] rounded-2xl bg-[#0a1e24]/96 border border-sky-400/35 p-3 text-stone-100 shadow-2xl space-y-2"
+          data-testid="vehicle-menu-backdrop"
+          onClick={() => onSetVehicleMenuOpen(false)}
+          className="pointer-events-auto fixed inset-0 z-40 bg-black/50 backdrop-blur-[2px] flex items-center justify-center p-4"
         >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-sky-300 flex items-center gap-2">
-              <Car className="w-3.5 h-3.5" />
-              <span>Транспорт</span>
-              <span className="text-[10px] font-mono-num text-stone-300 flex items-center gap-2 bg-white/6 px-2 py-0.5 rounded-md">
-                <span className="inline-flex items-center gap-0.5"><ResourceIcon kind="wood" size={12} /> {hud.campResources.wood}</span>
-                <span className="inline-flex items-center gap-0.5"><ResourceIcon kind="stone" size={12} /> {hud.campResources.stone}</span>
-                <span className="inline-flex items-center gap-0.5"><ResourceIcon kind="ore" size={12} /> {hud.campResources.ore}</span>
-              </span>
-            </span>
-            <button type="button" onClick={() => setVehicleMenuOpen(false)} className="text-stone-400 hover:text-white cursor-pointer">
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-          <div className="space-y-1.5 max-h-[270px] overflow-y-auto">
-            {vehicleStatuses.map((vs) => {
-              const active = hud.activeVehicleId === vs.def.id;
-              const perf = computeVehiclePerformance(vs.def, metrics.core.intellect);
-              const needCost = vs.broken ? vs.def.repairCost : vs.def.craftCost;
-              const affordable = vs.crafted && !vs.broken ? true : canAffordCampCost(hud.campResources, needCost);
-              const hpPctVeh = vs.crafted ? Math.round((vs.hp / Math.max(1, vs.maxHp)) * 100) : 0;
-              return (
-                <div
-                  key={vs.def.id}
-                  data-testid={`vehicle-card-${vs.def.id}`}
-                  className={`w-full rounded-xl border p-2 transition ${
-                    active
-                      ? 'bg-sky-500/25 border-sky-300'
-                      : vs.broken
-                        ? 'bg-rose-950/35 border-rose-400/45'
-                        : vs.canDrive
-                          ? 'bg-white/6 border-white/15'
-                          : 'bg-black/25 border-white/10 opacity-70'
-                  }`}
+          <div
+            data-testid="vehicle-menu"
+            role="dialog"
+            aria-label="Выбор транспорта"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[760px] rounded-2xl bg-[#07181e]/96 border border-sky-400/45 shadow-2xl text-stone-100 overflow-hidden"
+          >
+            {/* Header */}
+            <div className="px-5 py-4 border-b border-white/10 flex items-start justify-between gap-4">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2.5">
+                  <Car className="w-5 h-5 text-sky-300 shrink-0" />
+                  <h2 className="text-lg font-extrabold tracking-tight text-white">Выбор транспорта</h2>
+                </div>
+                <p className="text-xs text-stone-300 mt-1">
+                  Нажмите на транспорт — курсор сразу вернётся в обычный режим обзора
+                </p>
+              </div>
+              <div className="flex items-center gap-4 shrink-0">
+                <div className="hidden sm:flex items-center gap-3 text-xs font-mono-num tabular-nums text-stone-200">
+                  <span className="inline-flex items-center gap-1" title="Дерево">
+                    <ResourceIcon kind="wood" size={14} />
+                    <span>{hud.campResources.wood}</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1" title="Камень">
+                    <ResourceIcon kind="stone" size={14} />
+                    <span>{hud.campResources.stone}</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1" title="Руда">
+                    <ResourceIcon kind="ore" size={14} />
+                    <span>{hud.campResources.ore}</span>
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  data-testid="vehicle-menu-close-btn"
+                  onClick={() => onSetVehicleMenuOpen(false)}
+                  aria-label="Закрыть выбор транспорта"
+                  className="rounded-lg p-1.5 text-stone-300 hover:text-white hover:bg-white/10 transition cursor-pointer"
                 >
-                  <button
-                    type="button"
-                    disabled={!vs.canDrive}
-                    onClick={() => {
-                      onSelectVehicle(active ? null : vs.def.id);
-                      if (vs.crafted && !vs.broken) setVehicleMenuOpen(false);
-                    }}
-                    className={`w-full text-left ${vs.canDrive ? 'cursor-pointer' : 'cursor-not-allowed'}`}
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Active Vehicle Stow Bar */}
+            {activeVehicleDef && (
+              <div className="px-5 py-3 bg-sky-500/12 border-b border-sky-400/25 flex flex-wrap items-center justify-between gap-3">
+                <div className="text-xs text-sky-100">
+                  <span className="text-sky-300 font-bold">Сейчас в транспорте:</span>{' '}
+                  <span className="font-semibold text-white">{activeVehicleDef.name}</span>
+                  <span className="text-stone-400 mx-2">·</span>
+                  <span className="font-mono-num tabular-nums text-sky-200">
+                    Прочность {Math.round(activeVehicleState?.hp ?? activeVehicleDef.maxHp)}/{activeVehicleDef.maxHp}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  data-testid="vehicle-dismount-btn"
+                  onClick={() => onSelectVehicle(null)}
+                  className="rounded-lg bg-sky-400 hover:bg-sky-300 px-3.5 py-1.5 text-xs font-extrabold text-slate-950 transition cursor-pointer"
+                >
+                  Убрать транспорт (сохранит прочность)
+                </button>
+              </div>
+            )}
+
+            {/* Vehicle Grid */}
+            <div className="p-5 grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[66vh] overflow-y-auto">
+              {vehicleStatuses.map((vs, idx) => {
+                const active = hud.activeVehicleId === vs.def.id;
+                const perf = computeVehiclePerformance(vs.def, metrics.core.intellect);
+                const buildAffordable = canAffordCampCost(hud.campResources, vs.def.craftCost);
+                const hpPctVeh = vs.crafted ? Math.round((vs.hp / Math.max(1, vs.maxHp)) * 100) : 0;
+                const buildPct = vs.building
+                  ? Math.max(
+                      0,
+                      Math.min(
+                        100,
+                        Math.round(
+                          ((VEHICLE_BUILD_DURATION_SEC - vs.buildingRemainingSec) / VEHICLE_BUILD_DURATION_SEC) * 100
+                        )
+                      )
+                    )
+                  : 0;
+                const domainLabel =
+                  vs.def.domain === 'water'
+                    ? 'Вода'
+                    : vs.def.domain === 'hover'
+                      ? 'Вода и суша'
+                      : 'Суша';
+                const canClickMain = vs.canDrive && !vs.building;
+                const isLastOddCard = idx === vehicleStatuses.length - 1 && vehicleStatuses.length % 2 === 1;
+
+                return (
+                  <div
+                    key={vs.def.id}
+                    data-testid={`vehicle-card-${vs.def.id}`}
+                    className={`rounded-xl border p-3.5 flex flex-col justify-between gap-2.5 transition ${
+                      isLastOddCard ? 'sm:col-span-2' : ''
+                    } ${
+                      active
+                        ? 'bg-sky-500/20 border-sky-300/75'
+                        : vs.building
+                          ? 'bg-amber-500/12 border-amber-400/50'
+                          : vs.broken
+                            ? 'bg-rose-950/35 border-rose-400/45'
+                            : vs.crafted && vs.canDrive
+                              ? 'bg-emerald-500/10 border-emerald-400/40 hover:bg-emerald-500/16'
+                              : vs.canDrive
+                                ? 'bg-white/[0.05] border-white/15 hover:bg-white/[0.09]'
+                                : 'bg-white/[0.02] border-white/10 opacity-60'
+                    }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-bold text-white flex items-center gap-1">
-                        {vs.def.domain === 'water' ? <Anchor className="w-3 h-3 text-sky-300" /> : <Car className="w-3 h-3 text-amber-300" />}
-                        {vs.def.name}
-                      </span>
-                      <span
-                        className={`text-[10px] font-mono-num font-bold shrink-0 ${
-                          active
-                            ? 'text-sky-200'
-                            : !vs.canDrive
-                              ? 'text-stone-400'
-                              : vs.broken
-                                ? affordable
-                                  ? 'text-amber-300'
-                                  : 'text-rose-300'
-                                : !vs.crafted
-                                  ? affordable
+                    <button
+                      type="button"
+                      data-testid={`vehicle-select-${vs.def.id}`}
+                      disabled={!canClickMain}
+                      onClick={() => onSelectVehicle(active ? null : vs.def.id)}
+                      className={`w-full text-left space-y-2 ${canClickMain ? 'cursor-pointer' : 'cursor-not-allowed'}`}
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="text-[13px] font-bold text-white flex items-center gap-1.5 leading-snug">
+                            {vs.def.domain === 'water' ? (
+                              <Anchor className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                            ) : (
+                              <Car className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                            )}
+                            <span>{vs.def.name}</span>
+                          </div>
+                          <div className="text-[11px] text-stone-400 mt-0.5 font-mono-num tabular-nums">
+                            {domainLabel} · {perf.topSpeed} м/с · {vs.maxHp} HP
+                          </div>
+                        </div>
+
+                        <span
+                          className={`text-xs font-bold shrink-0 text-right whitespace-nowrap font-mono-num tabular-nums ${
+                            active
+                              ? 'text-sky-200'
+                              : vs.building
+                                ? 'text-amber-300'
+                                : !vs.canDrive
+                                  ? 'text-stone-400'
+                                  : vs.crafted && !vs.broken
                                     ? 'text-emerald-300'
-                                    : 'text-rose-300'
-                                  : 'text-teal-300'
-                        }`}
-                      >
-                        {active
-                          ? 'Выйти'
-                          : !vs.canDrive
-                            ? vs.missingReason
-                            : !vs.crafted
-                              ? `Построить: ${formatResourceCostLabel(vs.def.craftCost)}`
-                              : vs.broken
-                                ? `Сломан · Починить: ${formatResourceCostLabel(vs.def.repairCost)}`
-                                : `${perf.topSpeed} м/с · Сесть`}
-                      </span>
-                    </div>
-                    <p className="text-[9px] text-stone-300 mt-0.5">{vs.def.description}</p>
-                    {!vs.crafted && (
-                      <div className="mt-1 flex items-center justify-between text-[9px] font-mono-num text-stone-400">
-                        <span>Постройка: {formatResourceCostLabel(vs.def.craftCost)}</span>
-                        <span>Прочность: {vs.maxHp} HP</span>
+                                    : vs.broken
+                                      ? buildAffordable
+                                        ? 'text-rose-200'
+                                        : 'text-rose-400'
+                                      : buildAffordable
+                                        ? 'text-amber-200'
+                                        : 'text-rose-300'
+                          }`}
+                        >
+                          {active
+                            ? 'Убрать'
+                            : vs.building
+                              ? `Строится ${Math.ceil(vs.buildingRemainingSec)}с`
+                              : !vs.canDrive
+                                ? vs.missingReason
+                                : vs.crafted && !vs.broken
+                                  ? 'Вызвать'
+                                  : vs.broken
+                                    ? `Заново · ${VEHICLE_BUILD_DURATION_SEC}с`
+                                    : `Построить · ${VEHICLE_BUILD_DURATION_SEC}с`}
+                        </span>
                       </div>
-                    )}
-                  </button>
-                  {vs.crafted && (
-                    <div className="mt-1.5 flex items-center gap-2">
-                      <div className="flex-1">
-                        <div className="flex justify-between text-[9px] font-mono-num text-stone-300 mb-0.5">
-                          <span>{vs.broken ? 'Сломан' : 'Прочность'}</span>
-                          <span>
-                            {vs.hp}/{vs.maxHp}
+
+                      <p className="text-xs text-stone-300 leading-relaxed">{vs.def.description}</p>
+
+                      {/* Building countdown progress */}
+                      {vs.building && (
+                        <div className="space-y-1 pt-0.5">
+                          <div className="flex justify-between text-[11px] font-mono-num tabular-nums text-amber-200">
+                            <span>Идёт постройка…</span>
+                            <span>Осталось {Math.ceil(vs.buildingRemainingSec)} сек</span>
+                          </div>
+                          <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-amber-400 transition-all"
+                              style={{ width: `${buildPct}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Unbuilt or Destroyed cost line */}
+                      {!vs.building && (!vs.crafted || vs.broken) && vs.canDrive && (
+                        <div className="flex items-center justify-between gap-2 text-[11px] font-mono-num tabular-nums pt-0.5">
+                          <span className={vs.broken ? 'text-rose-300 shrink-0' : 'text-stone-400 shrink-0'}>
+                            {vs.broken ? 'Уничтожен · Заново:' : 'Постройка:'}
+                          </span>
+                          <span className={`${buildAffordable ? 'text-emerald-300' : 'text-rose-300'} font-semibold whitespace-nowrap`}>
+                            {formatResourceCostLabel(vs.def.craftCost)}
                           </span>
                         </div>
-                        <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
-                          <div
-                            className={`h-full rounded-full transition-all ${
-                              hpPctVeh > 55 ? 'bg-sky-400' : hpPctVeh > 25 ? 'bg-amber-400' : 'bg-rose-500'
-                            }`}
-                            style={{ width: `${hpPctVeh}%` }}
-                          />
+                      )}
+
+                      {/* Owned & Alive HP bar */}
+                      {vs.crafted && !vs.broken && !vs.building && (
+                        <div className="space-y-1 pt-0.5">
+                          <div className="flex justify-between text-[11px] font-mono-num tabular-nums text-stone-200">
+                            <span className="text-emerald-300 font-semibold">
+                              {active ? 'Активен сейчас' : 'Готов к вызову'}
+                            </span>
+                            <span>
+                              {vs.hp}/{vs.maxHp} HP
+                            </span>
+                          </div>
+                          <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                            <div
+                              className={`h-full rounded-full transition-all ${
+                                hpPctVeh > 55 ? 'bg-emerald-400' : hpPctVeh > 25 ? 'bg-amber-400' : 'bg-rose-500'
+                              }`}
+                              style={{ width: `${hpPctVeh}%` }}
+                            />
+                          </div>
                         </div>
-                      </div>
-                      {vs.hp < vs.maxHp && (
+                      )}
+                    </button>
+
+                    {/* Optional Repair button ONLY for alive-but-damaged owned vehicles */}
+                    {vs.crafted && !vs.broken && !vs.building && vs.hp > 0 && vs.hp < vs.maxHp && (
+                      <div className="pt-1 border-t border-white/10 flex items-center justify-between gap-2">
+                        <span className="text-[11px] text-stone-400">Можно починить корпус</span>
                         <button
                           type="button"
+                          data-testid={`vehicle-repair-${vs.def.id}`}
                           onClick={() => onRepairVehicle(vs.def.id)}
-                          className="rounded-lg bg-amber-400/20 hover:bg-amber-400/35 border border-amber-300/45 px-2 py-0.5 text-[9px] font-bold text-amber-100 cursor-pointer shrink-0 inline-flex items-center gap-1"
+                          className="rounded-lg bg-amber-400/20 hover:bg-amber-400/35 border border-amber-300/45 px-2.5 py-1 text-[11px] font-bold text-amber-100 cursor-pointer inline-flex items-center gap-1"
                         >
-                          <Wrench className="w-2.5 h-2.5" />
-                          <span>{formatResourceCostLabel(vs.def.repairCost)}</span>
+                          <Wrench className="w-3 h-3" />
+                          <span>Починить ({formatResourceCostLabel(vs.def.repairCost)})</span>
                         </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Footer */}
+            <div className="px-5 py-2.5 border-t border-white/10 bg-black/20 flex flex-wrap items-center justify-between gap-2 text-[11px] text-stone-400">
+              <span>Построенный транспорт остаётся с вами, пока его не уничтожат · Прочность сохраняется</span>
+              <span className="font-mono-num text-stone-300">V / Esc — закрыть</span>
+            </div>
           </div>
         </div>
       )}
@@ -2337,23 +2523,27 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             })()}
           </div>
 
-          {/* Vehicle Dock Button (V) with live hull HP when riding! */}
+          {/* Vehicle Dock Button (V) with live hull HP or 30s build countdown! */}
           <button
             type="button"
             data-testid="vehicle-toggle-btn"
-            onClick={() => setVehicleMenuOpen((o) => !o)}
-            title="Транспорт по эпохам (V)"
-            className={`rounded-xl border px-2.5 py-1.5 text-[10px] font-bold shadow-lg cursor-pointer flex items-center gap-1 transition whitespace-nowrap shrink-0 ${
+            onClick={() => onSetVehicleMenuOpen(!vehicleMenuOpen)}
+            title="Выбор транспорта (V)"
+            className={`rounded-xl border px-2.5 py-1.5 text-[10px] font-bold shadow-lg cursor-pointer flex items-center gap-1 transition whitespace-nowrap shrink-0 font-mono-num tabular-nums ${
               activeVehicleDef
                 ? 'bg-sky-400 text-slate-950 border-sky-200'
-                : 'bg-[#0a1e24]/88 border-white/15 text-sky-200 hover:bg-[#13323b]'
+                : buildingVehicle
+                  ? 'bg-amber-400/90 text-slate-950 border-amber-200'
+                  : 'bg-[#0a1e24]/88 border-white/15 text-sky-200 hover:bg-[#13323b]'
             }`}
           >
             <Car className="w-3.5 h-3.5 shrink-0" />
             <span>
               {activeVehicleDef
-                ? `${activeVehicleDef.shortName} ${activeVehicleState?.hp ?? activeVehicleDef.maxHp}/${activeVehicleDef.maxHp}`
-                : 'V Трансп.'}
+                ? `${activeVehicleDef.shortName} ${Math.round(activeVehicleState?.hp ?? activeVehicleDef.maxHp)}/${activeVehicleDef.maxHp}`
+                : buildingVehicle
+                  ? `${buildingVehicle.def.shortName} ${Math.ceil(buildingVehicle.buildingRemainingSec)}с`
+                  : 'V Трансп.'}
             </span>
           </button>
 
@@ -2395,91 +2585,103 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       {campModalOpen && gameState === 'playing' && (
         <div
           data-testid="camp-modal"
-          className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-[#061317]/78 p-4"
+          className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-[#061317]/80 p-3 sm:p-4"
         >
-          <div className="w-full max-w-[740px] max-h-[86vh] overflow-y-auto rounded-2xl bg-[#0e262c] border border-white/15 p-5 text-stone-100 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between border-b border-white/10 pb-3">
-              <div>
-                <h2 className="font-display text-lg font-bold flex items-center gap-2">
-                  <Wrench className="w-5 h-5 text-amber-300" />
-                  <span>{eraDef.settlementTitle}</span>
-                  <span className="text-xs font-normal text-teal-300">({eraDef.name})</span>
-                </h2>
-                <p className="text-[11px] text-stone-300">{eraDef.description}</p>
+          <div className="w-full max-w-[680px] max-h-[86vh] flex flex-col rounded-2xl bg-[#0e262c] border border-white/15 text-stone-100 shadow-2xl overflow-hidden">
+            {/* Compact Header + Resource Icons */}
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-white/10 bg-[#0a1d22]">
+              <div className="flex items-center gap-2 min-w-0">
+                <Wrench className="w-4 h-4 text-amber-300 shrink-0" />
+                <h2 className="font-display text-base font-bold truncate">{eraDef.settlementTitle}</h2>
+                <span className="text-[11px] font-semibold text-teal-300 shrink-0">Эп.{hud.eraIndex}</span>
               </div>
+              <div className="flex items-center gap-3">
+                <div className="flex items-center gap-2.5 text-[11px] font-mono-num text-stone-200">
+                  <span className="inline-flex items-center gap-1" title="ДНК">
+                    <Dna className="w-3.5 h-3.5 text-amber-300" />
+                    {Math.floor(hud.dnaPoints)}
+                  </span>
+                  <span className="inline-flex items-center gap-1" title="Дерево">
+                    <ResourceIcon kind="wood" size={13} /> {hud.campResources.wood}
+                  </span>
+                  <span className="inline-flex items-center gap-1" title="Камень">
+                    <ResourceIcon kind="stone" size={13} /> {hud.campResources.stone}
+                  </span>
+                  <span className="inline-flex items-center gap-1" title="Руда">
+                    <ResourceIcon kind="ore" size={13} /> {hud.campResources.ore}
+                  </span>
+                  <span className="inline-flex items-center gap-1" title="Жемчуг">
+                    <ResourceIcon kind="pearls" size={13} /> {hud.pearls}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  data-testid="close-camp-modal-btn"
+                  onClick={() => onOpenCampModal(false)}
+                  className="rounded-lg bg-white/10 p-1.5 hover:bg-white/20 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* 3 Clean Camp Tabs: Эпоха | Оружие и патроны | Отряд */}
+            <div className="grid grid-cols-3 gap-1.5 px-4 pt-3 pb-2 bg-[#0c2127] border-b border-white/10">
               <button
                 type="button"
-                onClick={() => onOpenCampModal(false)}
-                className="rounded-lg bg-white/10 p-1.5 hover:bg-white/20 cursor-pointer"
+                data-testid="camp-tab-era"
+                onClick={() => setCampTab('era')}
+                className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-bold transition cursor-pointer border ${
+                  campTab === 'era'
+                    ? 'bg-amber-400/20 border-amber-300/60 text-amber-100'
+                    : 'bg-white/5 border-white/10 text-stone-300 hover:bg-white/10'
+                }`}
               >
-                <X className="w-4 h-4" />
+                <Crown className="w-3.5 h-3.5 text-amber-300" />
+                <span>Эпоха</span>
+              </button>
+              <button
+                type="button"
+                data-testid="camp-tab-weapons"
+                onClick={() => setCampTab('weapons')}
+                className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-bold transition cursor-pointer border ${
+                  campTab === 'weapons'
+                    ? 'bg-teal-500/22 border-teal-300/60 text-teal-100'
+                    : 'bg-white/5 border-white/10 text-stone-300 hover:bg-white/10'
+                }`}
+              >
+                <Swords className="w-3.5 h-3.5 text-teal-300" />
+                <span>Оружие и патроны</span>
+              </button>
+              <button
+                type="button"
+                data-testid="camp-tab-squad"
+                onClick={() => setCampTab('squad')}
+                className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-bold transition cursor-pointer border ${
+                  campTab === 'squad'
+                    ? 'bg-emerald-500/22 border-emerald-300/60 text-emerald-100'
+                    : 'bg-white/5 border-white/10 text-stone-300 hover:bg-white/10'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5 text-emerald-300" />
+                <span>
+                  Отряд ({hud.recruitedCount}
+                  {queuedSquadCount > 0 ? `+${queuedSquadCount}` : ''}/{hud.maxSquadSize})
+                </span>
               </button>
             </div>
 
-            {/* Era & Sub-Stage Advancement */}
-            <div className="rounded-xl bg-white/5 border border-white/10 p-3.5 space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
-                  <Crown className="w-4 h-4" /> Развитие поселения ·{' '}
-                  <span className="text-teal-200">
-                    {hud.eraSubStage === 0 ? 'Подэтап I (База)' : 'Подэтап II (Укреплено)'}
-                  </span>
-                </span>
-                <span className="text-[11px] font-mono-num text-stone-300 flex items-center gap-2.5">
-                  <span className="inline-flex items-center gap-1" title="Дерево"><ResourceIcon kind="wood" size={13} /> {hud.campResources.wood}</span>
-                  <span className="inline-flex items-center gap-1" title="Камень"><ResourceIcon kind="stone" size={13} /> {hud.campResources.stone}</span>
-                  <span className="inline-flex items-center gap-1" title="Руда"><ResourceIcon kind="ore" size={13} /> {hud.campResources.ore}</span>
-                  <span className="inline-flex items-center gap-1" title="Жемчуг"><ResourceIcon kind="pearls" size={13} /> {hud.pearls}</span>
-                </span>
-              </div>
-
-              {hud.eraResearch ? (
-                <div
-                  data-testid="era-research-card"
-                  className="rounded-xl bg-amber-500/12 border border-amber-400/45 p-3 space-y-2"
-                >
-                  <div className="flex items-center justify-between gap-2 text-xs font-bold">
-                    <span className="text-amber-200 inline-flex items-center gap-1.5">
-                      <HudActionIcon kind="clock" size={14} className="text-amber-300" />
-                      <span>Идёт прокачка: {hud.eraResearch.targetTitle}</span>
+            {/* Active Tab Body */}
+            <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              {/* TAB 1: ERA PROGRESSION */}
+              {campTab === 'era' && (
+                <div data-testid="camp-panel-era" className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                      <Crown className="w-4 h-4" />
+                      <span>{hud.eraSubStage === 0 ? 'Этап I · База' : 'Этап II · Укреплено'}</span>
                     </span>
-                    <span className="font-mono-num text-amber-300">
-                      {formatDurationMMSS(hud.eraResearch.remainingSeconds)} / {formatDurationMMSS(hud.eraResearch.totalSeconds)}
-                    </span>
-                  </div>
-                  <div className="h-2 w-full rounded-full bg-black/40 overflow-hidden">
-                    <div
-                      className="h-full bg-gradient-to-r from-amber-400 to-emerald-400 transition-all duration-300"
-                      style={{
-                        width: `${Math.min(
-                          100,
-                          Math.max(
-                            3,
-                            ((hud.eraResearch.totalSeconds - hud.eraResearch.remainingSeconds) /
-                              Math.max(1, hud.eraResearch.totalSeconds)) *
-                              100
-                          )
-                        )}%`,
-                      }}
-                    />
-                  </div>
-                  <div className="text-[10px] text-stone-300">
-                    Нельзя перепрыгивать эпохи мгновенно — дождитесь завершения текущего перехода.
-                  </div>
-                </div>
-              ) : eraCheck.actionKind !== 'max' ? (
-                <div className="space-y-2.5">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="text-[11px] text-stone-200 space-y-1">
-                      <div>
-                        <span className="text-stone-400">
-                          {eraCheck.actionKind === 'substage' ? 'Шаг 1 — Укрепление эпохи: ' : 'Шаг 2 — Новая эпоха: '}
-                        </span>
-                        <strong className="text-white">{eraCheck.targetTitle}</strong>
-                      </div>
-                      <div className="text-[10px] text-stone-300">{eraCheck.targetDescription}</div>
-                    </div>
-                    {(() => {
+                    {!hud.eraResearch && eraCheck.actionKind !== 'max' && (() => {
                       const targetEraForTimer: EraIndex =
                         eraCheck.actionKind === 'substage'
                           ? hud.eraIndex
@@ -2491,7 +2693,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                           data-testid="advance-era-btn"
                           disabled={!eraCheck.canAdvance}
                           onClick={onAdvanceEra}
-                          className={`rounded-xl px-4 py-2 text-xs font-bold transition shrink-0 flex items-center gap-1.5 ${
+                          className={`rounded-xl px-3.5 py-2 text-xs font-bold transition shrink-0 flex items-center gap-1.5 ${
                             eraCheck.canAdvance
                               ? 'bg-amber-400 text-slate-950 hover:bg-amber-300 cursor-pointer'
                               : 'bg-white/10 text-stone-500 cursor-not-allowed'
@@ -2507,536 +2709,410 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     })()}
                   </div>
 
-                  {/* Color-coded Resource Requirements (Red when missing, Green when met) */}
-                  <div className="space-y-1">
-                    <div className="text-[10px] font-semibold text-stone-300 flex items-center justify-between">
-                      <span>Необходимые ресурсы лагеря:</span>
-                      {!allEraResourcesMet && (
-                        <span className="text-rose-300 font-bold">Не хватает ресурсов!</span>
-                      )}
-                    </div>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {eraCheck.resourceChecks.map((rc) => {
-                        const iconKind: ResourceIconKind =
-                          rc.key === 'wood' ? 'wood' : rc.key === 'stone' ? 'stone' : 'ore';
-                        return (
-                          <div
-                            key={rc.key}
-                            className={`rounded-lg border px-2.5 py-1 text-[10px] flex items-center justify-between font-mono-num ${
-                              rc.met
-                                ? 'bg-emerald-500/18 border-emerald-400/45 text-emerald-100'
-                                : 'bg-rose-500/20 border-rose-400/60 text-rose-200'
-                            }`}
-                          >
-                            <span className="inline-flex items-center gap-1">
-                              <ResourceIcon kind={iconKind} size={13} />
-                              <span>{rc.label}</span>
-                            </span>
-                            <span className="font-bold">
-                              {rc.have}/{rc.need} {rc.met ? '✓' : '✕'}
-                            </span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Multi-Task Requirements (Always 5 achievable quests — complete ANY 3 of 5) */}
-                  <div className="space-y-1">
-                    <div className="text-[10px] font-semibold flex items-center justify-between">
-                      <span className="text-teal-200/95">
-                        Выполните любые {eraCheck.requiredPathsCount} из {eraCheck.pathOptions.length} заданий ({eraCheck.metPathsCount}/{eraCheck.requiredPathsCount}):
-                      </span>
-                      <span
-                        className={
-                          eraCheck.metPathsCount >= eraCheck.requiredPathsCount
-                            ? 'text-emerald-300 font-bold'
-                            : 'text-amber-300'
-                        }
-                      >
-                        {eraCheck.metPathsCount >= eraCheck.requiredPathsCount
-                          ? 'Задачи выполнены ✓'
-                          : `Нужно ещё ${eraCheck.requiredPathsCount - eraCheck.metPathsCount}`}
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                      {eraCheck.pathOptions.map((po) => (
+                  {hud.eraResearch ? (
+                    <div
+                      data-testid="era-research-card"
+                      className="rounded-xl bg-amber-500/12 border border-amber-400/45 p-3 space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs font-bold">
+                        <span className="text-amber-200 inline-flex items-center gap-1.5">
+                          <HudActionIcon kind="clock" size={14} className="text-amber-300" />
+                          <span>{hud.eraResearch.targetTitle}</span>
+                        </span>
+                        <span className="font-mono-num text-amber-300">
+                          {formatDurationMMSS(hud.eraResearch.remainingSeconds)} / {formatDurationMMSS(hud.eraResearch.totalSeconds)}
+                        </span>
+                      </div>
+                      <div className="h-2 w-full rounded-full bg-black/40 overflow-hidden">
                         <div
-                          key={po.id}
-                          className={`rounded-lg border px-2.5 py-1.5 text-[10px] flex items-center justify-between gap-2 ${
-                            po.met
-                              ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-100'
-                              : 'bg-black/25 border-white/10 text-stone-300'
-                          }`}
-                        >
-                          <span className="font-semibold">{po.label}</span>
-                          <span className="shrink-0 font-mono-num text-[9px]">
-                            {po.met ? '✓ Готово' : po.missing.join(', ')}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              ) : (
-                <div className="text-xs text-teal-300 font-semibold">
-                  Столица и Космодром полностью укреплены! Ваш вид готов к выходу на орбиту.
-                </div>
-              )}
-
-              <div className="grid grid-cols-6 gap-1 pt-1">
-                {ERAS_CATALOG.map((e) => {
-                  const isCurrent = e.index === hud.eraIndex;
-                  const passed = e.index < hud.eraIndex;
-                  return (
-                    <div
-                      key={e.index}
-                      className={`rounded-md px-1.5 py-1 text-center text-[9px] font-semibold border ${
-                        isCurrent
-                          ? 'bg-amber-400/25 border-amber-300/60 text-amber-100'
-                          : passed
-                            ? 'bg-teal-500/20 border-teal-400/40 text-teal-200'
-                            : 'bg-white/5 border-white/10 text-stone-500'
-                      }`}
-                    >
-                      Эп.{e.index}
-                      {isCurrent && (hud.eraSubStage === 1 ? ' ★' : ' ·')}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Weapons Rack */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="rounded-xl bg-white/5 border border-white/10 p-3 space-y-2">
-                <div className="text-xs font-bold text-amber-200 flex items-center gap-1.5">
-                  <Swords className="w-4 h-4" /> Ближнее оружие
-                </div>
-                <div className="space-y-1">
-                  {WEAPONS_CATALOG.filter((w) => w.category === 'melee').map((w) => {
-                    const unlocked = hud.eraIndex >= w.eraRequired;
-                    const eq = hud.equippedMeleeId === w.id;
-                    return (
-                      <button
-                        key={w.id}
-                        type="button"
-                        disabled={!unlocked}
-                        onClick={() => onSelectWeapon('melee', w.id)}
-                        className={`w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[11px] border ${
-                          eq
-                            ? 'bg-amber-400/25 border-amber-300 text-amber-100'
-                            : unlocked
-                              ? 'bg-white/5 border-white/10 text-stone-200 hover:bg-white/12 cursor-pointer'
-                              : 'bg-black/20 border-white/5 text-stone-500 cursor-not-allowed'
-                        }`}
-                      >
-                        <span className="font-semibold">{w.name}</span>
-                        <span className="font-mono-num text-[10px]">
-                          {unlocked ? `${w.damage} ур.` : `Эп.${w.eraRequired}`}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="rounded-xl bg-white/5 border border-white/10 p-3 space-y-2">
-                <div className="text-xs font-bold text-teal-200 flex items-center gap-1.5">
-                  <Sparkles className="w-4 h-4" /> Дальний бой
-                </div>
-                <div className="space-y-1">
-                  {WEAPONS_CATALOG.filter((w) => w.category === 'ranged').map((w) => {
-                    const unlocked = hud.eraIndex >= w.eraRequired;
-                    const eq = hud.equippedRangedId === w.id;
-                    return (
-                      <button
-                        key={w.id}
-                        type="button"
-                        disabled={!unlocked}
-                        onClick={() => onSelectWeapon('ranged', w.id)}
-                        className={`w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[11px] border ${
-                          eq
-                            ? 'bg-teal-400/25 border-teal-300 text-teal-100'
-                            : unlocked
-                              ? 'bg-white/5 border-white/10 text-stone-200 hover:bg-white/12 cursor-pointer'
-                              : 'bg-black/20 border-white/5 text-stone-500 cursor-not-allowed'
-                        }`}
-                      >
-                        <span className="font-semibold">{w.name}</span>
-                        <span className="font-mono-num text-[10px]">
-                          {unlocked ? `${w.damage} ур.` : `Эп.${w.eraRequired}`}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-
-            {/* Base Armory & Finite Ammo Resupply */}
-            <div
-              data-testid="camp-ammo-section"
-              className="rounded-xl bg-white/5 border border-white/10 p-3 space-y-2"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-bold text-sky-300">
-                  Боеприпасы и снабжение базы
-                </span>
-                <span className="text-[10px] text-stone-400">
-                  Камни — с земли · Дротики/стрелы — из дерева · Болты/пули/ячейки — только на базе
-                </span>
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-                {AMMO_TYPES.map((type) => {
-                  const rule = AMMO_RULES[type];
-                  const count = hud.ammo[type] ?? 0;
-                  const full = count >= rule.maxStack;
-                  const costParts: string[] = [];
-                  if (rule.baseCostWood > 0) costParts.push(`${rule.baseCostWood} дер.`);
-                  if (rule.baseCostStone > 0) costParts.push(`${rule.baseCostStone} кам.`);
-                  if (rule.baseCostOre > 0) costParts.push(`${rule.baseCostOre} руды`);
-                  if (rule.baseCostPearls > 0) costParts.push(`${rule.baseCostPearls} жемч.`);
-                  const sourceTag =
-                    rule.source === 'world_stone'
-                      ? 'земля/база'
-                      : rule.source === 'wood'
-                        ? 'дерево/база'
-                        : 'только база';
-                  return (
-                    <div
-                      key={type}
-                      className="rounded-lg bg-black/25 border border-white/10 p-2 flex flex-col justify-between gap-1.5"
-                    >
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="font-bold text-stone-100 inline-flex items-center gap-1">
-                          {rule.icon === 'stone' ? (
-                            <ResourceIcon kind="stone" size={12} />
-                          ) : (
-                            <HudActionIcon kind={rule.icon as HudActionIconKind} size={12} className="text-amber-300" />
-                          )}
-                          <span>{rule.name}</span>
-                        </span>
-                        <span
-                          className={`font-mono-num text-[10px] font-bold ${
-                            count === 0 ? 'text-rose-300' : 'text-teal-300'
-                          }`}
-                        >
-                          {count}/{rule.maxStack}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between text-[9px] text-stone-400">
-                        <span>{sourceTag}</span>
-                        <span className="font-mono-num text-amber-200/90">
-                          +{rule.baseRefillBatch} за {costParts.join(' · ')}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={full}
-                        data-testid={`resupply-ammo-${type}`}
-                        onClick={() => onResupplyAmmoAtBase(type)}
-                        className={`w-full rounded-md py-1 text-[10px] font-bold transition ${
-                          full
-                            ? 'bg-white/5 text-stone-500 cursor-not-allowed'
-                            : 'bg-sky-500/25 hover:bg-sky-500/40 border border-sky-400/40 text-sky-100 cursor-pointer'
-                        }`}
-                      >
-                        {full ? 'Полный запас' : 'Пополнить на базе'}
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Squad Roster, Commander Customization, Upgrades & Era-Gated Progression */}
-            <div className="rounded-xl bg-white/5 border border-white/10 p-3 space-y-2.5">
-              {(() => {
-                const recruitedAllies = hud.squadMembers.filter((m) => m.recruited);
-                const commander = recruitedAllies.find((m) => m.isCommander) ?? null;
-                const regularAllies = recruitedAllies.filter((m) => !m.isCommander);
-                const carryLabels: Record<'wood' | 'stone' | 'ore' | 'fruit', { icon: ResourceIconKind; text: string }> = {
-                  wood: { icon: 'wood', text: 'Несёт дерево' },
-                  stone: { icon: 'stone', text: 'Несёт камень' },
-                  ore: { icon: 'ore', text: 'Несёт руду' },
-                  fruit: { icon: 'food', text: 'Несёт плоды' },
-                };
-                return (
-                  <>
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
-                          <Users className="w-4 h-4" /> Отряд ({hud.recruitedCount}
-                          {queuedSquadCount > 0 ? `+${queuedSquadCount}` : ''}/{hud.maxSquadSize})
-                        </span>
-                        {hud.hasCityGuard && (
-                          <span
-                            data-testid="city-guard-status"
-                            className="rounded-md bg-sky-500/20 border border-sky-400/40 px-1.5 py-0.5 text-[9px] font-bold text-sky-200 inline-flex items-center gap-1"
-                          >
-                            <HudActionIcon kind="shield" size={11} />
-                            <span>Страж города на посту</span>
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1">
-                        {(['infantry', 'archer', 'gatherer', 'guardian'] as SquadClass[]).map((role) => (
-                          <button
-                            key={role}
-                            type="button"
-                            onClick={() => setHireRole(role)}
-                            className={`rounded-md px-2 py-0.5 text-[10px] font-semibold cursor-pointer ${
-                              hireRole === role ? 'bg-emerald-400 text-slate-950' : 'bg-white/10 text-stone-300'
-                            }`}
-                          >
-                            {SQUAD_CLASS_LABELS[role]} ({getUnitTrainingDurationSeconds(role)}с)
-                          </button>
-                        ))}
-                        <button
-                          type="button"
-                          data-testid="recruit-squad-btn"
-                          disabled={!canAffordRecruit}
-                          onClick={() => onRecruitAlly(hireRole)}
-                          className={`rounded-md px-2.5 py-0.5 text-[10px] font-bold flex items-center gap-1 ${
-                            canAffordRecruit
-                              ? 'bg-amber-400 text-slate-950 hover:bg-amber-300 cursor-pointer'
-                              : 'bg-white/10 text-stone-500 cursor-not-allowed'
-                          }`}
-                        >
-                          <Plus className="w-3 h-3" />
-                          {hud.maxSquadSize <= 0 ? (
-                            <span>Откроется в Эп.1</span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1">
-                              {!commander && !hud.recruitQueue?.some((q) => q.isCommander) && <HudActionIcon kind="crown" size={11} />}
-                              <span>
-                                {!commander && !hud.recruitQueue?.some((q) => q.isCommander) ? 'Полководец: ' : ''}
-                                {recruitCost.dna} ДНК · {recruitCost.wood} дер.
-                                {recruitCost.stone > 0 ? ` · ${recruitCost.stone} кам.` : ''}
-                                {recruitCost.ore > 0 ? ` · ${recruitCost.ore} руды` : ''} · {getUnitTrainingDurationSeconds(hireRole)}с
-                              </span>
-                            </span>
-                          )}
-                        </button>
+                          className="h-full bg-gradient-to-r from-amber-400 to-emerald-400 transition-all duration-300"
+                          style={{
+                            width: `${Math.min(
+                              100,
+                              Math.max(
+                                3,
+                                ((hud.eraResearch.totalSeconds - hud.eraResearch.remainingSeconds) /
+                                  Math.max(1, hud.eraResearch.totalSeconds)) *
+                                  100
+                              )
+                            )}%`,
+                          }}
+                        />
                       </div>
                     </div>
+                  ) : eraCheck.actionKind !== 'max' ? (
+                    <div className="space-y-2.5">
+                      <div className="text-xs font-semibold text-white">{eraCheck.targetTitle}</div>
 
-                    {/* Active Timed Unit Training Queue (Guard 60s, Infantry/Archer 45s, Gatherer 30s) */}
-                    {hud.recruitQueue && hud.recruitQueue.length > 0 && (
-                      <div
-                        data-testid="recruit-queue-panel"
-                        className="rounded-xl bg-emerald-500/10 border border-emerald-400/35 px-2.5 py-2 space-y-1.5"
-                      >
-                        <div className="flex items-center justify-between text-[10px] font-bold text-emerald-200">
-                          <span>Обучение бойцов ({hud.recruitQueue.length})</span>
-                          <span className="font-mono-num text-amber-200">
-                            {formatDurationMMSS(hud.recruitQueue[0].remainingSeconds)}
-                          </span>
-                        </div>
-                        {hud.recruitQueue.map((item, qi) => {
-                          const pct = Math.max(
-                            0,
-                            Math.min(100, ((item.totalSeconds - item.remainingSeconds) / Math.max(1, item.totalSeconds)) * 100)
-                          );
+                      {/* Icon-driven resource checklist */}
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {eraCheck.resourceChecks.map((rc) => {
+                          const iconKind: ResourceIconKind =
+                            rc.key === 'wood' ? 'wood' : rc.key === 'stone' ? 'stone' : 'ore';
                           return (
-                            <div key={item.id} className="space-y-0.5">
-                              <div className="flex items-center justify-between text-[10px] text-stone-200">
-                                <span>
-                                  {qi === 0 ? 'Обучается: ' : `В очереди #${qi + 1}: `}
-                                  <strong className="text-white">{item.name}</strong> ({SQUAD_CLASS_LABELS[item.role]})
-                                </span>
-                                <span className="font-mono-num text-emerald-300">
-                                  {Math.ceil(item.remainingSeconds)}с / {item.totalSeconds}с
-                                </span>
-                              </div>
-                              <div className="h-1.5 rounded-full bg-black/40 overflow-hidden">
-                                <div
-                                  className="h-full bg-emerald-400 transition-all"
-                                  style={{ width: `${qi === 0 ? pct : 0}%` }}
-                                />
-                              </div>
+                            <div
+                              key={rc.key}
+                              title={rc.label}
+                              className={`rounded-lg border px-2.5 py-1.5 text-[11px] flex items-center justify-between font-mono-num ${
+                                rc.met
+                                  ? 'bg-emerald-500/18 border-emerald-400/45 text-emerald-100'
+                                  : 'bg-rose-500/20 border-rose-400/60 text-rose-200'
+                              }`}
+                            >
+                              <ResourceIcon kind={iconKind} size={14} />
+                              <span className="font-bold">
+                                {rc.have}/{rc.need} {rc.met ? '✓' : '✕'}
+                              </span>
                             </div>
                           );
                         })}
                       </div>
-                    )}
 
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
-                      <span className="text-stone-400">
-                        {hud.squadUnlockHint ?? SQUAD_CLASS_ROLES_DESC[hireRole]}
-                      </span>
-                      <span className="text-amber-200/85 inline-flex items-center gap-1">
-                        <HudActionIcon kind="crown" size={11} className="text-amber-300" />
-                        <span>Капитан бессмертен (до ур.{MAX_COMMANDER_LEVEL}) · воины и Страж (до ур.{MAX_ALLY_LEVEL})</span>
-                      </span>
-                    </div>
-
-                    {/* Autonomous City Guard Card (Level 1..10) */}
-                    {hud.hasCityGuard && (() => {
-                      const guardLvl = Math.max(1, Math.min(MAX_ALLY_LEVEL, hud.cityGuardLevel ?? 1));
-                      const guardUpCost = getAllyLevelUpgradeCost(guardLvl, false);
-                      const canUpgradeGuard = Boolean(
-                        guardUpCost &&
-                          hud.dnaPoints >= guardUpCost.dna &&
-                          hud.campResources.wood >= guardUpCost.wood &&
-                          hud.campResources.stone >= guardUpCost.stone &&
-                          hud.campResources.ore >= guardUpCost.ore
-                      );
-                      return (
-                        <div
-                          data-testid="city-guard-card"
-                          className="rounded-xl bg-sky-500/10 border border-sky-400/35 px-2.5 py-2 flex flex-wrap items-center justify-between gap-2"
-                        >
-                          <div className="flex items-center gap-2">
-                            <HudActionIcon kind="shield" size={14} className="text-sky-300 shrink-0" />
-                            <div>
-                              <div className="text-xs font-bold text-sky-200">
-                                Страж города · Ур.{guardLvl}/{MAX_ALLY_LEVEL}
-                              </div>
-                              <div className="text-[10px] text-stone-300">
-                                Охраняет ворота ·{' '}
-                                <span className="text-emerald-300 font-semibold">
-                                  HP {Math.round(hud.cityGuardHp ?? 92)}/{Math.round(hud.cityGuardMaxHp ?? 92)}
-                                </span>
-                              </div>
-                            </div>
-                          </div>
-                          {guardUpCost ? (
-                            <button
-                              type="button"
-                              data-testid="upgrade-city-guard-btn"
-                              disabled={!canUpgradeGuard}
-                              onClick={onUpgradeCityGuard}
-                              className={`rounded-lg px-2.5 py-1 text-[10px] font-bold ${
-                                canUpgradeGuard
-                                  ? 'bg-sky-400 hover:bg-sky-300 text-slate-950 cursor-pointer'
-                                  : 'bg-white/10 text-stone-400 cursor-not-allowed'
+                      {/* Compact 3/5 tasks checklist */}
+                      <div className="space-y-1.5">
+                        <div className="text-[10px] font-bold flex items-center justify-between text-stone-300">
+                          <span>Задания ({eraCheck.metPathsCount}/{eraCheck.requiredPathsCount})</span>
+                          <span className={allEraResourcesMet && eraCheck.metPathsCount >= eraCheck.requiredPathsCount ? 'text-emerald-300' : 'text-amber-300'}>
+                            {eraCheck.metPathsCount >= eraCheck.requiredPathsCount ? '✓ Готово' : `Ещё ${eraCheck.requiredPathsCount - eraCheck.metPathsCount}`}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                          {eraCheck.pathOptions.map((po) => (
+                            <div
+                              key={po.id}
+                              className={`rounded-lg border px-2.5 py-1.5 text-[10px] flex items-center justify-between gap-2 ${
+                                po.met
+                                  ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-100'
+                                  : 'bg-black/25 border-white/10 text-stone-300'
                               }`}
                             >
-                              Улучшить → ур.{guardLvl + 1} ({guardUpCost.dna} ДНК · {guardUpCost.wood} дер.
-                              {guardUpCost.stone > 0 ? ` · ${guardUpCost.stone} кам.` : ''}
-                              {guardUpCost.ore > 0 ? ` · ${guardUpCost.ore} руды` : ''})
-                            </button>
-                          ) : (
-                            <span className="text-[10px] font-bold text-sky-300">
-                              Макс. ур. {MAX_ALLY_LEVEL}/{MAX_ALLY_LEVEL}
-                            </span>
-                          )}
+                              <span className="font-semibold truncate">{po.label}</span>
+                              <span className="shrink-0 font-mono-num text-[10px]">
+                                {po.met ? '✓' : po.missing.join(', ')}
+                              </span>
+                            </div>
+                          ))}
                         </div>
-                      );
-                    })()}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="rounded-xl bg-teal-500/15 border border-teal-400/35 px-3 py-2 text-xs text-teal-200 font-bold">
+                      Максимальная эпоха достигнута ★
+                    </div>
+                  )}
 
-                    {/* Main Hero Commander Card (Customizable Color + Upgrades up to Lv 20 + 60s Revive) */}
-                    {commander && (() => {
-                      const cmdMaxLvl = getAllyMaxLevel(true);
-                      const upCost = getAllyLevelUpgradeCost(commander.level, true);
-                      const vTier = getAllyVisualTier(commander.level, commander.upgradeTier ?? 0);
-                      const canUpgrade = Boolean(
-                        upCost &&
-                          hud.dnaPoints >= upCost.dna &&
-                          hud.campResources.wood >= upCost.wood &&
-                          hud.campResources.stone >= upCost.stone &&
-                          hud.campResources.ore >= upCost.ore
-                      );
+                  <div className="grid grid-cols-6 gap-1 pt-1">
+                    {ERAS_CATALOG.map((e) => {
+                      const isCurrent = e.index === hud.eraIndex;
+                      const passed = e.index < hud.eraIndex;
                       return (
                         <div
-                          data-testid="commander-card"
-                          className="rounded-xl bg-amber-500/12 border border-amber-400/45 p-2.5 space-y-2"
+                          key={e.index}
+                          className={`rounded-md px-1.5 py-1 text-center text-[10px] font-bold border ${
+                            isCurrent
+                              ? 'bg-amber-400/25 border-amber-300/60 text-amber-100'
+                              : passed
+                                ? 'bg-teal-500/20 border-teal-400/40 text-teal-200'
+                                : 'bg-white/5 border-white/10 text-stone-500'
+                          }`}
                         >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex items-center gap-2">
-                              <span
-                                className="w-3.5 h-3.5 rounded-full border border-white/70 shrink-0"
-                                style={{ backgroundColor: commander.customColor || '#f59e0b' }}
-                              />
-                              <div>
-                                <div className="text-xs font-bold text-amber-200 flex items-center gap-1.5">
-                                  <span className="inline-flex items-center gap-1">
-                                    <HudActionIcon kind="crown" size={12} className="text-amber-300" />
-                                    <span>{commander.name}</span>
-                                  </span>
-                                  <span className="text-[10px] text-amber-300">
-                                    {'★'.repeat(vTier)}{'☆'.repeat(3 - vTier)}
-                                  </span>
-                                  {commander.carryingKind && (
-                                    <span className="rounded bg-emerald-500/25 px-1.5 py-0.5 text-[9px] text-emerald-200 inline-flex items-center gap-1">
-                                      <ResourceIcon kind={carryLabels[commander.carryingKind].icon} size={11} />
-                                      <span>
-                                        {carryLabels[commander.carryingKind].text} ({commander.carryingCount ?? 1}/{ALLY_CARRY_RETURN_THRESHOLD})
-                                      </span>
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="text-[10px] text-stone-300">
-                                  {SQUAD_CLASS_LABELS[commander.role]} · {getSquadRankTitle(commander.level)} · Ур.{commander.level}/{cmdMaxLvl} ·{' '}
-                                  {(commander.reviveTimer ?? 0) > 0 ? (
-                                    <span className="text-rose-300 font-bold inline-flex items-center gap-1">
-                                      <HudActionIcon kind="clock" size={10} />
-                                      <span>Воскрешение через {commander.reviveTimer}с</span>
-                                    </span>
-                                  ) : (
-                                    <span className="text-emerald-300">
-                                      HP {Math.round(commander.hp)}/{Math.round(commander.maxHp)}
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
-                            </div>
-
-                            {upCost ? (
-                              <button
-                                type="button"
-                                data-testid="upgrade-commander-btn"
-                                disabled={!canUpgrade}
-                                onClick={() => onUpgradeAlly(commander.id)}
-                                className={`rounded-lg px-2.5 py-1 text-[10px] font-bold ${
-                                  canUpgrade
-                                    ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 cursor-pointer'
-                                    : 'bg-white/10 text-stone-400 cursor-not-allowed'
-                                }`}
-                              >
-                                Улучшить → ур.{commander.level + 1} ({upCost.dna} ДНК · {upCost.wood} дер.
-                                {upCost.stone > 0 ? ` · ${upCost.stone} кам.` : ''}
-                                {upCost.ore > 0 ? ` · ${upCost.ore} руды` : ''})
-                              </button>
-                            ) : (
-                              <span className="text-[10px] font-bold text-amber-300">
-                                Макс. ур. {cmdMaxLvl}/{cmdMaxLvl} ★★★
-                              </span>
-                            )}
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-[10px] text-stone-300 mr-1">Цвет Полководца:</span>
-                            {COMMANDER_COLOR_SWATCHES.map((hex) => {
-                              const selected = (commander.customColor || '#f59e0b').toLowerCase() === hex.toLowerCase();
-                              return (
-                                <button
-                                  key={hex}
-                                  type="button"
-                                  data-testid={`commander-color-${hex.slice(1)}`}
-                                  aria-label={`Цвет Полководца ${hex}`}
-                                  onClick={() => onSetCommanderColor(hex)}
-                                  className={`w-5 h-5 rounded-full cursor-pointer transition ${
-                                    selected ? 'ring-2 ring-white scale-110' : 'opacity-80 hover:opacity-100'
-                                  }`}
-                                  style={{ backgroundColor: hex }}
-                                />
-                              );
-                            })}
-                          </div>
+                          Эп.{e.index}
+                          {isCurrent && (hud.eraSubStage === 1 ? ' ★' : '')}
                         </div>
                       );
-                    })()}
+                    })}
+                  </div>
+                </div>
+              )}
 
-                    {/* Regular Squad Allies (Up to Level 10 each) */}
-                    {regularAllies.length > 0 && (
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
-                        {regularAllies.map((m) => {
-                          const regMaxLvl = getAllyMaxLevel(false);
-                          const upCost = getAllyLevelUpgradeCost(m.level, false);
-                          const vTier = getAllyVisualTier(m.level, m.upgradeTier ?? 0);
+              {/* TAB 2: WEAPONS & AMMO */}
+              {campTab === 'weapons' && (
+                <div data-testid="camp-panel-weapons" className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="rounded-xl bg-white/5 border border-white/10 p-2.5 space-y-1.5">
+                      <div className="text-xs font-bold text-amber-200 flex items-center gap-1.5">
+                        <Swords className="w-3.5 h-3.5" /> Ближнее
+                      </div>
+                      <div className="space-y-1">
+                        {WEAPONS_CATALOG.filter((w) => w.category === 'melee').map((w) => {
+                          const unlocked = hud.eraIndex >= w.eraRequired;
+                          const eq = hud.equippedMeleeId === w.id;
+                          return (
+                            <button
+                              key={w.id}
+                              type="button"
+                              disabled={!unlocked}
+                              onClick={() => onSelectWeapon('melee', w.id)}
+                              className={`w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[11px] border ${
+                                eq
+                                  ? 'bg-amber-400/25 border-amber-300 text-amber-100'
+                                  : unlocked
+                                    ? 'bg-white/5 border-white/10 text-stone-200 hover:bg-white/12 cursor-pointer'
+                                    : 'bg-black/20 border-white/5 text-stone-500 cursor-not-allowed'
+                              }`}
+                            >
+                              <span className="font-semibold">{w.name}</span>
+                              <span className="font-mono-num text-[10px]">
+                                {unlocked ? `${w.damage}` : `Эп.${w.eraRequired}`}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl bg-white/5 border border-white/10 p-2.5 space-y-1.5">
+                      <div className="text-xs font-bold text-teal-200 flex items-center gap-1.5">
+                        <Crosshair className="w-3.5 h-3.5" /> Дальнее
+                      </div>
+                      <div className="space-y-1">
+                        {WEAPONS_CATALOG.filter((w) => w.category === 'ranged').map((w) => {
+                          const unlocked = hud.eraIndex >= w.eraRequired;
+                          const eq = hud.equippedRangedId === w.id;
+                          return (
+                            <button
+                              key={w.id}
+                              type="button"
+                              disabled={!unlocked}
+                              onClick={() => onSelectWeapon('ranged', w.id)}
+                              className={`w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[11px] border ${
+                                eq
+                                  ? 'bg-teal-400/25 border-teal-300 text-teal-100'
+                                  : unlocked
+                                    ? 'bg-white/5 border-white/10 text-stone-200 hover:bg-white/12 cursor-pointer'
+                                    : 'bg-black/20 border-white/5 text-stone-500 cursor-not-allowed'
+                              }`}
+                            >
+                              <span className="font-semibold">{w.name}</span>
+                              <span className="font-mono-num text-[10px]">
+                                {unlocked ? `${w.damage}` : `Эп.${w.eraRequired}`}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Compact Iconized Ammo Grid */}
+                  <div data-testid="camp-ammo-section" className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                    {AMMO_TYPES.map((type) => {
+                      const rule = AMMO_RULES[type];
+                      const count = hud.ammo[type] ?? 0;
+                      const full = count >= rule.maxStack;
+                      return (
+                        <div
+                          key={type}
+                          className="rounded-lg bg-black/25 border border-white/10 p-2 flex flex-col justify-between gap-1.5"
+                        >
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="font-bold text-stone-100 inline-flex items-center gap-1 truncate">
+                              {rule.icon === 'stone' ? (
+                                <ResourceIcon kind="stone" size={12} />
+                              ) : (
+                                <HudActionIcon kind={rule.icon as HudActionIconKind} size={12} className="text-amber-300" />
+                              )}
+                              <span className="truncate">{rule.name}</span>
+                            </span>
+                            <span
+                              className={`font-mono-num text-[10px] font-bold ${
+                                count === 0 ? 'text-rose-300' : 'text-teal-300'
+                              }`}
+                            >
+                              {count}/{rule.maxStack}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2 text-[10px] font-mono-num text-stone-300">
+                            {rule.baseCostWood > 0 && (
+                              <span className="inline-flex items-center gap-0.5"><ResourceIcon kind="wood" size={11} />{rule.baseCostWood}</span>
+                            )}
+                            {rule.baseCostStone > 0 && (
+                              <span className="inline-flex items-center gap-0.5"><ResourceIcon kind="stone" size={11} />{rule.baseCostStone}</span>
+                            )}
+                            {rule.baseCostOre > 0 && (
+                              <span className="inline-flex items-center gap-0.5"><ResourceIcon kind="ore" size={11} />{rule.baseCostOre}</span>
+                            )}
+                            {rule.baseCostPearls > 0 && (
+                              <span className="inline-flex items-center gap-0.5"><ResourceIcon kind="pearls" size={11} />{rule.baseCostPearls}</span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            disabled={full}
+                            data-testid={`resupply-ammo-${type}`}
+                            onClick={() => onResupplyAmmoAtBase(type)}
+                            className={`w-full rounded-md py-1 text-[10px] font-bold transition ${
+                              full
+                                ? 'bg-white/5 text-stone-500 cursor-not-allowed'
+                                : 'bg-sky-500/25 hover:bg-sky-500/40 border border-sky-400/40 text-sky-100 cursor-pointer'
+                            }`}
+                          >
+                            {full ? 'Макс.' : `+${rule.baseRefillBatch}`}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 3: SQUAD, COMMANDER & CITY GUARD */}
+              {campTab === 'squad' && (
+                <div data-testid="camp-panel-squad" className="space-y-2.5">
+                  {(() => {
+                    const recruitedAllies = hud.squadMembers.filter((m) => m.recruited);
+                    const commander = recruitedAllies.find((m) => m.isCommander) ?? null;
+                    const regularAllies = recruitedAllies.filter((m) => !m.isCommander);
+                    const carryLabels: Record<'wood' | 'stone' | 'ore' | 'fruit', { icon: ResourceIconKind }> = {
+                      wood: { icon: 'wood' },
+                      stone: { icon: 'stone' },
+                      ore: { icon: 'ore' },
+                      fruit: { icon: 'food' },
+                    };
+                    return (
+                      <>
+                        {/* Hire Bar */}
+                        <div className="rounded-xl bg-white/5 border border-white/10 p-2.5 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1">
+                              {(['infantry', 'archer', 'gatherer', 'guardian'] as SquadClass[]).map((role) => (
+                                <button
+                                  key={role}
+                                  type="button"
+                                  onClick={() => setHireRole(role)}
+                                  className={`rounded-lg px-2 py-1 text-[10px] font-bold cursor-pointer ${
+                                    hireRole === role ? 'bg-emerald-400 text-slate-950' : 'bg-white/10 text-stone-300 hover:bg-white/15'
+                                  }`}
+                                >
+                                  {SQUAD_CLASS_LABELS[role]} · {getUnitTrainingDurationSeconds(role)}с
+                                </button>
+                              ))}
+                            </div>
+                            <button
+                              type="button"
+                              data-testid="recruit-squad-btn"
+                              disabled={!canAffordRecruit}
+                              onClick={() => onRecruitAlly(hireRole)}
+                              className={`rounded-lg px-2.5 py-1 text-[10px] font-bold flex items-center gap-1.5 ${
+                                canAffordRecruit
+                                  ? 'bg-amber-400 text-slate-950 hover:bg-amber-300 cursor-pointer'
+                                  : 'bg-white/10 text-stone-500 cursor-not-allowed'
+                              }`}
+                            >
+                              <Plus className="w-3 h-3" />
+                              {hud.maxSquadSize <= 0 ? (
+                                <span>Эп.1</span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1.5 font-mono-num">
+                                  {!commander && !hud.recruitQueue?.some((q) => q.isCommander) && (
+                                    <HudActionIcon kind="crown" size={11} />
+                                  )}
+                                  <span className="inline-flex items-center gap-0.5"><Dna className="w-3 h-3" />{recruitCost.dna}</span>
+                                  <span className="inline-flex items-center gap-0.5"><ResourceIcon kind="wood" size={11} />{recruitCost.wood}</span>
+                                  {recruitCost.stone > 0 && (
+                                    <span className="inline-flex items-center gap-0.5"><ResourceIcon kind="stone" size={11} />{recruitCost.stone}</span>
+                                  )}
+                                  {recruitCost.ore > 0 && (
+                                    <span className="inline-flex items-center gap-0.5"><ResourceIcon kind="ore" size={11} />{recruitCost.ore}</span>
+                                  )}
+                                </span>
+                              )}
+                            </button>
+                          </div>
+
+                          {/* Active Training Queue */}
+                          {hud.recruitQueue && hud.recruitQueue.length > 0 && (
+                            <div
+                              data-testid="recruit-queue-panel"
+                              className="rounded-lg bg-emerald-500/10 border border-emerald-400/35 px-2.5 py-1.5 space-y-1"
+                            >
+                              {hud.recruitQueue.map((item, qi) => {
+                                const pct = Math.max(
+                                  0,
+                                  Math.min(100, ((item.totalSeconds - item.remainingSeconds) / Math.max(1, item.totalSeconds)) * 100)
+                                );
+                                return (
+                                  <div key={item.id} className="space-y-0.5">
+                                    <div className="flex items-center justify-between text-[10px] text-stone-200">
+                                      <span>
+                                        <strong className="text-white">{item.name}</strong> · {SQUAD_CLASS_LABELS[item.role]}
+                                      </span>
+                                      <span className="font-mono-num text-emerald-300">
+                                        {Math.ceil(item.remainingSeconds)}с
+                                      </span>
+                                    </div>
+                                    <div className="h-1 rounded-full bg-black/40 overflow-hidden">
+                                      <div
+                                        className="h-full bg-emerald-400 transition-all"
+                                        style={{ width: `${qi === 0 ? pct : 0}%` }}
+                                      />
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* City Guard Card */}
+                        {hud.hasCityGuard && (() => {
+                          const guardLvl = Math.max(1, Math.min(MAX_ALLY_LEVEL, hud.cityGuardLevel ?? 1));
+                          const guardUpCost = getAllyLevelUpgradeCost(guardLvl, false);
+                          const canUpgradeGuard = Boolean(
+                            guardUpCost &&
+                              hud.dnaPoints >= guardUpCost.dna &&
+                              hud.campResources.wood >= guardUpCost.wood &&
+                              hud.campResources.stone >= guardUpCost.stone &&
+                              hud.campResources.ore >= guardUpCost.ore
+                          );
+                          return (
+                            <div
+                              data-testid="city-guard-card"
+                              className="rounded-xl bg-sky-500/10 border border-sky-400/35 px-3 py-2 flex flex-wrap items-center justify-between gap-2"
+                            >
+                              <div className="flex items-center gap-2">
+                                <HudActionIcon kind="shield" size={14} className="text-sky-300 shrink-0" />
+                                <div className="text-xs font-bold text-sky-200">
+                                  Страж · Ур.{guardLvl}/{MAX_ALLY_LEVEL}
+                                  <span className="ml-2 text-[10px] font-mono-num text-emerald-300">
+                                    HP {Math.round(hud.cityGuardHp ?? 92)}/{Math.round(hud.cityGuardMaxHp ?? 92)}
+                                  </span>
+                                </div>
+                              </div>
+                              {guardUpCost ? (
+                                <button
+                                  type="button"
+                                  data-testid="upgrade-city-guard-btn"
+                                  disabled={!canUpgradeGuard}
+                                  onClick={onUpgradeCityGuard}
+                                  className={`rounded-lg px-2.5 py-1 text-[10px] font-bold inline-flex items-center gap-1.5 font-mono-num ${
+                                    canUpgradeGuard
+                                      ? 'bg-sky-400 hover:bg-sky-300 text-slate-950 cursor-pointer'
+                                      : 'bg-white/10 text-stone-400 cursor-not-allowed'
+                                  }`}
+                                >
+                                  <span>↑ Ур.{guardLvl + 1}</span>
+                                  <span className="inline-flex items-center gap-0.5"><Dna className="w-3 h-3" />{guardUpCost.dna}</span>
+                                  <span className="inline-flex items-center gap-0.5"><ResourceIcon kind="wood" size={11} />{guardUpCost.wood}</span>
+                                  {guardUpCost.stone > 0 && (
+                                    <span className="inline-flex items-center gap-0.5"><ResourceIcon kind="stone" size={11} />{guardUpCost.stone}</span>
+                                  )}
+                                  {guardUpCost.ore > 0 && (
+                                    <span className="inline-flex items-center gap-0.5"><ResourceIcon kind="ore" size={11} />{guardUpCost.ore}</span>
+                                  )}
+                                </button>
+                              ) : (
+                                <span className="text-[10px] font-bold text-sky-300">Макс.</span>
+                              )}
+                            </div>
+                          );
+                        })()}
+
+                        {/* Commander Card */}
+                        {commander && (() => {
+                          const cmdMaxLvl = getAllyMaxLevel(true);
+                          const upCost = getAllyLevelUpgradeCost(commander.level, true);
+                          const vTier = getAllyVisualTier(commander.level, commander.upgradeTier ?? 0);
                           const canUpgrade = Boolean(
                             upCost &&
                               hud.dnaPoints >= upCost.dna &&
@@ -3046,70 +3122,164 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                           );
                           return (
                             <div
-                              key={m.id}
-                              className="rounded-lg bg-black/25 border border-white/10 p-2 text-[10px] flex flex-col justify-between gap-1.5"
+                              data-testid="commander-card"
+                              className="rounded-xl bg-amber-500/12 border border-amber-400/45 p-2.5 space-y-2"
                             >
-                              <div>
-                                <div className="flex items-center justify-between gap-1">
-                                  <span className="font-bold text-stone-100">{m.name}</span>
-                                  <span className="text-[9px] text-amber-300">
-                                    {'★'.repeat(vTier)}{'☆'.repeat(3 - vTier)}
-                                  </span>
-                                </div>
-                                <div className="text-teal-300">
-                                  {SQUAD_CLASS_LABELS[m.role]}
-                                  {m.vassalFactionId ? ' · Вассал' : m.originFactionId ? ' · Наёмник' : ''}
-                                </div>
-                                <div className="text-amber-300/90 text-[9px]">
-                                  {getSquadRankTitle(m.level)} · Ур.{m.level}/{regMaxLvl} · HP {Math.round(m.hp)}/{Math.round(m.maxHp)}
-                                </div>
-                                {m.carryingKind && (
-                                  <div className="text-[9px] text-emerald-300 mt-0.5 inline-flex items-center gap-1">
-                                    <ResourceIcon kind={carryLabels[m.carryingKind].icon} size={11} />
-                                    <span>
-                                      {carryLabels[m.carryingKind].text} ({m.carryingCount ?? 1}/{ALLY_CARRY_RETURN_THRESHOLD})
-                                    </span>
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-2">
+                                  <span
+                                    className="w-3.5 h-3.5 rounded-full border border-white/70 shrink-0"
+                                    style={{ backgroundColor: commander.customColor || '#f59e0b' }}
+                                  />
+                                  <div>
+                                    <div className="text-xs font-bold text-amber-200 flex items-center gap-1.5">
+                                      <HudActionIcon kind="crown" size={12} className="text-amber-300" />
+                                      <span>{commander.name}</span>
+                                      <span className="text-[10px] text-amber-300">
+                                        {'★'.repeat(vTier)}{'☆'.repeat(3 - vTier)}
+                                      </span>
+                                      {commander.carryingKind && (
+                                        <span className="rounded bg-emerald-500/25 px-1 py-0.5 text-[9px] text-emerald-200 inline-flex items-center gap-0.5 font-mono-num">
+                                          <ResourceIcon kind={carryLabels[commander.carryingKind].icon} size={10} />
+                                          {commander.carryingCount ?? 1}/{ALLY_CARRY_RETURN_THRESHOLD}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="text-[10px] text-stone-300 font-mono-num">
+                                      {SQUAD_CLASS_LABELS[commander.role]} · Ур.{commander.level}/{cmdMaxLvl} ·{' '}
+                                      {(commander.reviveTimer ?? 0) > 0 ? (
+                                        <span className="text-rose-300 font-bold">{commander.reviveTimer}с</span>
+                                      ) : (
+                                        <span className="text-emerald-300">
+                                          HP {Math.round(commander.hp)}/{Math.round(commander.maxHp)}
+                                        </span>
+                                      )}
+                                    </div>
                                   </div>
+                                </div>
+
+                                {upCost ? (
+                                  <button
+                                    type="button"
+                                    data-testid="upgrade-commander-btn"
+                                    disabled={!canUpgrade}
+                                    onClick={() => onUpgradeAlly(commander.id)}
+                                    className={`rounded-lg px-2.5 py-1 text-[10px] font-bold inline-flex items-center gap-1.5 font-mono-num ${
+                                      canUpgrade
+                                        ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 cursor-pointer'
+                                        : 'bg-white/10 text-stone-400 cursor-not-allowed'
+                                    }`}
+                                  >
+                                    <span>↑ Ур.{commander.level + 1}</span>
+                                    <span className="inline-flex items-center gap-0.5"><Dna className="w-3 h-3" />{upCost.dna}</span>
+                                    <span className="inline-flex items-center gap-0.5"><ResourceIcon kind="wood" size={11} />{upCost.wood}</span>
+                                    {upCost.stone > 0 && (
+                                      <span className="inline-flex items-center gap-0.5"><ResourceIcon kind="stone" size={11} />{upCost.stone}</span>
+                                    )}
+                                    {upCost.ore > 0 && (
+                                      <span className="inline-flex items-center gap-0.5"><ResourceIcon kind="ore" size={11} />{upCost.ore}</span>
+                                    )}
+                                  </button>
+                                ) : (
+                                  <span className="text-[10px] font-bold text-amber-300">Макс. ★★★</span>
                                 )}
                               </div>
-                              {upCost ? (
-                                <button
-                                  type="button"
-                                  data-testid={`upgrade-ally-${m.id}`}
-                                  disabled={!canUpgrade}
-                                  onClick={() => onUpgradeAlly(m.id)}
-                                  className={`w-full rounded px-2 py-0.5 text-[9px] font-bold ${
-                                    canUpgrade
-                                      ? 'bg-teal-400/90 hover:bg-teal-300 text-slate-950 cursor-pointer'
-                                      : 'bg-white/10 text-stone-500 cursor-not-allowed'
-                                  }`}
-                                >
-                                  → ур.{m.level + 1} ({upCost.dna} ДНК · {upCost.wood} дер.
-                                  {upCost.stone > 0 ? ` · ${upCost.stone} кам.` : ''}
-                                  {upCost.ore > 0 ? ` · ${upCost.ore} руды` : ''})
-                                </button>
-                              ) : (
-                                <div className="text-[9px] text-amber-300 font-semibold text-center">
-                                  Макс. ур. {regMaxLvl}/{regMaxLvl} ★★★
-                                </div>
-                              )}
+
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {COMMANDER_COLOR_SWATCHES.map((hex) => {
+                                  const selected = (commander.customColor || '#f59e0b').toLowerCase() === hex.toLowerCase();
+                                  return (
+                                    <button
+                                      key={hex}
+                                      type="button"
+                                      data-testid={`commander-color-${hex.slice(1)}`}
+                                      aria-label={`Цвет ${hex}`}
+                                      onClick={() => onSetCommanderColor(hex)}
+                                      className={`w-4 h-4 rounded-full cursor-pointer transition ${
+                                        selected ? 'ring-2 ring-white scale-110' : 'opacity-80 hover:opacity-100'
+                                      }`}
+                                      style={{ backgroundColor: hex }}
+                                    />
+                                  );
+                                })}
+                              </div>
                             </div>
                           );
-                        })}
-                      </div>
-                    )}
-                  </>
-                );
-              })()}
+                        })()}
+
+                        {/* Regular Squad Members */}
+                        {regularAllies.length > 0 && (
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                            {regularAllies.map((m) => {
+                              const regMaxLvl = getAllyMaxLevel(false);
+                              const upCost = getAllyLevelUpgradeCost(m.level, false);
+                              const vTier = getAllyVisualTier(m.level, m.upgradeTier ?? 0);
+                              const canUpgrade = Boolean(
+                                upCost &&
+                                  hud.dnaPoints >= upCost.dna &&
+                                  hud.campResources.wood >= upCost.wood &&
+                                  hud.campResources.stone >= upCost.stone &&
+                                  hud.campResources.ore >= upCost.ore
+                              );
+                              return (
+                                <div
+                                  key={m.id}
+                                  className="rounded-lg bg-black/25 border border-white/10 p-2 text-[10px] flex flex-col justify-between gap-1.5"
+                                >
+                                  <div>
+                                    <div className="flex items-center justify-between gap-1">
+                                      <span className="font-bold text-stone-100 truncate">{m.name}</span>
+                                      <span className="text-[9px] text-amber-300 shrink-0">
+                                        {'★'.repeat(vTier)}{'☆'.repeat(3 - vTier)}
+                                      </span>
+                                    </div>
+                                    <div className="text-teal-300 text-[9px]">
+                                      {SQUAD_CLASS_LABELS[m.role]} · Ур.{m.level}/{regMaxLvl}
+                                    </div>
+                                    <div className="text-emerald-300/90 text-[9px] font-mono-num">
+                                      HP {Math.round(m.hp)}/{Math.round(m.maxHp)}
+                                    </div>
+                                  </div>
+                                  {upCost ? (
+                                    <button
+                                      type="button"
+                                      data-testid={`upgrade-ally-${m.id}`}
+                                      disabled={!canUpgrade}
+                                      onClick={() => onUpgradeAlly(m.id)}
+                                      className={`w-full rounded px-1.5 py-1 text-[9px] font-bold flex items-center justify-center gap-1 font-mono-num ${
+                                        canUpgrade
+                                          ? 'bg-teal-400/90 hover:bg-teal-300 text-slate-950 cursor-pointer'
+                                          : 'bg-white/10 text-stone-500 cursor-not-allowed'
+                                      }`}
+                                    >
+                                      <span>↑{m.level + 1}</span>
+                                      <span className="inline-flex items-center gap-0.5"><Dna className="w-2.5 h-2.5" />{upCost.dna}</span>
+                                      <span className="inline-flex items-center gap-0.5"><ResourceIcon kind="wood" size={10} />{upCost.wood}</span>
+                                    </button>
+                                  ) : (
+                                    <div className="text-[9px] text-amber-300 font-semibold text-center">Макс. ★★★</div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
+                </div>
+              )}
             </div>
 
-            <div className="flex justify-end gap-2">
+            {/* Compact Footer */}
+            <div className="flex items-center justify-end gap-2 px-4 py-2.5 border-t border-white/10 bg-[#0a1d22]">
               <button
                 type="button"
                 onClick={onSleep}
-                className="rounded-xl bg-indigo-500/25 hover:bg-indigo-500/40 px-4 py-2 text-xs font-semibold text-indigo-100 cursor-pointer"
+                className="flex items-center gap-1.5 rounded-xl bg-indigo-500/25 hover:bg-indigo-500/40 px-3.5 py-1.5 text-xs font-semibold text-indigo-100 cursor-pointer"
               >
-                Отдохнуть (R)
+                <Moon className="w-3.5 h-3.5" />
+                <span>Сон [R]</span>
               </button>
               <button
                 type="button"
@@ -3117,9 +3287,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   onOpenCampModal(false);
                   onOpenEditor();
                 }}
-                className="rounded-xl bg-teal-500 hover:bg-teal-400 px-4 py-2 text-xs font-bold text-slate-950 cursor-pointer"
+                className="flex items-center gap-1.5 rounded-xl bg-teal-500 hover:bg-teal-400 px-3.5 py-1.5 text-xs font-bold text-slate-950 cursor-pointer"
               >
-                Редактор существа
+                <Dna className="w-3.5 h-3.5" />
+                <span>Редактор [T]</span>
               </button>
             </div>
           </div>
@@ -3551,90 +3722,188 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
       {/* PAUSE / ONLINE MENU OVERLAY */}
       {gameState === 'paused' && (
-        <div className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-[#061317]/75 px-3">
-          <div className="w-full max-w-sm rounded-2xl bg-[#0e262c] border border-white/15 p-5 text-stone-100 shadow-2xl">
-            <div className="flex items-center justify-between gap-2 mb-1">
-              <h2 className="font-display text-2xl font-bold">{hud.coopRoom ? 'Меню' : 'Пауза'}</h2>
-              {hud.coopRoom && (
-                <span
-                  data-testid="coop-no-pause-badge"
-                  className="rounded-lg bg-sky-500/20 border border-sky-400/40 px-2 py-0.5 text-[10px] font-bold text-sky-200"
-                >
-                  Онлайн · без паузы
-                </span>
-              )}
-            </div>
-            <p className="text-[11px] text-stone-300 mb-4">
-              {hud.coopRoom
-                ? 'В сетевой игре мир и время продолжают идти в реальном времени.'
-                : 'Мышь — обзор и прицел · ЛКМ — меч/удар · ПКМ+ЛКМ — стрельба · B — вид сверху · V — транспорт · M — карта'}
-            </p>
-            <div className="flex flex-col gap-2">
-              <button
-                type="button"
-                onClick={onResume}
-                className="flex items-center justify-center gap-2 rounded-xl bg-amber-400 py-2.5 text-sm font-bold text-slate-950 hover:bg-amber-300 cursor-pointer"
-              >
-                <Play className="w-4 h-4 fill-slate-950" /> Продолжить
-              </button>
-              <button
-                type="button"
-                onClick={onOpenEditor}
-                className="flex items-center justify-center gap-2 rounded-xl bg-teal-500/20 border border-teal-400/35 py-2 text-sm font-semibold text-teal-200 hover:bg-teal-500/30 cursor-pointer"
-              >
-                Редактор существа
-              </button>
-              <button
-                type="button"
-                onClick={onOpenCoopModal}
-                className="flex items-center justify-center gap-2 rounded-xl bg-sky-500/20 border border-sky-400/35 py-2 text-xs font-semibold text-sky-200 hover:bg-sky-500/30 cursor-pointer"
-              >
-                <Users className="w-4 h-4" /> Онлайн кооператив (Комната)
-              </button>
-              {onToggleAutoAim && (
+        <div className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-[#061317]/78 px-3">
+          {pauseHelpOpen ? (
+            <div
+              data-testid="pause-help-panel"
+              className="w-full max-w-lg max-h-[86vh] overflow-y-auto rounded-2xl bg-[#0e262c] border border-white/15 p-5 text-stone-100 shadow-2xl space-y-3"
+            >
+              <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
+                <h2 className="font-display text-lg font-bold flex items-center gap-2">
+                  <HelpCircle className="w-5 h-5 text-amber-300" />
+                  <span>Подсказка · Управление</span>
+                </h2>
                 <button
                   type="button"
-                  data-testid="pause-auto-aim-toggle-btn"
-                  onClick={onToggleAutoAim}
+                  data-testid="pause-help-back-btn"
+                  onClick={() => setPauseHelpOpen(false)}
+                  className="rounded-lg bg-white/10 hover:bg-white/20 px-2.5 py-1 text-xs font-semibold text-stone-100 cursor-pointer"
+                >
+                  ← Назад
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[11px]">
+                {[
+                  {
+                    group: 'Движение',
+                    rows: [
+                      ['WASD', 'Движение'],
+                      ['Shift', 'Бег / ускорение'],
+                      ['Space', 'Прыжок / взлёт'],
+                      ['Ctrl', 'Нырнуть / спуск'],
+                      ['B', 'Вид сверху'],
+                    ],
+                  },
+                  {
+                    group: 'Бой и защита',
+                    rows: [
+                      ['ЛКМ / F', 'Ближний удар'],
+                      ['ПКМ + ЛКМ / Q', 'Прицел и выстрел'],
+                      ['X', 'Защита (неуязвимость 1с · КД 6с)'],
+                      ['Tab', 'Смена ближнего оружия'],
+                    ],
+                  },
+                  {
+                    group: 'Выживание и мир',
+                    rows: [
+                      ['E', 'Лагерь / добыча / действие'],
+                      ['T', 'Редактор существа'],
+                      ['C', 'Поесть (лечение)'],
+                      ['R', 'Сон / отдых'],
+                      ['V', 'Выбор транспорта'],
+                      ['M', 'Карта мира'],
+                    ],
+                  },
+                  {
+                    group: 'Отряд и меню',
+                    rows: [
+                      ['1 – 5', 'За мной / Атака / Сбор / Стоп / Лечиться'],
+                      ['6 / 7 / 8', 'Строй / Мечи-стрелы / Таран'],
+                      ['F1 – F3', 'Метки: Цель / Защита / Штурм'],
+                      ['Alt', 'Показать / скрыть курсор'],
+                      ['Esc / P', 'Пауза'],
+                    ],
+                  },
+                ].map((sec) => (
+                  <div key={sec.group} className="rounded-xl bg-white/5 border border-white/10 p-2.5 space-y-1.5">
+                    <div className="text-[11px] font-bold text-amber-300">{sec.group}</div>
+                    <div className="space-y-1">
+                      {sec.rows.map(([keyLabel, desc]) => (
+                        <div key={keyLabel} className="flex items-center justify-between gap-2 text-[10px]">
+                          <kbd className="rounded bg-black/45 border border-white/15 px-1.5 py-0.5 font-mono-num font-bold text-teal-200 shrink-0">
+                            {keyLabel}
+                          </kbd>
+                          <span className="text-stone-200 text-right">{desc}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="w-full max-w-sm rounded-2xl bg-[#0e262c] border border-white/15 p-5 text-stone-100 shadow-2xl">
+              <div className="flex items-center justify-between gap-2 mb-3">
+                <h2 className="font-display text-2xl font-bold">{hud.coopRoom ? 'Меню' : 'Пауза'}</h2>
+                {hud.coopRoom && (
+                  <span
+                    data-testid="coop-no-pause-badge"
+                    className="rounded-lg bg-sky-500/20 border border-sky-400/40 px-2 py-0.5 text-[10px] font-bold text-sky-200"
+                  >
+                    Онлайн · без паузы
+                  </span>
+                )}
+              </div>
+              {hud.coopRoom && (
+                <p className="text-[11px] text-stone-300 mb-3">
+                  В сетевой игре мир идёт в реальном времени.
+                </p>
+              )}
+              <div className="flex flex-col gap-2">
+                <button
+                  type="button"
+                  onClick={onResume}
+                  className="flex items-center justify-center gap-2 rounded-xl bg-amber-400 py-2.5 text-sm font-bold text-slate-950 hover:bg-amber-300 cursor-pointer"
+                >
+                  <Play className="w-4 h-4 fill-slate-950" /> Продолжить
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenEditor}
+                  className="flex items-center justify-center gap-2 rounded-xl bg-teal-500/20 border border-teal-400/35 py-2 text-sm font-semibold text-teal-200 hover:bg-teal-500/30 cursor-pointer"
+                >
+                  <Dna className="w-4 h-4" /> Редактор существа [T]
+                </button>
+                <button
+                  type="button"
+                  data-testid="pause-help-btn"
+                  onClick={() => setPauseHelpOpen(true)}
+                  className="flex items-center justify-center gap-2 rounded-xl bg-amber-500/18 border border-amber-400/40 py-2 text-xs font-semibold text-amber-100 hover:bg-amber-500/28 cursor-pointer"
+                >
+                  <HelpCircle className="w-4 h-4 text-amber-300" /> Подсказка (все кнопки)
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenCoopModal}
+                  className="flex items-center justify-center gap-2 rounded-xl bg-sky-500/20 border border-sky-400/35 py-2 text-xs font-semibold text-sky-200 hover:bg-sky-500/30 cursor-pointer"
+                >
+                  <Users className="w-4 h-4" /> Онлайн кооператив
+                </button>
+                {onToggleAutoAim && (
+                  <button
+                    type="button"
+                    data-testid="pause-auto-aim-toggle-btn"
+                    onClick={onToggleAutoAim}
+                    className={`flex items-center justify-center gap-2 rounded-xl border py-2 text-xs font-semibold cursor-pointer transition ${
+                      autoAimEnabled
+                        ? 'bg-emerald-500/18 border-emerald-400/40 text-emerald-200 hover:bg-emerald-500/28'
+                        : 'bg-sky-500/25 border-sky-400/55 text-sky-100 hover:bg-sky-500/35'
+                    }`}
+                  >
+                    <Crosshair className="w-4 h-4" />
+                    {autoAimEnabled ? 'Автонаведение: ВКЛ' : 'Ручной прицел'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-testid="pause-graphics-btn"
+                  onClick={() => setGraphicsOpen(true)}
+                  className="flex items-center justify-center gap-2 rounded-xl bg-teal-500/20 border border-teal-400/40 py-2 text-xs font-semibold text-teal-100 hover:bg-teal-500/30 cursor-pointer"
+                >
+                  <Sliders className="w-4 h-4 text-amber-300" />
+                  Графика ({graphicsPresetShortLabel})
+                </button>
+                <button
+                  type="button"
+                  data-testid="pause-touch-controls-toggle-btn"
+                  onClick={toggleTouchControls}
                   className={`flex items-center justify-center gap-2 rounded-xl border py-2 text-xs font-semibold cursor-pointer transition ${
-                    autoAimEnabled
-                      ? 'bg-emerald-500/18 border-emerald-400/40 text-emerald-200 hover:bg-emerald-500/28'
-                      : 'bg-sky-500/25 border-sky-400/55 text-sky-100 hover:bg-sky-500/35'
+                    touchControlsEnabled
+                      ? 'bg-amber-400/20 border-amber-400/50 text-amber-200 hover:bg-amber-400/30'
+                      : 'bg-white/8 border-white/15 text-stone-200 hover:bg-white/15'
                   }`}
                 >
-                  <Crosshair className="w-4 h-4" />
-                  {autoAimEnabled ? 'Автонаведение стрельбы: ВКЛ' : 'Ручной прицел (без автонаведения)'}
+                  <Smartphone className="w-4 h-4 text-amber-300" />
+                  Сенсорное управление: {touchControlsEnabled ? 'ВКЛ' : 'ВЫКЛ'}
                 </button>
-              )}
-              <button
-                type="button"
-                data-testid="pause-touch-controls-toggle-btn"
-                onClick={toggleTouchControls}
-                className={`flex items-center justify-center gap-2 rounded-xl border py-2 text-xs font-semibold cursor-pointer transition ${
-                  touchControlsEnabled
-                    ? 'bg-amber-400/20 border-amber-400/50 text-amber-200 hover:bg-amber-400/30'
-                    : 'bg-white/8 border-white/15 text-stone-200 hover:bg-white/15'
-                }`}
-              >
-                <Smartphone className="w-4 h-4 text-amber-300" />
-                Сенсорное управление: {touchControlsEnabled ? 'ВКЛ' : 'ВЫКЛ'}
-              </button>
-              <button
-                type="button"
-                onClick={onExportJson}
-                className="flex items-center justify-center gap-2 rounded-xl bg-white/10 py-2 text-xs font-semibold hover:bg-white/15 cursor-pointer"
-              >
-                <Download className="w-4 h-4" /> Экспорт ДНК (JSON)
-              </button>
-              <button
-                type="button"
-                onClick={onBackToMenu}
-                className="rounded-xl bg-white/5 py-2 text-xs text-stone-300 hover:bg-white/10 cursor-pointer"
-              >
-                Главное меню
-              </button>
+                <button
+                  type="button"
+                  onClick={onExportJson}
+                  className="flex items-center justify-center gap-2 rounded-xl bg-white/10 py-2 text-xs font-semibold hover:bg-white/15 cursor-pointer"
+                >
+                  <Download className="w-4 h-4" /> Экспорт ДНК (JSON)
+                </button>
+                <button
+                  type="button"
+                  onClick={onBackToMenu}
+                  className="rounded-xl bg-white/5 py-2 text-xs text-stone-300 hover:bg-white/10 cursor-pointer"
+                >
+                  Главное меню
+                </button>
+              </div>
             </div>
-          </div>
+          )}
         </div>
       )}
 
@@ -3667,6 +3936,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           </div>
         </div>
       )}
+      <GraphicsSettingsModal
+        open={graphicsOpen}
+        settings={activeGraphicsSettings}
+        onChange={handleGraphicsChange}
+        onClose={() => setGraphicsOpen(false)}
+      />
     </div>
   );
 };

@@ -69,6 +69,7 @@ export interface WorldPropsBundle {
   markResourceCollected: (node: ResourceNode) => void;
   updateFish: (dt: number, elapsed: number, playerPos?: THREE.Vector3, visionRange?: number) => void;
   updateFlora: (dt: number) => void;
+  setDecorVisible: (visible: boolean) => void;
   dispose: () => void;
 }
 
@@ -565,6 +566,7 @@ export function buildWorldProps(opts?: { compact?: boolean; includeStaticNest?: 
   const reedMat = new THREE.MeshStandardMaterial({ color: '#3f7d2f', roughness: 0.85 });
   const lakeRimStoneMat = new THREE.MeshStandardMaterial({ color: '#8a857b', roughness: 0.92 });
   const lakeDisposables: THREE.BufferGeometry[] = [];
+  const decorObjects: THREE.Object3D[] = [rockInst];
   const lakeFishTotal = compact ? 0 : MINI_LAKES.reduce((acc, l) => acc + l.fishCount, 0);
 
   if (!compact) {
@@ -595,12 +597,14 @@ export function buildWorldProps(opts?: { compact?: boolean; includeStaticNest?: 
           rock.scale.set(1.15, 0.58, 0.95);
           rock.rotation.y = ang;
           group.add(rock);
+          decorObjects.push(rock);
         } else {
           for (let k = -1; k <= 1; k++) {
             const reed = new THREE.Mesh(reedGeo, reedMat);
             reed.position.set(rx + k * 0.22, ry + 0.55, rz + (k === 0 ? 0.15 : -0.1));
             reed.rotation.z = k * 0.14;
             group.add(reed);
+            decorObjects.push(reed);
           }
         }
       }
@@ -920,6 +924,12 @@ export function buildWorldProps(opts?: { compact?: boolean; includeStaticNest?: 
     for (const lg of lakeDisposables) lg.dispose();
   };
 
+  const setDecorVisible = (visible: boolean) => {
+    for (const obj of decorObjects) {
+      obj.visible = visible;
+    }
+  };
+
   return {
     group,
     fruitNodes,
@@ -933,6 +943,7 @@ export function buildWorldProps(opts?: { compact?: boolean; includeStaticNest?: 
     markResourceCollected,
     updateFish,
     updateFlora,
+    setDecorVisible,
     dispose,
   };
 }

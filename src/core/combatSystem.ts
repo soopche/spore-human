@@ -375,10 +375,68 @@ export interface GuardDamageResult {
   staminaCost: number;
 }
 
+export const GUARD_INVULN_DURATION_SEC = 1.0;
+export const GUARD_COOLDOWN_SEC = 6.0;
+
+export interface GuardShieldState {
+  activeRemainingSec: number;
+  cooldownRemainingSec: number;
+}
+
+export function createGuardShieldState(): GuardShieldState {
+  return { activeRemainingSec: 0, cooldownRemainingSec: 0 };
+}
+
+export function isGuardShieldActive(shield: GuardShieldState): boolean {
+  return shield.activeRemainingSec > 0;
+}
+
+export function activateGuardShield(shield: GuardShieldState): {
+  state: GuardShieldState;
+  activated: boolean;
+} {
+  if (shield.activeRemainingSec > 0 || shield.cooldownRemainingSec > 0) {
+    return { state: shield, activated: false };
+  }
+  return {
+    state: {
+      activeRemainingSec: GUARD_INVULN_DURATION_SEC,
+      cooldownRemainingSec: 0,
+    },
+    activated: true,
+  };
+}
+
+export function tickGuardShield(shield: GuardShieldState, dt: number): GuardShieldState {
+  const safeDt = Math.max(0, dt);
+  if (safeDt === 0) return shield;
+  if (shield.activeRemainingSec > 0) {
+    const nextActive = shield.activeRemainingSec - safeDt;
+    if (nextActive > 0) {
+      return {
+        activeRemainingSec: nextActive,
+        cooldownRemainingSec: shield.cooldownRemainingSec,
+      };
+    }
+    const overflow = Math.max(0, -nextActive);
+    return {
+      activeRemainingSec: 0,
+      cooldownRemainingSec: Math.max(0, GUARD_COOLDOWN_SEC - overflow),
+    };
+  }
+  if (shield.cooldownRemainingSec > 0) {
+    return {
+      activeRemainingSec: 0,
+      cooldownRemainingSec: Math.max(0, shield.cooldownRemainingSec - safeDt),
+    };
+  }
+  return shield;
+}
+
 /**
- * Pure incoming damage calculation with active Guard / Shield stance (hold X):
- * - Reduces BOTH melee/boss hits AND ranged projectiles by 50% (half damage).
- * - Requires at least 4 stamina to hold the guard; drains stamina per blocked hit.
+ * Pure incoming damage calculation with active Guard / Shield burst (press X):
+ * - Grants 1.0s of FULL INVULNERABILITY (0 incoming damage from melee, ranged, and boss attacks).
+ * - Goes on a 6.0s cooldown after the invulnerability window ends.
  */
 export function computeGuardedIncomingDamage(
   rawDamage: number,
@@ -393,12 +451,11 @@ export function computeGuardedIncomingDamage(
     2,
     Math.round(rawDamage * Math.max(0.28, 1 - Math.max(0, opts.blockReduction)))
   );
-  if (opts.isGuarding && opts.currentStamina >= 4) {
-    const staminaCost = opts.attackKind === 'ranged' ? 5 : opts.attackKind === 'boss' ? 8 : 6;
+  if (opts.isGuarding) {
     return {
-      finalDamage: Math.max(1, Math.round(mitigated * 0.5)),
+      finalDamage: 0,
       blocked: true,
-      staminaCost,
+      staminaCost: 0,
     };
   }
   return {

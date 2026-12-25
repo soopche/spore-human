@@ -28,10 +28,19 @@ export default defineConfig(() => {
         },
       },
     ],
-    // Pre-bundle pre-installed React hook libraries at boot so lazy discovery
-    // with HMR disabled cannot split React across mismatched .vite/deps hashes.
+    // Pre-bundle all runtime libraries at boot so lazy discovery
+    // with HMR disabled cannot split React or trigger 504 outdated dep errors.
     optimizeDeps: {
-      include: ['react', 'react-dom', 'react-dom/client', 'lucide-react'],
+      include: [
+        'react',
+        'react-dom',
+        'react-dom/client',
+        'lucide-react',
+        'three',
+        'three/addons/controls/OrbitControls.js',
+        'three/addons/environments/RoomEnvironment.js',
+        'mqtt',
+      ],
     },
     resolve: {
       dedupe: ['react', 'react-dom'],
@@ -40,6 +49,10 @@ export default defineConfig(() => {
       },
     },
     server: {
+      // Allow AI Studio preview proxy hosts (ais-dev-*.run.app / ais-pre-*.run.app)
+      allowedHosts: true as const,
+      // Reflect requesting Origin (required by Vite 8 behind HTTPS preview proxies)
+      cors: { origin: true, credentials: true },
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',

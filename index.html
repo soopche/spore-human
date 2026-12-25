@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ru">
+<html lang="ru" style="background-color:#0e2629;color:#f5f5f4;margin:0;padding:0;width:100%;height:100%;overflow:hidden;">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -18,12 +18,265 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
+      id="evo-google-fonts"
       href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap"
       rel="stylesheet"
+      media="print"
     />
+    <noscript>
+      <link
+        href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap"
+        rel="stylesheet"
+      />
+    </noscript>
+    <style>
+      @keyframes evo-spin {
+        to { transform: rotate(360deg); }
+      }
+      #evo-boot-splash {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        padding: 24px;
+        background: radial-gradient(circle at 60% 35%, #16464d 0%, #0e2629 65%, #071619 100%);
+        color: #f5f5f4;
+        font-family: system-ui, -apple-system, sans-serif;
+        text-align: center;
+      }
+      #evo-boot-spinner {
+        width: 36px;
+        height: 36px;
+        border-radius: 999px;
+        border: 3px solid rgba(255, 255, 255, 0.16);
+        border-top-color: #f59e0b;
+        animation: evo-spin 0.85s linear infinite;
+      }
+      #evo-boot-error {
+        display: none;
+        max-width: 560px;
+        width: 100%;
+        padding: 16px;
+        border-radius: 14px;
+        background: rgba(127, 29, 29, 0.35);
+        border: 1px solid rgba(252, 165, 165, 0.45);
+        color: #fecaca;
+        font-size: 12px;
+        line-height: 1.5;
+        text-align: left;
+        white-space: pre-wrap;
+        word-break: break-word;
+        max-height: 220px;
+        overflow: auto;
+      }
+      #evo-boot-actions {
+        display: none;
+        gap: 10px;
+        flex-wrap: wrap;
+        justify-content: center;
+      }
+      .evo-boot-btn {
+        padding: 8px 16px;
+        border-radius: 10px;
+        border: 1px solid rgba(255, 255, 255, 0.2);
+        background: #f59e0b;
+        color: #0f172a;
+        font-weight: 700;
+        font-size: 13px;
+        cursor: pointer;
+      }
+      .evo-boot-btn.secondary {
+        background: rgba(255, 255, 255, 0.1);
+        color: #f5f5f4;
+      }
+    </style>
+    <script>
+      (function () {
+        var retriedSrcs = {};
+        var lastDetail = '';
+        var pendingFailure = null;
+
+        function renderFailure(title, detail) {
+          if (window.__EVO_APP_MOUNTED__) return;
+          lastDetail = title + '\n' + (detail || '');
+          var spinner = document.getElementById('evo-boot-spinner');
+          var status = document.getElementById('evo-boot-status');
+          var errBox = document.getElementById('evo-boot-error');
+          var actions = document.getElementById('evo-boot-actions');
+          if (!status || !errBox) {
+            pendingFailure = { title: title, detail: detail };
+            return;
+          }
+          if (spinner) spinner.style.display = 'none';
+          status.textContent = title;
+          errBox.style.display = 'block';
+          errBox.textContent = detail || 'Неизвестная ошибка загрузки.';
+          if (actions) actions.style.display = 'flex';
+        }
+
+        function probeAndReportScriptFailure(src, importErr) {
+          var lines = [];
+          lines.push('URL: ' + src);
+          if (importErr) {
+            lines.push('Import error: ' + (importErr.message || String(importErr)));
+          }
+          if (typeof fetch !== 'function') {
+            renderFailure('Не удалось загрузить модуль игры', lines.join('\n'));
+            return;
+          }
+          fetch(src, { credentials: 'include', cache: 'no-store' })
+            .then(function (res) {
+              var ct = res.headers.get('content-type') || 'none';
+              lines.push('HTTP: ' + res.status + ' ' + res.statusText + ' (redirected=' + res.redirected + ')');
+              lines.push('Content-Type: ' + ct);
+              if (res.url && res.url !== src) {
+                lines.push('Final URL: ' + res.url);
+              }
+              return res.text().then(function (txt) {
+                lines.push('Bytes: ' + txt.length);
+                if (!res.ok || ct.indexOf('javascript') === -1) {
+                  lines.push('Preview: ' + txt.slice(0, 180).replace(/\s+/g, ' '));
+                }
+                renderFailure('Не удалось загрузить модуль игры', lines.join('\n'));
+              });
+            })
+            .catch(function (fetchErr) {
+              lines.push('Fetch error: ' + (fetchErr && fetchErr.message ? fetchErr.message : String(fetchErr)));
+              renderFailure('Не удалось загрузить модуль игры', lines.join('\n'));
+            });
+        }
+
+        function handleModuleScriptError(src) {
+          if (window.__EVO_APP_MOUNTED__) return;
+          if (!src || src.indexOf('@vite/client') !== -1 || src.indexOf('_aistudio-iframe') !== -1) return;
+          if (retriedSrcs[src]) return;
+          retriedSrcs[src] = true;
+
+          var status = document.getElementById('evo-boot-status');
+          if (status) status.textContent = 'Повторная загрузка модуля игры…';
+
+          var sep = src.indexOf('?') === -1 ? '?' : '&';
+          var retryUrl = src + sep + 'retry=' + Date.now();
+          setTimeout(function () {
+            if (window.__EVO_APP_MOUNTED__) return;
+            try {
+              var dynamicImport = new Function('u', 'return import(u)');
+              dynamicImport(retryUrl).catch(function (err) {
+                probeAndReportScriptFailure(src, err);
+              });
+            } catch (err) {
+              probeAndReportScriptFailure(src, err);
+            }
+          }, 350);
+        }
+
+        window.__EVO_BOOT_FAIL__ = renderFailure;
+
+        window.addEventListener('error', function (ev) {
+          if (window.__EVO_APP_MOUNTED__) return;
+          var target = ev && ev.target;
+          if (target && target !== window && target.tagName === 'SCRIPT') {
+            handleModuleScriptError(target.src || target.getAttribute('src') || '');
+            return;
+          }
+          var msg = (ev && ev.message) || '';
+          var file = (ev && ev.filename) || '';
+          if (!msg && !file) return;
+          if (file.indexOf('@vite/client') !== -1 || msg.indexOf('WebSocket') !== -1) return;
+          if (file) msg += ' (' + file + ':' + ev.lineno + ')';
+          renderFailure('Не удалось запустить игру', msg);
+        }, true);
+
+        window.addEventListener('unhandledrejection', function (ev) {
+          if (window.__EVO_APP_MOUNTED__) return;
+          var reason = ev && ev.reason ? (ev.reason.stack || ev.reason.message || String(ev.reason)) : 'Ошибка промиса';
+          if (reason.indexOf('@vite/client') !== -1 || reason.indexOf('WebSocket closed without opened') !== -1) return;
+          renderFailure('Ошибка инициализации игры', reason);
+        });
+
+        document.addEventListener('DOMContentLoaded', function () {
+          var fontLink = document.getElementById('evo-google-fonts');
+          if (fontLink) {
+            fontLink.addEventListener('load', function () {
+              fontLink.media = 'all';
+            });
+            setTimeout(function () {
+              if (fontLink.media !== 'all') fontLink.media = 'all';
+            }, 1500);
+          }
+
+          var reloadBtn = document.getElementById('evo-boot-reload');
+          if (reloadBtn) {
+            reloadBtn.addEventListener('click', function () {
+              window.location.reload();
+            });
+          }
+          var resetBtn = document.getElementById('evo-boot-reset');
+          if (resetBtn) {
+            resetBtn.addEventListener('click', function () {
+              try { localStorage.clear(); } catch (e) {}
+              try { sessionStorage.clear(); } catch (e) {}
+              window.location.reload();
+            });
+          }
+          var copyBtn = document.getElementById('evo-boot-copy');
+          if (copyBtn) {
+            copyBtn.addEventListener('click', function () {
+              if (navigator.clipboard && lastDetail) {
+                navigator.clipboard.writeText(lastDetail).then(function () {
+                  copyBtn.textContent = 'Скопировано';
+                }).catch(function () {});
+              }
+            });
+          }
+
+          if (pendingFailure && !window.__EVO_APP_MOUNTED__) {
+            renderFailure(pendingFailure.title, pendingFailure.detail);
+            pendingFailure = null;
+          }
+
+          setTimeout(function () {
+            if (!window.__EVO_APP_MOUNTED__) {
+              var scripts = document.querySelectorAll('script[type="module"]');
+              var mainSrc = scripts.length ? (scripts[0].src || scripts[0].getAttribute('src') || '') : '';
+              if (mainSrc && !retriedSrcs[mainSrc]) {
+                probeAndReportScriptFailure(mainSrc, new Error('Timeout 20s waiting for app mount'));
+              } else {
+                renderFailure(
+                  'Загрузка модулей занимает слишком много времени',
+                  lastDetail || 'Модуль игры не завершился за 20 секунд. Нажмите «Перезагрузить».'
+                );
+              }
+            }
+          }, 20000);
+        });
+      })();
+    </script>
   </head>
-  <body class="bg-[#0e2629] text-stone-100 antialiased selection:bg-amber-400/30 selection:text-amber-100 overflow-hidden">
-    <div id="root"></div>
+  <body
+    style="background-color:#0e2629;color:#f5f5f4;margin:0;padding:0;width:100%;height:100%;overflow:hidden;"
+    class="bg-[#0e2629] text-stone-100 antialiased selection:bg-amber-400/30 selection:text-amber-100 overflow-hidden"
+  >
+    <div id="root">
+      <div id="evo-boot-splash">
+        <div id="evo-boot-spinner" aria-hidden="true"></div>
+        <div style="font-size:20px;font-weight:800;letter-spacing:-0.02em;color:#fef3c7;">
+          Эволюция: Берег и Стая
+        </div>
+        <div id="evo-boot-status" style="font-size:13px;color:#cbd5e1;">
+          Загрузка 3D-мира и модулей игры…
+        </div>
+        <div id="evo-boot-error"></div>
+        <div id="evo-boot-actions">
+          <button type="button" class="evo-boot-btn" id="evo-boot-reload">Перезагрузить</button>
+          <button type="button" class="evo-boot-btn secondary" id="evo-boot-reset">Сбросить локальный кеш</button>
+          <button type="button" class="evo-boot-btn secondary" id="evo-boot-copy">Копировать ошибку</button>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

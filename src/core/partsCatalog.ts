@@ -6,7 +6,7 @@ export type AttachmentPoint = 'front' | 'mid' | 'rear' | 'top' | 'sides';
 
 export type DietType = 'carnivore' | 'herbivore' | 'omnivore';
 
-export type WingFlightType = 'none' | 'membrane' | 'feathered' | 'eagle' | 'dragon' | 'dragonfly';
+export type WingFlightType = 'none' | 'membrane' | 'feathered' | 'eagle' | 'dragon' | 'dragonfly' | 'jetpack';
 
 export type EyeVisionTrait =
   | 'primitive'
@@ -17,6 +17,31 @@ export type EyeVisionTrait =
   | 'eagle';
 
 export type BodyPosture = 'aquatic' | 'quadruped' | 'raptor' | 'arched' | 'upright';
+
+/** Minimum Era required to unlock each posture in the Creature Editor. Upright unlocks at Era 2. */
+export const POSTURE_MIN_ERA: Record<BodyPosture, EraIndex> = {
+  aquatic: 0,
+  quadruped: 0,
+  arched: 1,
+  raptor: 1,
+  upright: 2,
+};
+
+export function getMinEraForPosture(posture: BodyPosture): EraIndex {
+  return POSTURE_MIN_ERA[posture] ?? 0;
+}
+
+export function isPostureUnlockedForEra(posture: BodyPosture, eraIndex: EraIndex): boolean {
+  return eraIndex >= getMinEraForPosture(posture);
+}
+
+/**
+ * Era lock always applies to equipping a part, even if the player already won its blueprint from a boss drop!
+ * Boss drops unlock the part for free (saving DNA), while Era progression gates when it can be equipped.
+ */
+export function isPartEraLocked(part: Pick<PartDefinition, 'eraRequired'>, eraIndex: EraIndex): boolean {
+  return part.eraRequired !== undefined && eraIndex < part.eraRequired;
+}
 
 export interface BodyPoseConfig {
   /** Spine pitch offset in degrees (-30 = leaning down, 0 = posture default, +45 = reared up / upright). */
@@ -127,6 +152,7 @@ export interface PartDefinition {
     | 'eyes_owl'
     | 'eyes_hawk'
     | 'eyes_eagle_multi'
+    | 'eyes_human'
     | 'ears_none'
     | 'ears_cat_pointed'
     | 'ears_wolf_tall'
@@ -178,10 +204,13 @@ export interface PartDefinition {
     | 'tail_fish_fan'
     | 'tail_spiked'
     | 'tail_whip'
+    | 'tail_fluffy_plume'
+    | 'tail_scorpion_stinger'
     | 'special_gills'
     | 'special_shell'
     | 'special_horns'
-    | 'special_crest';
+    | 'special_crest'
+    | 'special_jetpack';
 }
 
 export interface EquippedPart {
@@ -227,7 +256,7 @@ export const SLOT_LABELS: Record<PartSlot, string> = {
   legs: 'Ноги',
   wings: 'Крылья и полёт',
   tail: 'Хвост',
-  special: 'Панцирь / Мозг',
+  special: 'Броня / Ранец / Мозг',
 };
 
 export const ATTACHMENT_LABELS: Record<AttachmentPoint, string> = {
@@ -268,8 +297,9 @@ export const PARTS_CATALOG: PartDefinition[] = [
     slot: 'body',
     name: 'Мощный торс (4 сегм.)',
     description: 'Тяжёлый удлинённый позвоночник: заметно повышает Телосложение и Здоровье.',
-    unlockedByDefault: true,
-    dnaCost: 0,
+    unlockedByDefault: false,
+    dnaCost: 70,
+    eraRequired: 1,
     symmetric: false,
     allowedAttachments: ['mid'],
     defaultAttachment: 'mid',
@@ -300,11 +330,11 @@ export const PARTS_CATALOG: PartDefinition[] = [
   {
     id: 'body_humanoid_upright',
     slot: 'body',
-    name: 'Прямоходящий торс (Эпоха 1+)',
+    name: 'Прямоходящий торс (Эпоха 2+)',
     description: 'Эволюция в сторону гуманоида: широкие плечи, прямая осанка, удобное владение луками и мечами.',
-    unlockedByDefault: true,
-    dnaCost: 0,
-    eraRequired: 1,
+    unlockedByDefault: false,
+    dnaCost: 120,
+    eraRequired: 2,
     symmetric: false,
     allowedAttachments: ['mid'],
     defaultAttachment: 'mid',
@@ -365,8 +395,8 @@ export const PARTS_CATALOG: PartDefinition[] = [
     slot: 'eyes',
     name: 'Боковые панорамные',
     description: 'Широкий обзор 48 м: предупреждают об атаках врагов сбоку и со спины.',
-    unlockedByDefault: true,
-    dnaCost: 0,
+    unlockedByDefault: false,
+    dnaCost: 60,
     symmetric: true,
     allowedAttachments: ['sides', 'front'],
     defaultAttachment: 'sides',
@@ -387,7 +417,8 @@ export const PARTS_CATALOG: PartDefinition[] = [
     name: 'Ночные совиные',
     description: 'Крупные светочувствительные глаза (55 м): полностью убирают ночную мглу.',
     unlockedByDefault: false,
-    dnaCost: 90,
+    dnaCost: 95,
+    eraRequired: 1,
     symmetric: true,
     allowedAttachments: ['front', 'top'],
     defaultAttachment: 'front',
@@ -403,12 +434,35 @@ export const PARTS_CATALOG: PartDefinition[] = [
     visualStyle: 'eyes_owl',
   },
   {
+    id: 'eyes_human',
+    slot: 'eyes',
+    name: 'Человеческие глаза',
+    description: 'Выразительные глаза с белой склерой, цветной радужкой, веками и бровями: высокий Интеллект и Лидерство.',
+    unlockedByDefault: false,
+    dnaCost: 130,
+    eraRequired: 2,
+    symmetric: true,
+    allowedAttachments: ['front', 'top'],
+    defaultAttachment: 'front',
+    defaultScale: 1.0,
+    minScale: 0.78,
+    maxScale: 1.35,
+    eyeTrait: 'predator',
+    nightVision: 0.62,
+    waterVision: 0.58,
+    aimAccuracy: 0.86,
+    modifiers: { intellect: 6, leadership: 4, visionRange: 72, rangedBase: 12 },
+    unlocksSkill: 'Разумный взгляд (+Лидерство, точность и мимика)',
+    visualStyle: 'eyes_human',
+  },
+  {
     id: 'eyes_predator_hawk',
     slot: 'eyes',
     name: 'Хищные фронтальные',
     description: 'Бинокулярный обзор 78 м: высокая точность бросков, длинная дуга прицела и подсветка целей.',
     unlockedByDefault: false,
     dnaCost: 155,
+    eraRequired: 2,
     symmetric: true,
     allowedAttachments: ['front', 'top'],
     defaultAttachment: 'front',
@@ -430,7 +484,7 @@ export const PARTS_CATALOG: PartDefinition[] = [
     description: 'Реликтовые многоглазые органы (130 м): минимальный туман, снайперский прицел и подсветка сквозь остров.',
     unlockedByDefault: false,
     dnaCost: 310,
-    eraRequired: 1,
+    eraRequired: 3,
     guardedByBossId: 'abyssal_leviathan',
     guardedByBossName: 'Глубинный Левиафан',
     symmetric: true,
@@ -472,8 +526,8 @@ export const PARTS_CATALOG: PartDefinition[] = [
     slot: 'mouth',
     name: 'Амфибийный рыбий рот',
     description: 'Всеядный рот с широким захватом: удобнее ловить рыбу на плаву, мягкий укус.',
-    unlockedByDefault: true,
-    dnaCost: 0,
+    unlockedByDefault: false,
+    dnaCost: 45,
     diet: 'omnivore',
     symmetric: false,
     allowedAttachments: ['front'],
@@ -507,8 +561,8 @@ export const PARTS_CATALOG: PartDefinition[] = [
     slot: 'mouth',
     name: 'Клыкастая пасть',
     description: 'Хищная диета: мощный укус и максимум энергии от мяса и пойманной рыбы.',
-    unlockedByDefault: true,
-    dnaCost: 0,
+    unlockedByDefault: false,
+    dnaCost: 55,
     diet: 'carnivore',
     symmetric: false,
     allowedAttachments: ['front'],
@@ -526,6 +580,7 @@ export const PARTS_CATALOG: PartDefinition[] = [
     description: 'Дальняя дистанция укуса и пробитие панцирей и брони врагов.',
     unlockedByDefault: false,
     dnaCost: 145,
+    eraRequired: 1,
     diet: 'carnivore',
     symmetric: false,
     allowedAttachments: ['front'],
@@ -544,7 +599,7 @@ export const PARTS_CATALOG: PartDefinition[] = [
     description: 'Развитый голосовой аппарат: сильный бонус к Интеллекту, Лидерству и дипломатии отряда.',
     unlockedByDefault: false,
     dnaCost: 220,
-    eraRequired: 1,
+    eraRequired: 2,
     diet: 'omnivore',
     symmetric: false,
     allowedAttachments: ['front'],
@@ -563,6 +618,7 @@ export const PARTS_CATALOG: PartDefinition[] = [
     description: 'Изогнутые ядовитые клыки и раздвоенный язык: высокий шанс кровотечения и пробитие брони.',
     unlockedByDefault: false,
     dnaCost: 115,
+    eraRequired: 1,
     diet: 'carnivore',
     symmetric: false,
     allowedAttachments: ['front'],
@@ -579,8 +635,8 @@ export const PARTS_CATALOG: PartDefinition[] = [
     slot: 'mouth',
     name: 'Бивни кабана',
     description: 'Мощная всеядная морда с загнутыми вверх бивнями: сокрушительное отбрасывание и сбор плодов.',
-    unlockedByDefault: true,
-    dnaCost: 0,
+    unlockedByDefault: false,
+    dnaCost: 70,
     diet: 'omnivore',
     symmetric: false,
     allowedAttachments: ['front'],
@@ -617,6 +673,7 @@ export const PARTS_CATALOG: PartDefinition[] = [
     description: 'Реликтовая челюсть высшего хищника морей: чудовищный укус, бронебойность и мощь в воде.',
     unlockedByDefault: false,
     dnaCost: 270,
+    eraRequired: 3,
     guardedByBossId: 'reef_megalodon',
     guardedByBossName: 'Древний Мегалодон',
     diet: 'carnivore',
@@ -671,8 +728,8 @@ export const PARTS_CATALOG: PartDefinition[] = [
     slot: 'ears',
     name: 'Волчьи стоячие уши',
     description: 'Высокие заострённые уши стайного зверя: усиливают Лидерство, обзор и реакцию в бою.',
-    unlockedByDefault: true,
-    dnaCost: 0,
+    unlockedByDefault: false,
+    dnaCost: 55,
     symmetric: true,
     allowedAttachments: ['top', 'sides'],
     defaultAttachment: 'top',
@@ -689,8 +746,8 @@ export const PARTS_CATALOG: PartDefinition[] = [
     slot: 'ears',
     name: 'Длинные заячьи уши',
     description: 'Высокие подвижные уши: отличное обнаружение врагов, прибавка к Ловкости и прыжкам.',
-    unlockedByDefault: true,
-    dnaCost: 0,
+    unlockedByDefault: false,
+    dnaCost: 65,
     symmetric: true,
     allowedAttachments: ['top', 'sides'],
     defaultAttachment: 'top',
@@ -708,6 +765,7 @@ export const PARTS_CATALOG: PartDefinition[] = [
     description: 'Широкие перепончатые веера по бокам головы: улавливают колебания в воде и ускоряют плавание.',
     unlockedByDefault: false,
     dnaCost: 85,
+    eraRequired: 1,
     symmetric: true,
     allowedAttachments: ['sides', 'top'],
     defaultAttachment: 'sides',
@@ -726,6 +784,7 @@ export const PARTS_CATALOG: PartDefinition[] = [
     description: 'Крупные локаторы летучей мыши: мощное ночное зрение, +24 м к дальности обзора и +Интеллект.',
     unlockedByDefault: false,
     dnaCost: 160,
+    eraRequired: 2,
     symmetric: true,
     allowedAttachments: ['top', 'sides'],
     defaultAttachment: 'top',
@@ -812,6 +871,7 @@ export const PARTS_CATALOG: PartDefinition[] = [
     description: 'Массивные руки-молоты: огромный запас HP и брони, сокрушительное отбрасывание и природный блок.',
     unlockedByDefault: false,
     dnaCost: 220,
+    eraRequired: 2,
     symmetric: true,
     allowedAttachments: ['front', 'mid'],
     defaultAttachment: 'front',
@@ -829,7 +889,7 @@ export const PARTS_CATALOG: PartDefinition[] = [
     description: 'Точные умелые кисти: лучшая меткость стрельбы и ускорение крафта и развития эпох.',
     unlockedByDefault: false,
     dnaCost: 260,
-    eraRequired: 1,
+    eraRequired: 2,
     symmetric: true,
     allowedAttachments: ['front', 'mid'],
     defaultAttachment: 'front',
@@ -843,11 +903,11 @@ export const PARTS_CATALOG: PartDefinition[] = [
   {
     id: 'arms_humanoid_tool',
     slot: 'arms',
-    name: 'Плечевые руки воина (Эпоха 1+)',
+    name: 'Плечевые руки воина (Эпоха 2+)',
     description: 'Развитые человекоподобные руки: идеальны для лука, щита, копья и клинка.',
     unlockedByDefault: false,
-    dnaCost: 95,
-    eraRequired: 1,
+    dnaCost: 115,
+    eraRequired: 2,
     symmetric: true,
     allowedAttachments: ['front', 'mid'],
     defaultAttachment: 'front',
@@ -863,8 +923,8 @@ export const PARTS_CATALOG: PartDefinition[] = [
     slot: 'arms',
     name: 'Перепончатые ладони',
     description: 'Широкие кисти с растопыренными пальцами и перепонками: сильный гребок в воде и ловкий бросок.',
-    unlockedByDefault: true,
-    dnaCost: 0,
+    unlockedByDefault: false,
+    dnaCost: 60,
     symmetric: true,
     allowedAttachments: ['front', 'mid'],
     defaultAttachment: 'front',
@@ -882,6 +942,7 @@ export const PARTS_CATALOG: PartDefinition[] = [
     description: 'Хитиновые предплечья с массивными зазубренными клешнями: броня и пробитие панцирей.',
     unlockedByDefault: false,
     dnaCost: 130,
+    eraRequired: 1,
     symmetric: true,
     allowedAttachments: ['front', 'mid'],
     defaultAttachment: 'front',
@@ -899,6 +960,7 @@ export const PARTS_CATALOG: PartDefinition[] = [
     description: 'Складные элитные руки-косы с зазубренными лезвиями: молниеносные смертельные удары.',
     unlockedByDefault: false,
     dnaCost: 245,
+    eraRequired: 3,
     symmetric: true,
     allowedAttachments: ['front', 'mid'],
     defaultAttachment: 'front',
@@ -1037,6 +1099,7 @@ export const PARTS_CATALOG: PartDefinition[] = [
     description: 'Бронированные ударные кулаки: максимум телосложения, защиты и природного блока в ближнем бою.',
     unlockedByDefault: false,
     dnaCost: 190,
+    eraRequired: 2,
     symmetric: true,
     allowedAttachments: ['front'],
     defaultAttachment: 'front',
@@ -1054,6 +1117,7 @@ export const PARTS_CATALOG: PartDefinition[] = [
     description: 'Складные зазубренные косы на запястьях: максимальный ближний урон, дальность замаха и кровотечение.',
     unlockedByDefault: false,
     dnaCost: 230,
+    eraRequired: 3,
     symmetric: true,
     allowedAttachments: ['front'],
     defaultAttachment: 'front',
@@ -1087,8 +1151,8 @@ export const PARTS_CATALOG: PartDefinition[] = [
     slot: 'legs',
     name: 'Базовые ходильные',
     description: 'Сбалансированные ноги для уверенного бега по пляжу и зелёным холмам.',
-    unlockedByDefault: true,
-    dnaCost: 0,
+    unlockedByDefault: false,
+    dnaCost: 50,
     symmetric: true,
     allowedAttachments: ['rear', 'mid'],
     defaultAttachment: 'rear',
@@ -1105,6 +1169,7 @@ export const PARTS_CATALOG: PartDefinition[] = [
     description: 'Высокие поджарые ноги: максимальная скорость спринта и экономный расход выносливости.',
     unlockedByDefault: false,
     dnaCost: 110,
+    eraRequired: 1,
     symmetric: true,
     allowedAttachments: ['rear', 'mid'],
     defaultAttachment: 'rear',
@@ -1122,6 +1187,7 @@ export const PARTS_CATALOG: PartDefinition[] = [
     description: 'Пружинистые задние лапы: высокие и дальние прыжки, быстрый рывок-уклонение.',
     unlockedByDefault: false,
     dnaCost: 125,
+    eraRequired: 1,
     symmetric: true,
     allowedAttachments: ['rear', 'mid'],
     defaultAttachment: 'rear',
@@ -1139,6 +1205,7 @@ export const PARTS_CATALOG: PartDefinition[] = [
     description: 'Тяжёлые колоннообразные ноги: огромный запас HP, брони и защита от отбрасывания в бою.',
     unlockedByDefault: false,
     dnaCost: 175,
+    eraRequired: 2,
     symmetric: true,
     allowedAttachments: ['rear', 'mid'],
     defaultAttachment: 'rear',
@@ -1156,6 +1223,7 @@ export const PARTS_CATALOG: PartDefinition[] = [
     description: 'Суставчатые когтистые ноги: не теряют скорость на крутых склонах и повышают устойчивость.',
     unlockedByDefault: false,
     dnaCost: 210,
+    eraRequired: 2,
     symmetric: true,
     allowedAttachments: ['rear', 'mid'],
     defaultAttachment: 'rear',
@@ -1169,11 +1237,11 @@ export const PARTS_CATALOG: PartDefinition[] = [
   {
     id: 'legs_bipedal_stride',
     slot: 'legs',
-    name: 'Двуногие шаговые (Эпоха 1+)',
+    name: 'Двуногие шаговые (Эпоха 2+)',
     description: 'Прямые двуногие ноги: высокий рост, уверенная походка и баланс с оружием в руках.',
     unlockedByDefault: false,
-    dnaCost: 95,
-    eraRequired: 1,
+    dnaCost: 110,
+    eraRequired: 2,
     symmetric: true,
     allowedAttachments: ['rear', 'mid'],
     defaultAttachment: 'mid',
@@ -1185,14 +1253,15 @@ export const PARTS_CATALOG: PartDefinition[] = [
     visualStyle: 'legs_bipedal',
   },
 
-  // ================= WINGS (5 TYPES) =================
+  // ================= WINGS (5 TYPES — ALL ERA-GATED, ZERO FREE IN ERA 0) =================
   {
     id: 'wings_membrane',
     slot: 'wings',
     name: 'Кожистые перепонки',
-    description: 'Лёгкие боковые перепонки: короткое планирование при удержании Пробела в воздухе.',
-    unlockedByDefault: true,
-    dnaCost: 0,
+    description: 'Лёгкие боковые перепонки (Эпоха 1+): короткое планирование при удержании Пробела в воздухе.',
+    unlockedByDefault: false,
+    dnaCost: 85,
+    eraRequired: 1,
     symmetric: true,
     allowedAttachments: ['mid', 'top'],
     defaultAttachment: 'mid',
@@ -1209,9 +1278,10 @@ export const PARTS_CATALOG: PartDefinition[] = [
     id: 'wings_feathered_small',
     slot: 'wings',
     name: 'Малые пернатые',
-    description: 'Перьевые крылья: дают двойной прыжок в воздухе и плавное управляемое планирование.',
+    description: 'Перьевые крылья (Эпоха 2+): дают двойной прыжок в воздухе и плавное управляемое планирование.',
     unlockedByDefault: false,
-    dnaCost: 130,
+    dnaCost: 145,
+    eraRequired: 2,
     symmetric: true,
     allowedAttachments: ['top', 'mid'],
     defaultAttachment: 'top',
@@ -1228,9 +1298,10 @@ export const PARTS_CATALOG: PartDefinition[] = [
     id: 'wings_eagle',
     slot: 'wings',
     name: 'Широкие орлиные',
-    description: 'Трофей Лесного Хранителя: размашистые крылья для настоящего набора высоты и парения над островом.',
+    description: 'Трофей Лесного Хранителя (Эпоха 3+): размашистые крылья для настоящего набора высоты и парения.',
     unlockedByDefault: false,
     dnaCost: 270,
+    eraRequired: 3,
     guardedByBossId: 'forest_golem',
     guardedByBossName: 'Лесной Хранитель-Голем',
     symmetric: true,
@@ -1249,10 +1320,10 @@ export const PARTS_CATALOG: PartDefinition[] = [
     id: 'wings_dragon',
     slot: 'wings',
     name: 'Перепончатые драконьи',
-    description: 'Легендарный трофей Вулканического Колосса: чудовищная подъёмная тяга, броня и сила в воздухе.',
+    description: 'Легендарный трофей Вулканического Колосса (Эпоха 4+): чудовищная подъёмная тяга, броня и сила в воздухе.',
     unlockedByDefault: false,
     dnaCost: 390,
-    eraRequired: 1,
+    eraRequired: 4,
     guardedByBossId: 'volcanic_colossus',
     guardedByBossName: 'Вулканический Колосс',
     symmetric: true,
@@ -1271,9 +1342,10 @@ export const PARTS_CATALOG: PartDefinition[] = [
     id: 'wings_dragonfly',
     slot: 'wings',
     name: 'Стрекозиные крылья',
-    description: 'Четыре переливчатых элитных крыла: зависание на месте в воздухе и резкие воздушные рывки.',
+    description: 'Четыре переливчатых элитных крыла (Эпоха 3+): зависание на месте в воздухе и резкие воздушные рывки.',
     unlockedByDefault: false,
     dnaCost: 320,
+    eraRequired: 3,
     symmetric: true,
     allowedAttachments: ['top', 'mid'],
     defaultAttachment: 'top',
@@ -1287,7 +1359,7 @@ export const PARTS_CATALOG: PartDefinition[] = [
     visualStyle: 'wings_dragonfly',
   },
 
-  // ================= TAILS (3 TYPES) =================
+  // ================= TAILS (5 TYPES) =================
   {
     id: 'tail_fish_fan',
     slot: 'tail',
@@ -1309,8 +1381,8 @@ export const PARTS_CATALOG: PartDefinition[] = [
     slot: 'tail',
     name: 'Балансирующий хвост',
     description: 'Длинный гибкий хвост: повышает Ловкость, устойчивость в прыжках и полёте.',
-    unlockedByDefault: true,
-    dnaCost: 0,
+    unlockedByDefault: false,
+    dnaCost: 55,
     symmetric: false,
     allowedAttachments: ['rear'],
     defaultAttachment: 'rear',
@@ -1321,12 +1393,31 @@ export const PARTS_CATALOG: PartDefinition[] = [
     visualStyle: 'tail_whip',
   },
   {
+    id: 'tail_fluffy_plume',
+    slot: 'tail',
+    name: 'Пушистый хвост-веер',
+    description: 'Пышный многослойный хвост (Эпоха 1+): ускоряет бег, улучшает прыжки и повышает обаяние вожака.',
+    unlockedByDefault: false,
+    dnaCost: 95,
+    eraRequired: 1,
+    symmetric: false,
+    allowedAttachments: ['rear'],
+    defaultAttachment: 'rear',
+    defaultScale: 1.05,
+    minScale: 0.75,
+    maxScale: 1.5,
+    modifiers: { agility: 7, stamina: 5, leadership: 3, jumpBonus: 1.4, slopeStability: 0.45 },
+    unlocksSkill: 'Пушистый баланс (+прыжок, ловкость и лидерство)',
+    visualStyle: 'tail_fluffy_plume',
+  },
+  {
     id: 'tail_spiked_club',
     slot: 'tail',
     name: 'Шипастый боевой хвост',
     description: 'Тяжёлый хвост с костяными шипами: заметно усиливает ближний бой, отбрасывание и броню.',
     unlockedByDefault: false,
     dnaCost: 140,
+    eraRequired: 2,
     symmetric: false,
     allowedAttachments: ['rear'],
     defaultAttachment: 'rear',
@@ -1337,8 +1428,26 @@ export const PARTS_CATALOG: PartDefinition[] = [
     unlocksSkill: 'Ударный противовес (+ближний урон и отбрасывание)',
     visualStyle: 'tail_spiked',
   },
+  {
+    id: 'tail_scorpion_stinger',
+    slot: 'tail',
+    name: 'Хвост скорпиона с жалом',
+    description: 'Бронированный членистый хвост, загнутый вверх со светящимся ядовитым жалом (Эпоха 3+).',
+    unlockedByDefault: false,
+    dnaCost: 215,
+    eraRequired: 3,
+    symmetric: false,
+    allowedAttachments: ['rear'],
+    defaultAttachment: 'rear',
+    defaultScale: 1.06,
+    minScale: 0.8,
+    maxScale: 1.45,
+    modifiers: { physique: 7, agility: 6, armor: 7, meleeBase: 20, bleedChance: 0.45, armorPierce: 0.25 },
+    unlocksSkill: 'Удар жалом (+45% ядовитое кровотечение и пробитие)',
+    visualStyle: 'tail_scorpion_stinger',
+  },
 
-  // ================= SPECIAL (ARMOR, GILLS, HORNS, BRAIN CREST) =================
+  // ================= SPECIAL (ARMOR, JETPACK, GILLS, HORNS, BRAIN CREST) =================
   {
     id: 'special_gills_frill',
     slot: 'special',
@@ -1360,9 +1469,10 @@ export const PARTS_CATALOG: PartDefinition[] = [
     id: 'special_shell_armor',
     slot: 'special',
     name: 'Панцирь и костяная чешуя',
-    description: 'Трофей Древнего Кракена-Краба: толстейшие пластины, огромный запас HP, брони и блока.',
+    description: 'Трофей Древнего Кракена-Краба (Эпоха 2+): толстейшие пластины, огромный запас HP, брони и блока.',
     unlockedByDefault: false,
     dnaCost: 260,
+    eraRequired: 2,
     guardedByBossId: 'kraken_crab',
     guardedByBossName: 'Древний Кракен-Краб',
     symmetric: false,
@@ -1382,6 +1492,7 @@ export const PARTS_CATALOG: PartDefinition[] = [
     description: 'Изогнутые костяные рога: мощный прирост к Телосложению, броне и урону таранного удара.',
     unlockedByDefault: false,
     dnaCost: 165,
+    eraRequired: 1,
     symmetric: true,
     allowedAttachments: ['top', 'front'],
     defaultAttachment: 'top',
@@ -1399,6 +1510,7 @@ export const PARTS_CATALOG: PartDefinition[] = [
     description: 'Резко повышает Интеллект, Лидерство и технологический порог для перехода в новые эпохи.',
     unlockedByDefault: false,
     dnaCost: 275,
+    eraRequired: 2,
     symmetric: false,
     allowedAttachments: ['top', 'front'],
     defaultAttachment: 'top',
@@ -1408,6 +1520,26 @@ export const PARTS_CATALOG: PartDefinition[] = [
     modifiers: { intellect: 12, leadership: 9, techBonus: 5 },
     unlocksSkill: 'Разум вожака (+отряд и +5 к технологиям эпох)',
     visualStyle: 'special_crest',
+  },
+  {
+    id: 'special_jetpack',
+    slot: 'special',
+    name: 'Реактивный ранец (Джетпак)',
+    description: 'Бронированный ранец последней эпохи (Эпоха 5): мощные реактивные сопла позволяют летать и зависать почти вдвое дольше крыльев!',
+    unlockedByDefault: false,
+    dnaCost: 420,
+    eraRequired: 5,
+    symmetric: false,
+    allowedAttachments: ['top', 'mid'],
+    defaultAttachment: 'top',
+    defaultScale: 1.05,
+    minScale: 0.85,
+    maxScale: 1.4,
+    wingType: 'jetpack',
+    wingLift: 3.1,
+    modifiers: { stamina: 12, agility: 10, armor: 14, intellect: 6, techBonus: 4 },
+    unlocksSkill: 'Реактивный полёт и зависание (−45% расход энергии в воздухе)',
+    visualStyle: 'special_jetpack',
   },
 ];
 
@@ -1625,7 +1757,66 @@ export interface InternalOrganDefinition {
   category: 'vital' | 'metabolism' | 'combat' | 'adaptation';
 }
 
-export const MAX_EQUIPPED_INTERNAL_ORGANS = 4;
+export const MAX_EQUIPPED_INTERNAL_ORGANS = 5;
+
+/** Era-scaled internal organ slot capacity: starts at 2 in Era 0, grows to 5 by Era 5! */
+export const INTERNAL_ORGAN_LIMIT_BY_ERA: Record<EraIndex, number> = {
+  0: 2,
+  1: 3,
+  2: 3,
+  3: 4,
+  4: 4,
+  5: 5,
+};
+
+export function getMaxInternalOrgansForEra(eraIndex: EraIndex): number {
+  return INTERNAL_ORGAN_LIMIT_BY_ERA[eraIndex] ?? 2;
+}
+
+/** Normalized local placement inside the torso for the Editor-only 3D organ visualizer (-1..+1 per axis). */
+export interface OrganPlacement {
+  x: number; // left (-) .. right (+)
+  y: number; // belly (-) .. spine (+)
+  z: number; // rear (-) .. chest/head (+)
+}
+
+export const DEFAULT_ORGAN_PLACEMENTS: Record<InternalOrganId, OrganPlacement> = {
+  organ_bio_heart: { x: 0.14, y: 0.14, z: 0.36 },
+  organ_air_sac: { x: -0.18, y: 0.22, z: 0.24 },
+  organ_iron_stomach: { x: 0.0, y: -0.16, z: -0.04 },
+  organ_regen_gland: { x: 0.24, y: 0.04, z: -0.12 },
+  organ_chloroplast: { x: 0.0, y: 0.38, z: 0.06 },
+  organ_venom_sac: { x: -0.24, y: -0.06, z: 0.42 },
+  organ_adrenal_gland: { x: 0.22, y: 0.2, z: -0.28 },
+  organ_water_reservoir: { x: -0.22, y: -0.18, z: -0.24 },
+  organ_neural_cortex: { x: 0.0, y: 0.44, z: 0.62 },
+  organ_hollow_bones: { x: 0.0, y: 0.28, z: -0.16 },
+  organ_blubber_layer: { x: 0.0, y: -0.34, z: 0.02 },
+  organ_pheromone_gland: { x: 0.0, y: 0.12, z: -0.44 },
+};
+
+export function normalizeOrganPlacements(
+  raw: unknown
+): Partial<Record<InternalOrganId, OrganPlacement>> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Partial<Record<InternalOrganId, OrganPlacement>> = {};
+  const clamp = (v: unknown, fb: number) =>
+    typeof v === 'number' && Number.isFinite(v)
+      ? Math.round(Math.max(-1, Math.min(1, v)) * 100) / 100
+      : fb;
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (!(key in DEFAULT_ORGAN_PLACEMENTS) || !val || typeof val !== 'object') continue;
+    const oid = key as InternalOrganId;
+    const def = DEFAULT_ORGAN_PLACEMENTS[oid];
+    const rec = val as Record<string, unknown>;
+    out[oid] = {
+      x: clamp(rec.x, def.x),
+      y: clamp(rec.y, def.y),
+      z: clamp(rec.z, def.z),
+    };
+  }
+  return out;
+}
 
 export const INTERNAL_ORGANS_CATALOG: InternalOrganDefinition[] = [
   // 4 Internal Organs carried over seamlessly from Stage 1 (Cell / Fish)

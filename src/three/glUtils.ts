@@ -55,7 +55,7 @@ export function createStandardRenderer(
   const maxDpr = isSoftwareGl ? 1 : isMobile ? 1.25 : 1.5;
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
   renderer.shadowMap.enabled = !isSoftwareGl;
-  renderer.shadowMap.type = isMobile ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
 
   renderer.domElement.style.display = 'block';
@@ -85,12 +85,13 @@ export interface PacedLoopHandle {
 export function startPacedLoop(
   renderer: THREE.WebGLRenderer,
   isSoftwareGl: boolean,
-  onTick: (dt: number, elapsed: number) => void
+  onTick: (dt: number, elapsed: number) => void,
+  opts?: { getFpsCap?: () => number }
 ): PacedLoopHandle {
   let stopped = false;
   let rafId = 0;
   let timerId = 0;
-  let lastTime = performance.now();
+  let lastTickTime = performance.now();
   let elapsed = 0;
 
   const afterDraw = (cb: () => void) => {
@@ -120,8 +121,16 @@ export function startPacedLoop(
   const tick = () => {
     if (stopped) return;
     const now = performance.now();
-    const rawDt = (now - lastTime) / 1000;
-    lastTime = now;
+    const fpsCap = opts?.getFpsCap ? opts.getFpsCap() : 0;
+    if (!isSoftwareGl && fpsCap > 0) {
+      const minMs = 1000 / fpsCap;
+      if (now - lastTickTime < minMs * 0.92) {
+        rafId = requestAnimationFrame(tick);
+        return;
+      }
+    }
+    const rawDt = (now - lastTickTime) / 1000;
+    lastTickTime = now;
     const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
     elapsed += dt;
 
