@@ -184,6 +184,7 @@ import {
   evaluateVehicleAccess,
   normalizeVehicleFleet,
   repairDamagedVehicle,
+  resolveVehicleKeyAction,
   startVehicleBuild,
   tickVehicleBuilds,
 } from '../core/vehiclesSystem';
@@ -720,6 +721,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
     guardCooldownSec: 0,
     onRampart: false,
     activeVehicleId: null,
+    selectedVehicleId: null,
     vehicles: normalizeVehicleFleet(save.vehicles),
     reconCamActive: false,
     pointerLocked: false,
@@ -1075,6 +1077,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       tacticalOrder: null as TacticalOrderState | null,
       factions: saveRef.current.factions.map((f) => ({ ...f })) as FactionCampState[],
       activeVehicleId: null as VehicleId | null,
+      selectedVehicleId: null as VehicleId | null,
       vehicles: normalizeVehicleFleet(saveRef.current.vehicles) as VehicleFleetState,
       reconCamActive: false,
       pointerLocked: false,
@@ -1145,6 +1148,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         dayCount: state.dayCount,
         onRampart: state.onRampart,
         activeVehicleId: state.activeVehicleId,
+        selectedVehicleId: state.selectedVehicleId,
         vehicles: { ...state.vehicles },
         reconCamActive: state.reconCamActive,
         pointerLocked: state.pointerLocked,
@@ -2497,6 +2501,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         relation: f.relation,
       })),
       activeVehicleId: state.activeVehicleId,
+      selectedVehicleId: state.selectedVehicleId,
       vehicles: state.vehicles,
       vehicleMenuOpen: vehicleMenuOpenRef.current,
       cursorFree: state.cursorFree,
@@ -6140,7 +6145,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         if (prevId) {
           const prevDef = VEHICLES_BY_ID[prevId];
           const prevHp = Math.round(state.vehicles[prevId]?.hp ?? prevDef.maxHp);
-          showToast(`Транспорт «${prevDef.shortName}» убран (прочность ${prevHp}/${prevDef.maxHp} сохранена)`, 2.8);
+          showToast(`Транспорт «${prevDef.shortName}» убран (${prevHp}/${prevDef.maxHp} HP) · V — вызвать · Alt — сменить`, 3.0);
         } else {
           showToast('Вы вышли из транспорта');
         }
@@ -6178,6 +6183,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       if (buildRes.action === 'started') {
         state.vehicles = buildRes.fleet;
         state.campResources = buildRes.resources;
+        state.selectedVehicleId = vehicleId;
         soundEngine.play('pickup');
         spawnParticles(playerPos.clone().add(new THREE.Vector3(0, 1.0, 0)), 14, '#fbbf24', 4.4, 0.9);
         showToast(buildRes.message, 3.6);
@@ -6229,10 +6235,11 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       activeVehicleRig.root.rotation.y = playerYaw;
       scene.add(activeVehicleRig.root);
       state.activeVehicleId = vehicleId;
+      state.selectedVehicleId = vehicleId;
       soundEngine.play('horn');
       spawnParticles(playerPos, 16, '#38bdf8', 5.0, 1.1);
       const preservedHp = Math.round(state.vehicles[vehicleId]?.hp ?? vDef.maxHp);
-      showToast(`Транспорт: ${vDef.name} (${preservedHp}/${vDef.maxHp} HP)`, 2.8);
+      showToast(`Транспорт: ${vDef.shortName} (${preservedHp}/${vDef.maxHp} HP) · V — убрать · Alt — сменить`, 2.8);
       persistCoopCheckpoint();
       syncHudQuick();
       return true;
@@ -7217,6 +7224,9 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         if (vehDone.changed) {
           state.vehicles = vehDone.fleet;
           if (vehDone.completed.length > 0) {
+            if (!state.selectedVehicleId) {
+              state.selectedVehicleId = vehDone.completed[0];
+            }
             soundEngine.play('horn');
             persistCoopCheckpoint();
           }
@@ -7437,17 +7447,36 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           Boolean(conquestRef.current) ||
           mapOpenRef.current;
         if (!otherModalOpen) {
-          if (vehicleMenuOpenRef.current) {
+          const decision = resolveVehicleKeyAction({
+            modalOpen: vehicleMenuOpenRef.current,
+            altHeldOrCursorFree: e.altKey || state.cursorFree,
+            activeVehicleId: state.activeVehicleId,
+            selectedVehicleId: state.selectedVehicleId,
+            fleet: state.vehicles,
+            eraIndex: state.eraIndex,
+            intellect: metricsRef.current.core.intellect,
+          });
+          if (decision.action === 'close_modal') {
             vehicleMenuOpenRef.current = false;
             setVehicleMenuOpen(false);
             actionsRef.current.lockMouseAfterUi();
-          } else {
+          } else if (decision.action === 'open_modal') {
             vehicleMenuOpenRef.current = true;
             setVehicleMenuOpen(true);
             clearInputs();
             if (document.pointerLockElement) {
               document.exitPointerLock?.();
             }
+          } else if (decision.action === 'dismount') {
+            mountOrDismountVehicle(null);
+          } else if (decision.action === 'summon') {
+            mountOrDismountVehicle(decision.vehicleId);
+          } else if (decision.action === 'building_notice') {
+            const bDef = VEHICLES_BY_ID[decision.vehicleId];
+            showToast(
+              `«${bDef.shortName}» строится — осталось ${decision.remainingSec}с (Alt — выбрать другой)`,
+              2.6
+            );
           }
           return;
         }
@@ -7873,10 +7902,13 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         state.vehicles = vehBuildTick.fleet;
         if (vehBuildTick.completed.length > 0) {
           for (const doneId of vehBuildTick.completed) {
+            if (!state.selectedVehicleId) {
+              state.selectedVehicleId = doneId;
+            }
             const doneDef = VEHICLES_BY_ID[doneId];
             soundEngine.play('horn');
             spawnParticles(playerPos.clone().add(new THREE.Vector3(0, 1.2, 0)), 20, '#38bdf8', 5.2, 1.15);
-            showToast(`Транспорт «${doneDef.name}» построен! Нажмите [V], чтобы вызвать`, 4.2);
+            showToast(`Транспорт «${doneDef.shortName}» построен! Нажмите [V], чтобы вызвать`, 4.2);
           }
           persistCoopCheckpoint();
           syncHudQuick();
@@ -12021,6 +12053,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           guardCooldownSec: state.guardShield.cooldownRemainingSec,
           onRampart: state.onRampart,
           activeVehicleId: state.activeVehicleId,
+          selectedVehicleId: state.selectedVehicleId,
           vehicles: { ...state.vehicles },
           reconCamActive: state.reconCamActive,
           pointerLocked: state.pointerLocked,

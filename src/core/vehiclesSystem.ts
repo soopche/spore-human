@@ -531,3 +531,57 @@ export function computeVehiclePerformance(
     intellectEfficiencyPct: Math.round(speedMult * 100),
   };
 }
+
+export type VehicleKeyActionResult =
+  | { action: 'close_modal' }
+  | { action: 'open_modal' }
+  | { action: 'dismount'; vehicleId: VehicleId }
+  | { action: 'summon'; vehicleId: VehicleId }
+  | { action: 'building_notice'; vehicleId: VehicleId; remainingSec: number };
+
+/**
+ * Resolves pressing the [V] key during gameplay:
+ * - If the vehicle modal is open -> closes it and returns to normal look mode.
+ * - If Alt is held or free-cursor mode (Alt) is active -> opens the selector modal to switch vehicles.
+ * - If currently riding a vehicle -> immediately stows/dismounts it (preserving HP and chosen vehicle).
+ * - If a chosen vehicle is ready (crafted & alive) -> immediately summons/mounts it without opening the modal.
+ * - If the chosen vehicle is currently under 30s construction -> reports remaining time without disrupting view.
+ * - Otherwise (no vehicle selected yet, or destroyed/unbuilt) -> opens the selector modal.
+ */
+export function resolveVehicleKeyAction(params: {
+  modalOpen: boolean;
+  altHeldOrCursorFree: boolean;
+  activeVehicleId: VehicleId | null;
+  selectedVehicleId: VehicleId | null;
+  fleet: VehicleFleetState;
+  eraIndex: EraIndex;
+  intellect: number;
+}): VehicleKeyActionResult {
+  if (params.modalOpen) {
+    return { action: 'close_modal' };
+  }
+  if (params.altHeldOrCursorFree) {
+    return { action: 'open_modal' };
+  }
+  if (params.activeVehicleId) {
+    return { action: 'dismount', vehicleId: params.activeVehicleId };
+  }
+  if (params.selectedVehicleId) {
+    const access = evaluateVehicleAccess(params.eraIndex, params.intellect, params.fleet);
+    const chosen = access.find((v) => v.def.id === params.selectedVehicleId);
+    if (chosen && chosen.canDrive) {
+      if (chosen.building && chosen.buildingRemainingSec > 0) {
+        return {
+          action: 'building_notice',
+          vehicleId: params.selectedVehicleId,
+          remainingSec: Math.ceil(chosen.buildingRemainingSec),
+        };
+      }
+      if (chosen.crafted && !chosen.broken && chosen.hp > 0) {
+        return { action: 'summon', vehicleId: params.selectedVehicleId };
+      }
+    }
+  }
+  return { action: 'open_modal' };
+}
+

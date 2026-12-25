@@ -183,6 +183,7 @@ import {
   evaluateVehicleAccess,
   normalizeVehicleFleet,
   repairDamagedVehicle,
+  resolveVehicleKeyAction,
   startVehicleBuild,
   tickVehicleBuilds,
 } from './vehiclesSystem';
@@ -4299,6 +4300,124 @@ test('vehicles take 30 seconds to build initially, persist exact HP across stow/
   assert.equal(rebuildRes.fleet.mount_cart?.buildingRemainingSec, 30);
   assert.equal(rebuildRes.fleet.mount_cart?.crafted, false);
 });
+
+test('V key quick-toggles chosen vehicle (summon/stow) and opens switcher modal only on first choice, destruction, or via Alt', () => {
+  const readyFleet = {
+    mount_cart: { crafted: true, hp: 142 },
+    raft_boat: { crafted: true, hp: 110 },
+  };
+
+  // 1. No chosen vehicle yet -> V opens selection modal
+  assert.deepEqual(
+    resolveVehicleKeyAction({
+      modalOpen: false,
+      altHeldOrCursorFree: false,
+      activeVehicleId: null,
+      selectedVehicleId: null,
+      fleet: readyFleet,
+      eraIndex: 3,
+      intellect: 10,
+    }),
+    { action: 'open_modal' }
+  );
+
+  // 2. Modal already open -> V closes modal
+  assert.deepEqual(
+    resolveVehicleKeyAction({
+      modalOpen: true,
+      altHeldOrCursorFree: false,
+      activeVehicleId: null,
+      selectedVehicleId: 'mount_cart',
+      fleet: readyFleet,
+      eraIndex: 3,
+      intellect: 10,
+    }),
+    { action: 'close_modal' }
+  );
+
+  // 3. Chosen vehicle is stowed & ready -> V immediately summons it without modal
+  assert.deepEqual(
+    resolveVehicleKeyAction({
+      modalOpen: false,
+      altHeldOrCursorFree: false,
+      activeVehicleId: null,
+      selectedVehicleId: 'mount_cart',
+      fleet: readyFleet,
+      eraIndex: 3,
+      intellect: 10,
+    }),
+    { action: 'summon', vehicleId: 'mount_cart' }
+  );
+
+  // 4. Currently riding vehicle -> V immediately stows/dismounts it without modal
+  assert.deepEqual(
+    resolveVehicleKeyAction({
+      modalOpen: false,
+      altHeldOrCursorFree: false,
+      activeVehicleId: 'mount_cart',
+      selectedVehicleId: 'mount_cart',
+      fleet: readyFleet,
+      eraIndex: 3,
+      intellect: 10,
+    }),
+    { action: 'dismount', vehicleId: 'mount_cart' }
+  );
+
+  // 5. Alt held or free-cursor mode active (even when riding or with chosen vehicle!) -> opens modal to pick another vehicle
+  assert.deepEqual(
+    resolveVehicleKeyAction({
+      modalOpen: false,
+      altHeldOrCursorFree: true,
+      activeVehicleId: 'mount_cart',
+      selectedVehicleId: 'mount_cart',
+      fleet: readyFleet,
+      eraIndex: 3,
+      intellect: 10,
+    }),
+    { action: 'open_modal' }
+  );
+  assert.deepEqual(
+    resolveVehicleKeyAction({
+      modalOpen: false,
+      altHeldOrCursorFree: true,
+      activeVehicleId: null,
+      selectedVehicleId: 'mount_cart',
+      fleet: readyFleet,
+      eraIndex: 3,
+      intellect: 10,
+    }),
+    { action: 'open_modal' }
+  );
+
+  // 6. Chosen vehicle is currently under 30s build -> shows live countdown notice without interrupting view
+  assert.deepEqual(
+    resolveVehicleKeyAction({
+      modalOpen: false,
+      altHeldOrCursorFree: false,
+      activeVehicleId: null,
+      selectedVehicleId: 'mount_cart',
+      fleet: { mount_cart: { crafted: false, hp: 0, buildingRemainingSec: 17.2 } },
+      eraIndex: 3,
+      intellect: 10,
+    }),
+    { action: 'building_notice', vehicleId: 'mount_cart', remainingSec: 18 }
+  );
+
+  // 7. Chosen vehicle was destroyed (hp === 0) -> V opens modal so player can rebuild or pick another
+  assert.deepEqual(
+    resolveVehicleKeyAction({
+      modalOpen: false,
+      altHeldOrCursorFree: false,
+      activeVehicleId: null,
+      selectedVehicleId: 'mount_cart',
+      fleet: { mount_cart: { crafted: true, hp: 0 } },
+      eraIndex: 3,
+      intellect: 10,
+    }),
+    { action: 'open_modal' }
+  );
+});
+
 
 
 

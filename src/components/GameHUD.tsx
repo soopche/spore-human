@@ -205,6 +205,7 @@ export interface WorldHudSnapshot {
   guardCooldownSec?: number;
   onRampart: boolean;
   activeVehicleId: VehicleId | null;
+  selectedVehicleId?: VehicleId | null;
   vehicles: VehicleFleetState;
   reconCamActive: boolean;
   pointerLocked: boolean;
@@ -624,6 +625,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const vehicleStatuses = evaluateVehicleAccess(hud.eraIndex, metrics.core.intellect, hud.vehicles);
   const activeVehicleDef = hud.activeVehicleId ? VEHICLES_BY_ID[hud.activeVehicleId] : null;
   const activeVehicleState = hud.activeVehicleId ? hud.vehicles[hud.activeVehicleId] ?? null : null;
+  const selectedVehicleDef = hud.selectedVehicleId ? VEHICLES_BY_ID[hud.selectedVehicleId] : null;
+  const selectedVehicleStatus = hud.selectedVehicleId
+    ? vehicleStatuses.find((vs) => vs.def.id === hud.selectedVehicleId) ?? null
+    : null;
   const buildingVehicle = vehicleStatuses.find((vs) => vs.building) ?? null;
 
   const rangedWeapon = WEAPONS_BY_ID[hud.equippedRangedId] ?? WEAPONS_BY_ID['ranged_stone'];
@@ -2029,7 +2034,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         <div
           data-testid="vehicle-menu-backdrop"
           onClick={() => onSetVehicleMenuOpen(false)}
-          className="pointer-events-auto fixed inset-0 z-40 bg-black/50 backdrop-blur-[2px] flex items-center justify-center p-4"
+          className="pointer-events-auto fixed inset-0 z-40 bg-[#041014]/75 flex items-center justify-center p-4"
         >
           <div
             data-testid="vehicle-menu"
@@ -2046,7 +2051,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   <h2 className="text-lg font-extrabold tracking-tight text-white">Выбор транспорта</h2>
                 </div>
                 <p className="text-xs text-stone-300 mt-1">
-                  Нажмите на транспорт — курсор сразу вернётся в обычный режим обзора
+                  После выбора <span className="font-bold text-sky-200">V</span> сразу вызывает и убирает транспорт · Сменить другой: <span className="font-bold text-amber-200">Alt</span>
                 </p>
               </div>
               <div className="flex items-center gap-4 shrink-0">
@@ -2102,6 +2107,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             <div className="p-5 grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[66vh] overflow-y-auto">
               {vehicleStatuses.map((vs, idx) => {
                 const active = hud.activeVehicleId === vs.def.id;
+                const isSelected = hud.selectedVehicleId === vs.def.id && !active;
                 const perf = computeVehiclePerformance(vs.def, metrics.core.intellect);
                 const buildAffordable = canAffordCampCost(hud.campResources, vs.def.craftCost);
                 const hpPctVeh = vs.crafted ? Math.round((vs.hp / Math.max(1, vs.maxHp)) * 100) : 0;
@@ -2134,15 +2140,17 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     } ${
                       active
                         ? 'bg-sky-500/20 border-sky-300/75'
-                        : vs.building
-                          ? 'bg-amber-500/12 border-amber-400/50'
-                          : vs.broken
-                            ? 'bg-rose-950/35 border-rose-400/45'
-                            : vs.crafted && vs.canDrive
-                              ? 'bg-emerald-500/10 border-emerald-400/40 hover:bg-emerald-500/16'
-                              : vs.canDrive
-                                ? 'bg-white/[0.05] border-white/15 hover:bg-white/[0.09]'
-                                : 'bg-white/[0.02] border-white/10 opacity-60'
+                        : isSelected && vs.crafted && !vs.broken && !vs.building
+                          ? 'bg-emerald-500/18 border-emerald-300/70'
+                          : vs.building
+                            ? 'bg-amber-500/12 border-amber-400/50'
+                            : vs.broken
+                              ? 'bg-rose-950/35 border-rose-400/45'
+                              : vs.crafted && vs.canDrive
+                                ? 'bg-emerald-500/10 border-emerald-400/40 hover:bg-emerald-500/16'
+                                : vs.canDrive
+                                  ? 'bg-white/[0.05] border-white/15 hover:bg-white/[0.09]'
+                                  : 'bg-white/[0.02] border-white/10 opacity-60'
                     }`}
                   >
                     <button
@@ -2193,7 +2201,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                               : !vs.canDrive
                                 ? vs.missingReason
                                 : vs.crafted && !vs.broken
-                                  ? 'Вызвать'
+                                  ? isSelected
+                                    ? 'Выбран [V]'
+                                    : 'Вызвать'
                                   : vs.broken
                                     ? `Заново · ${VEHICLE_BUILD_DURATION_SEC}с`
                                     : `Построить · ${VEHICLE_BUILD_DURATION_SEC}с`}
@@ -2235,7 +2245,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                         <div className="space-y-1 pt-0.5">
                           <div className="flex justify-between text-[11px] font-mono-num tabular-nums text-stone-200">
                             <span className="text-emerald-300 font-semibold">
-                              {active ? 'Активен сейчас' : 'Готов к вызову'}
+                              {active ? 'Активен сейчас' : isSelected ? 'Выбран для быстрого вызова [V]' : 'Готов к вызову'}
                             </span>
                             <span>
                               {vs.hp}/{vs.maxHp} HP
@@ -2275,7 +2285,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
             {/* Footer */}
             <div className="px-5 py-2.5 border-t border-white/10 bg-black/20 flex flex-wrap items-center justify-between gap-2 text-[11px] text-stone-400">
-              <span>Построенный транспорт остаётся с вами, пока его не уничтожат · Прочность сохраняется</span>
+              <span>V — вызвать/убрать выбранный · Alt — сменить транспорт · Прочность сохраняется</span>
               <span className="font-mono-num text-stone-300">V / Esc — закрыть</span>
             </div>
           </div>
@@ -2523,27 +2533,35 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             })()}
           </div>
 
-          {/* Vehicle Dock Button (V) with live hull HP or 30s build countdown! */}
+          {/* Vehicle Dock Button (V — quick toggle chosen vehicle; Alt — open switcher) */}
           <button
             type="button"
             data-testid="vehicle-toggle-btn"
             onClick={() => onSetVehicleMenuOpen(!vehicleMenuOpen)}
-            title="Выбор транспорта (V)"
+            title="V — вызвать / убрать транспорт · Alt + клик (или Alt+V) — выбрать другой"
             className={`rounded-xl border px-2.5 py-1.5 text-[10px] font-bold shadow-lg cursor-pointer flex items-center gap-1 transition whitespace-nowrap shrink-0 font-mono-num tabular-nums ${
-              activeVehicleDef
-                ? 'bg-sky-400 text-slate-950 border-sky-200'
-                : buildingVehicle
-                  ? 'bg-amber-400/90 text-slate-950 border-amber-200'
-                  : 'bg-[#0a1e24]/88 border-white/15 text-sky-200 hover:bg-[#13323b]'
+              hud.cursorFree
+                ? 'bg-amber-400 text-slate-950 border-amber-200 ring-2 ring-amber-300/50'
+                : activeVehicleDef
+                  ? 'bg-sky-400 text-slate-950 border-sky-200'
+                  : buildingVehicle
+                    ? 'bg-amber-400/90 text-slate-950 border-amber-200'
+                    : selectedVehicleDef && selectedVehicleStatus?.crafted && !selectedVehicleStatus.broken
+                      ? 'bg-[#0c2730]/92 border-emerald-400/45 text-emerald-200 hover:bg-[#133844]'
+                      : 'bg-[#0a1e24]/88 border-white/15 text-sky-200 hover:bg-[#13323b]'
             }`}
           >
             <Car className="w-3.5 h-3.5 shrink-0" />
             <span>
-              {activeVehicleDef
-                ? `${activeVehicleDef.shortName} ${Math.round(activeVehicleState?.hp ?? activeVehicleDef.maxHp)}/${activeVehicleDef.maxHp}`
-                : buildingVehicle
-                  ? `${buildingVehicle.def.shortName} ${Math.ceil(buildingVehicle.buildingRemainingSec)}с`
-                  : 'V Трансп.'}
+              {hud.cursorFree
+                ? 'Сменить трансп.'
+                : activeVehicleDef
+                  ? `V ${activeVehicleDef.shortName} ${Math.round(activeVehicleState?.hp ?? activeVehicleDef.maxHp)}/${activeVehicleDef.maxHp}`
+                  : buildingVehicle
+                    ? `${buildingVehicle.def.shortName} ${Math.ceil(buildingVehicle.buildingRemainingSec)}с`
+                    : selectedVehicleDef && selectedVehicleStatus?.crafted && !selectedVehicleStatus.broken
+                      ? `V ${selectedVehicleDef.shortName}`
+                      : 'V Трансп.'}
             </span>
           </button>
 
@@ -3771,7 +3789,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                       ['T', 'Редактор существа'],
                       ['C', 'Поесть (лечение)'],
                       ['R', 'Сон / отдых'],
-                      ['V', 'Выбор транспорта'],
+                      ['V', 'Вызвать / убрать транспорт (Alt — сменить)'],
                       ['M', 'Карта мира'],
                     ],
                   },
