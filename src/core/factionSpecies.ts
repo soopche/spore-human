@@ -10,6 +10,7 @@ import {
   SolidWallCollider,
   computeSettlementGateWaypoint,
   isSettlementPerimeterBreached,
+  resolveSiegePriorityTarget,
 } from './wallCollision';
 
 export type EnemyBodyArchetype =
@@ -755,3 +756,150 @@ export function pickFactionGatherTarget(
   const pickIdx = Math.abs(Math.floor(seed)) % poolSize;
   return valid[pickIdx].node;
 }
+
+export interface EnemyDefenderCandidate {
+  id: string;
+  kind: 'player' | 'ally';
+  x: number;
+  z: number;
+  alive: boolean;
+}
+
+export interface EnemyCombatPriorityParams {
+  posX: number;
+  posZ: number;
+  /** Seconds remaining on active provocation after taking damage from player or player's squad. */
+  provokedTimer: number;
+  provokedTargetKind: 'player' | 'ally' | null;
+  provokedAllyId: string | null;
+  /** Living player + recruited squad allies + city guard candidates. */
+  defenders: EnemyDefenderCandidate[];
+  /** Standard combat engage radius for spotting player/allies when not yet provoked. */
+  engageRadius: number;
+  /** Max pursuit range when actively provoked by ranged/melee hits. */
+  provokedMaxRange?: number;
+  /** Settlement ownerId being raided/besieged (e.g. 'player' / homeSettlementId), or null if not besieging. */
+  siegeTargetOwnerId: string | null;
+  walls: SolidWallCollider[];
+}
+
+export interface EnemyCombatDecision {
+  kind: 'player' | 'ally' | 'gate' | 'breach_wall' | 'main_hall' | 'none';
+  targetId: string | null;
+  wall: SolidWallCollider | null;
+  x: number;
+  z: number;
+}
+
+/**
+ * Pure enemy combat target priority solver:
+ * 1) ALWAYS retaliate immediately when hit (`provokedTimer > 0`) and prioritize living Player / Player Squad / City Guard
+ *    within engage range BEFORE ever hitting gates or buildings!
+ * 2) When no player/ally defender is engaging nearby and besieging a sealed city: target the City Gate FIRST (`preferGate: true`)
+ *    so raiders concentrate on smashing open the entrance and entering the city.
+ * 3) The instant the Gate or any wall is breached: pivot straight to the Main Building (`isMainHall`),
+ *    while STILL turning back immediately to fight the player or squad if attacked!
+ */
+export function resolveEnemyCombatPriority(
+  params: EnemyCombatPriorityParams
+): EnemyCombatDecision {
+  const {
+    posX,
+    posZ,
+    provokedTimer,
+    provokedTargetKind,
+    provokedAllyId,
+    defenders,
+    engageRadius,
+    siegeTargetOwnerId,
+    walls,
+  } = params;
+  const provokedRange = params.provokedMaxRange ?? 65;
+
+  let closestDefender: EnemyDefenderCandidate | null = null;
+  let closestDefenderDist = Infinity;
+  let provokedDefender: EnemyDefenderCandidate | null = null;
+  let provokedDefenderDist = Infinity;
+
+  for (let i = 0; i < defenders.length; i++) {
+    const d = defenders[i];
+    if (!d.alive) continue;
+    const dist = Math.hypot(d.x - posX, d.z - posZ);
+    if (dist < closestDefenderDist) {
+      closestDefenderDist = dist;
+      closestDefender = d;
+    }
+    if (provokedTimer > 0) {
+      const matchesProvoker =
+        (provokedTargetKind === 'player' && d.kind === 'player') ||
+        (provokedTargetKind === 'ally' && d.kind === 'ally' && d.id === provokedAllyId);
+      if (matchesProvoker && dist <= provokedRange) {
+        provokedDefender = d;
+        provokedDefenderDist = dist;
+      }
+    }
+  }
+
+  // Priority 1A: If an attacker is right in melee interception range (<= 11m), ALWAYS fight the closest living defender!
+  if (closestDefender && closestDefenderDist <= 11.0) {
+    return {
+      kind: closestDefender.kind,
+      targetId: closestDefender.id,
+      wall: null,
+      x: closestDefender.x,
+      z: closestDefender.z,
+    };
+  }
+
+  // Priority 1B: If recently hit by the player or an ally (even from bow/sniper range!), retaliate against them!
+  if (provokedDefender && provokedDefenderDist <= provokedRange) {
+    return {
+      kind: provokedDefender.kind,
+      targetId: provokedDefender.id,
+      wall: null,
+      x: provokedDefender.x,
+      z: provokedDefender.z,
+    };
+  }
+
+  // Priority 1C: Engage any living player or squad member within engage radius (or extended radius if provoked)
+  const effectiveEngage = provokedTimer > 0 ? Math.max(engageRadius, 36) : engageRadius;
+  if (closestDefender && closestDefenderDist <= effectiveEngage) {
+    return {
+      kind: closestDefender.kind,
+      targetId: closestDefender.id,
+      wall: null,
+      x: closestDefender.x,
+      z: closestDefender.z,
+    };
+  }
+
+  // Priority 2 & 3: Besiege City Gate FIRST while sealed -> pivot to Main Hall immediately once breached!
+  if (siegeTargetOwnerId) {
+    const siege = resolveSiegePriorityTarget(
+      siegeTargetOwnerId,
+      posX,
+      posZ,
+      walls,
+      { preferGate: true }
+    );
+    if (siege.targetWall) {
+      const kind =
+        siege.stage === 'attack_hall'
+          ? 'main_hall'
+          : siege.targetWall.isGate
+            ? 'gate'
+            : 'breach_wall';
+      return {
+        kind,
+        targetId: siege.targetWall.id,
+        wall: siege.targetWall,
+        x: siege.targetWall.centerX,
+        z: siege.targetWall.centerZ,
+      };
+    }
+  }
+
+  return { kind: 'none', targetId: null, wall: null, x: posX, z: posZ };
+}
+

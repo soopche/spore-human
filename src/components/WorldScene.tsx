@@ -17,11 +17,11 @@ import {
   createInitialBossState,
   getBossWorldBaseY,
   hitTestBossBody,
+  isJumpDodgingShockwave,
   rayHitBossBody,
   stepBossAI,
 } from '../core/bossSystem';
 import {
-  ALLY_CARRY_RETURN_THRESHOLD,
   AllyCarrySatchel,
   addToAllyCarrySatchel,
   computeAimLaunchVelocity,
@@ -106,9 +106,12 @@ import {
   applyConquestDecision,
   canSummonVassalLevy,
   collectFactionTribute,
+  computeAllyArmorMitigation,
+  computeAllyAttackCooldownMult,
   computeAllyDamageBonusMult,
   computeAllyMaxHp,
   computeAllyNextXp,
+  computeAllyStats,
   computeCityGuardMaxHp,
   computeCommanderAttackDamage,
   computeCompassDetectionRange,
@@ -118,11 +121,13 @@ import {
   computeFormationOffset,
   computeVassalBonusSquadSlots,
   createInitialBatteringRamState,
+  getAllyCarryCapacity,
   getAllyLevelUpgradeCost,
   getAllyMaxLevel,
   getAllyVisualTier,
   getSettlementSlot,
   getSquadClassMultipliers,
+  getSquadClassScale,
   getSquadRankTitle,
   getSquadRecruitCost,
   getUnitTrainingDurationSeconds,
@@ -135,12 +140,14 @@ import {
 import {
   ARCHETYPE_LABELS,
   EnemyBodyArchetype,
+  EnemyDefenderCandidate,
   GatherNodeCandidate,
   NpcUnstuckState,
   computeSafeFactionSpawnPos,
   generateFactionSpeciesBlueprint,
   hashSeedString,
   pickFactionGatherTarget,
+  resolveEnemyCombatPriority,
   resolveTargetSettlementBreachWaypoint,
   stepNpcUnstuck,
 } from '../core/factionSpecies';
@@ -236,7 +243,23 @@ import {
   groundHeightAt,
 } from '../three/terrain';
 import { VehicleRig, buildVehicleRig } from '../three/vehicleMesh';
+import { WorldEventRig, buildWorldEventRig } from '../three/worldEventMesh';
 import { buildWorldProps } from '../three/worldProps';
+import {
+  RAID_TACTICS_CATALOG,
+  RaidTacticKind,
+  WORLD_EVENT_FIRST_DELAY_SEC,
+  WORLD_EVENT_SPAWN_INTERVAL_SEC,
+  WorldEventKind,
+  WorldEventState,
+  computeAlphaBeastStats,
+  createWorldEvent,
+  getRaiderRoleForTactic,
+  pickNextWorldEventKind,
+  selectRaidTactic,
+  stepCaravanMovement,
+  tickWorldEvent,
+} from '../core/worldEventsSystem';
 import {
   CompassMarker,
   CoopPlayerMarker,
@@ -336,6 +359,9 @@ interface WildActor {
   respawnTimer: number;
   walkPhase: number;
   syncTargetPos?: THREE.Vector3;
+  worldEventId?: string;
+  isAlphaEventBoss?: boolean;
+  noRespawn?: boolean;
 }
 
 interface FactionWarrior {
@@ -363,6 +389,9 @@ interface FactionWarrior {
   walkPhase: number;
   isRaider?: boolean;
   raidTargetId?: 'player' | FactionId;
+  raidTactic?: RaidTacticKind;
+  isRaidCaptain?: boolean;
+  flankSign?: -1 | 1;
   isVassalHelper?: boolean;
   isCommander?: boolean;
   level?: number;
@@ -381,6 +410,9 @@ interface FactionWarrior {
   gatherTimer?: number;
   carryingLootKind?: 'wood' | 'ore' | 'stone' | 'fruit' | null;
   gatherCooldown?: number;
+  provokedTimer: number;
+  provokedTargetKind: 'player' | 'ally' | null;
+  provokedAllyId: string | null;
   syncTargetPos?: THREE.Vector3;
   syncTargetYaw?: number;
 }
@@ -528,6 +560,7 @@ function factionWeaponForStyle(
   weaponStyle: FactionCampState['weaponStyle'],
   eraIndex: EraIndex
 ): string {
+  if (eraIndex >= 6) return 'melee_tactical_knife';
   if (weaponStyle === 'heavy_axe') return eraIndex >= 3 ? 'melee_sword' : 'melee_stick';
   if (weaponStyle === 'musket_saber') return eraIndex >= 4 ? 'melee_saber' : 'melee_sword';
   if (weaponStyle === 'forest_bow') return eraIndex >= 2 ? 'melee_spear' : 'melee_stick';
@@ -545,6 +578,7 @@ function factionRangedForStyle(
   weaponStyle: FactionCampState['weaponStyle'],
   eraIndex: EraIndex
 ): string {
+  if (eraIndex >= 6) return 'ranged_sniper';
   if (weaponStyle === 'musket_saber' && eraIndex >= 4) return 'ranged_musket';
   if (eraIndex >= 5) return 'ranged_plasma';
   if (eraIndex >= 3) return 'ranged_crossbow';
@@ -838,6 +872,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
     devFinishQueues: () => void;
     devAdvanceEscalation: () => void;
     devTriggerDeath: () => void;
+    devSpawnWorldEvent: (forcedKind?: WorldEventKind) => void;
     openPendingConquest: (factionId: FactionId) => void;
     sendCoopChat: (text: string) => void;
     shareSaveToRoom: () => void;
@@ -899,6 +934,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
     devFinishQueues: () => {},
     devAdvanceEscalation: () => {},
     devTriggerDeath: () => {},
+    devSpawnWorldEvent: () => {},
     openPendingConquest: () => {},
     sendCoopChat: () => {},
     shareSaveToRoom: () => {},
@@ -1410,6 +1446,8 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
     const playerVel = new THREE.Vector3();
     let camYaw = -1.12;
     let playerYaw = camYaw + Math.PI;
+    let prevPlayerYawForBank = playerYaw;
+    let playerTurnBank = 0;
     let playerWalkPhase = 0;
     let isGrounded = true;
     let coyoteTimer = 0;
@@ -1710,6 +1748,13 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
     let coopAutoReviveTimer: number | null = null;
     let coopReviveHudTimer = 0;
     let activeRaidFactionName: string | null = null;
+    let activeRaidTactic: RaidTacticKind | null = null;
+    let raidSeqCounter = 0;
+    let activeWorldEvent: WorldEventState | null = null;
+    let activeWorldEventRig: WorldEventRig | null = null;
+    let worldEventTimer = WORLD_EVENT_FIRST_DELAY_SEC;
+    let worldEventSeq = 0;
+    let lastWorldEventKind: WorldEventKind | null = null;
 
     // Lightweight 3D visual badges for Upgrade Tiers (0..3) and Commander Crown/Aura
     const buildRankVisualsMesh = (
@@ -1877,14 +1922,11 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       const originFac = ally.originFactionId
         ? state.factions.find((f) => f.id === ally.originFactionId) ?? null
         : null;
+      const classScale = getSquadClassScale(ally.role, Boolean(ally.isCommander));
       const baseScale = originFac
-        ? originFac.warriorScale * 0.96
-        : ally.isCommander
-          ? 1.06
-          : ally.role === 'guardian'
-            ? 0.98
-            : 0.88;
-      const tierScale = 1 + vTier * 0.05;
+        ? classScale * (0.94 + Math.min(0.12, Math.max(-0.08, (originFac.warriorScale - 1) * 0.45)))
+        : classScale;
+      const tierScale = 1 + vTier * 0.035;
       ally.rig.root.scale.setScalar(baseScale * tierScale);
     };
 
@@ -1920,10 +1962,11 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         ? factionRangedForStyle(originFac.weaponStyle, Math.max(state.eraIndex, originFac.eraIndex) as EraIndex)
         : eraDef.unlockedRangedWeaponId;
 
+      const initialRanged = m.role === 'archer' || m.role === 'flier' || state.squadCombatStance === 'ranged';
       const rig = buildCreatureRig(paletteForAlly, saveRef.current.parts, {
         maxAnisotropy: 2,
-        meleeWeaponId: m.role === 'archer' ? 'melee_claws' : meleeW,
-        rangedWeaponId: m.role === 'archer' ? rangedW : undefined,
+        meleeWeaponId: initialRanged ? 'melee_claws' : meleeW,
+        rangedWeaponId: initialRanged ? rangedW : undefined,
         eraGearIndex: state.eraIndex,
         squadRole: m.role,
         factionBannerColor: m.isCommander ? customAccent || '#f59e0b' : originFac?.primaryColor,
@@ -1934,7 +1977,11 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       const offset = new THREE.Vector3(Math.cos(angle) * 4.5, 0, Math.sin(angle) * 4.5);
       const ax = homeCampPos.x + offset.x;
       const az = homeCampPos.z + offset.z;
-      const pos = new THREE.Vector3(ax, groundHeightAt(ax, az), az);
+      const classMult = getSquadClassMultipliers(m.role);
+      const startY = classMult.isFlying
+        ? Math.max(groundHeightAt(ax, az), WATER_LEVEL) + classMult.flightAltitude
+        : groundHeightAt(ax, az);
+      const pos = new THREE.Vector3(ax, startY, az);
       rig.root.position.copy(pos);
       scene.add(rig.root);
 
@@ -2130,13 +2177,23 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       remainingSeconds: number;
       isRaider: boolean;
       raidTargetId?: 'player' | FactionId;
+      raidTactic?: RaidTacticKind;
+      isRaidCaptain?: boolean;
+      flankSign?: -1 | 1;
       isVassalHelper?: boolean;
     }[] = [];
 
     const queueBotWarriorTraining = (
       factionId: FactionId,
       role: SquadClass,
-      opts?: { isRaider?: boolean; raidTargetId?: 'player' | FactionId; isVassalHelper?: boolean }
+      opts?: {
+        isRaider?: boolean;
+        raidTargetId?: 'player' | FactionId;
+        raidTactic?: RaidTacticKind;
+        isRaidCaptain?: boolean;
+        flankSign?: -1 | 1;
+        isVassalHelper?: boolean;
+      }
     ) => {
       const activeQueuedForFaction = botTrainingQueue.filter((q) => q.factionId === factionId).length;
       if (activeQueuedForFaction >= 5) return;
@@ -2146,6 +2203,9 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         remainingSeconds: getUnitTrainingDurationSeconds(role),
         isRaider: Boolean(opts?.isRaider),
         raidTargetId: opts?.raidTargetId,
+        raidTactic: opts?.raidTactic,
+        isRaidCaptain: Boolean(opts?.isRaidCaptain),
+        flankSign: opts?.flankSign,
         isVassalHelper: Boolean(opts?.isVassalHelper),
       });
     };
@@ -2205,7 +2265,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
               limbs: a.customColor,
             }
           : saveRef.current.palette;
-      const allyWantsRanged = state.squadCombatStance === 'ranged';
+      const allyWantsRanged = a.role === 'flier' || a.role === 'archer' || state.squadCombatStance === 'ranged';
       a.rig = buildCreatureRig(paletteForAlly, saveRef.current.parts, {
         maxAnisotropy: 2,
         meleeWeaponId: allyWantsRanged ? 'melee_claws' : eraDef.unlockedMeleeWeaponId,
@@ -2263,9 +2323,14 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
     // Squad Damage: Regular allies suffer permadeath; Commander enters 60s self-revive!
     const damageAlly = (ally: AllyActor, dmg: number) => {
       if (!ally.recruited || ally.hp <= 0 || ally.reviveTimer > 0) return;
-      ally.hp -= dmg;
+      const allyStats = computeAllyStats(ally.role, ally.level, state.eraIndex, {
+        isCommander: Boolean(ally.isCommander),
+        upgradeTier: ally.upgradeTier,
+      });
+      const finalDmg = Math.max(1, Math.round(dmg * computeAllyArmorMitigation(allyStats.armor)));
+      ally.hp -= finalDmg;
       ally.hitFlash = 1.0;
-      spawnFloatingDamage(ally.pos, `-${dmg}`, '#fb7185');
+      spawnFloatingDamage(ally.pos, `-${finalDmg}`, '#fb7185');
       if (ally.hp <= 0) {
         const fallenName = ally.name;
         spawnParticles(ally.pos, 18, ally.isCommander ? '#fbbf24' : '#fb7185', 5.2, 1.1);
@@ -2310,7 +2375,8 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       isVassalHelper = false,
       isCommander = false,
       veteranLevel = 1,
-      forcedId?: string
+      forcedId?: string,
+      raidMeta?: { raidTactic?: RaidTacticKind; isRaidCaptain?: boolean; flankSign?: -1 | 1 }
     ): FactionWarrior => {
       const clampedVetLvl = Math.max(1, Math.min(10, Math.floor(veteranLevel)));
       const warriorSeedIdx = wi + (isRaider ? 37 : 0) + (isVassalHelper ? 73 : 0) + (forcedId ? hashSeedString(forcedId) % 97 : nextFactionWarriorSeq);
@@ -2326,12 +2392,15 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         fallbackSecondary: f.secondaryColor,
       });
 
+      const isRaidCaptain = Boolean(isRaider && raidMeta?.isRaidCaptain);
+      const tacticDef = raidMeta?.raidTactic ? RAID_TACTICS_CATALOG[raidMeta.raidTactic] : null;
       const wScale =
         (f.warriorScale ?? 1.0) *
         speciesBp.scaleMult *
         (isCommander ? 1.12 : 1.0) *
+        (isRaidCaptain && tacticDef ? tacticDef.captainScale : 1.0) *
         (1 + (clampedVetLvl - 1) * 0.02);
-      const wSpeedMult = Math.max(0.62, Math.min(1.24, (1 / Math.sqrt(Math.max(0.75, wScale))) * speciesBp.speedMult));
+      const wSpeedMult = Math.max(0.62, Math.min(1.28, (1 / Math.sqrt(Math.max(0.75, wScale))) * speciesBp.speedMult));
       const meleeW = factionWeaponForStyle(f.weaponStyle, f.eraIndex);
       const rangedW = role === 'archer' ? factionRangedForStyle(f.weaponStyle, f.eraIndex) : undefined;
 
@@ -2353,7 +2422,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       const rig = buildCreatureRig(
         {
           ...speciesBp.palette,
-          eyeIris: isVassalHelper ? '#34d399' : speciesBp.palette.eyeIris,
+          eyeIris: isVassalHelper ? '#34d399' : isRaidCaptain ? '#fde047' : speciesBp.palette.eyeIris,
         },
         speciesBp.parts,
         {
@@ -2362,15 +2431,15 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           rangedWeaponId: rangedW,
           eraGearIndex: f.eraIndex,
           squadRole: role,
-          factionBannerColor: isVassalHelper ? saveRef.current.palette.primary : f.primaryColor,
+          factionBannerColor: isVassalHelper ? saveRef.current.palette.primary : isRaidCaptain ? '#fbbf24' : f.primaryColor,
           posture: speciesBp.posture,
         }
       );
-      if (isCommander || clampedVetLvl >= 3) {
+      if (isCommander || isRaidCaptain || clampedVetLvl >= 3) {
         const cmdVisual = buildRankVisualsMesh(
-          (isCommander ? 2 : Math.max(1, getAllyVisualTier(clampedVetLvl, 0))) as 0 | 1 | 2 | 3,
-          isCommander,
-          f.primaryColor
+          (isRaidCaptain ? 3 : isCommander ? 2 : Math.max(1, getAllyVisualTier(clampedVetLvl, 0))) as 0 | 1 | 2 | 3,
+          isCommander || isRaidCaptain,
+          isRaidCaptain ? '#fbbf24' : f.primaryColor
         );
         if (cmdVisual) rig.root.add(cmdVisual);
       }
@@ -2386,7 +2455,8 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           (0.75 + wScale * 0.36) *
           speciesBp.hpMult *
           (1 + f.eraIndex * 0.14) *
-          (isCommander ? 1.32 : 1.0)) +
+          (isCommander ? 1.32 : 1.0) *
+          (isRaidCaptain && tacticDef ? tacticDef.captainHpMult : 1.0)) +
           vetHpBonus
       );
       const archTag =
@@ -2397,11 +2467,13 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         factionId: f.id,
         name: isCommander
           ? FACTION_COMMANDER_NAMES[f.id]
-          : isVassalHelper
-            ? `${f.name} · Вассал`
-            : clampedVetLvl > 1
-              ? `${f.name} · Ветеран ур.${clampedVetLvl}`
-              : `${f.name} · ${isRaider ? `Налётчик (${archTag})` : archTag}`,
+          : isRaidCaptain
+            ? `${f.name} · Вожак набега`
+            : isVassalHelper
+              ? `${f.name} · Вассал`
+              : clampedVetLvl > 1
+                ? `${f.name} · Ветеран ур.${clampedVetLvl}`
+                : `${f.name} · ${isRaider ? `Налётчик (${archTag})` : archTag}`,
         role,
         baseScale: wScale,
         speedMult: wSpeedMult,
@@ -2416,7 +2488,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           f.eraIndex * 3 +
           Math.round(wScale * 4) +
           (speciesBp.archetype === 'armored_beast' ? 4 : 0) +
-          (isCommander ? 4 : 0) +
+          (isCommander || isRaidCaptain ? 4 : 0) +
           Math.floor(vetGained * 0.8),
         alive: (f.relation !== 'captured' && f.relation !== 'destroyed') || isVassalHelper,
         respawnTimer: 0,
@@ -2428,6 +2500,9 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         walkPhase: wi,
         isRaider,
         raidTargetId,
+        raidTactic: raidMeta?.raidTactic,
+        isRaidCaptain,
+        flankSign: raidMeta?.flankSign,
         isVassalHelper,
         isCommander,
         level: clampedVetLvl,
@@ -2450,6 +2525,9 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         gatherPhase: 'idle',
         carryingLootKind: null,
         gatherCooldown: isGatherer ? 2.5 + wi * 3.0 : 999,
+        provokedTimer: 0,
+        provokedTargetKind: null,
+        provokedAllyId: null,
       };
       rig.root.visible = fw.alive;
       factionWarriors.push(fw);
@@ -2492,6 +2570,16 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       })),
       deadVisibleGhosts: factionWarriors.filter((fw) => !fw.alive && fw.rig.root.visible).length,
       activeGatherers: factionWarriors.filter((fw) => fw.alive && fw.gatherPhase && fw.gatherPhase !== 'idle').length,
+      alliesSummary: allies.map((a) => ({
+        id: a.id,
+        name: a.name,
+        role: a.role,
+        isCommander: Boolean(a.isCommander),
+        scale: Math.round(a.rig.root.scale.x * 100) / 100,
+        carryCapacity: getAllyCarryCapacity(a.role),
+        isFlying: getSquadClassMultipliers(a.role).isFlying,
+        y: Math.round(a.pos.y * 10) / 10,
+      })),
       playerPos: { x: Math.round(playerPos.x * 10) / 10, z: Math.round(playerPos.z * 10) / 10 },
       factions: state.factions.map((f) => ({
         id: f.id,
@@ -2505,6 +2593,36 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       vehicles: state.vehicles,
       vehicleMenuOpen: vehicleMenuOpenRef.current,
       cursorFree: state.cursorFree,
+      activeRaidTactic,
+      activeWorldEvent: activeWorldEvent
+        ? {
+            id: activeWorldEvent.id,
+            kind: activeWorldEvent.kind,
+            title: activeWorldEvent.title,
+            description: activeWorldEvent.description,
+            x: Math.round(activeWorldEvent.x * 10) / 10,
+            z: Math.round(activeWorldEvent.z * 10) / 10,
+            yaw: Math.round(activeWorldEvent.yaw * 100) / 100,
+            channelSec: activeWorldEvent.channelSec,
+            interactRadius: activeWorldEvent.interactRadius,
+            progress: Math.round(activeWorldEvent.progress * 100),
+            remainingSec: Math.round(activeWorldEvent.remainingSec),
+            dnaReward: activeWorldEvent.dnaReward,
+          }
+        : null,
+      spawnWorldEvent: (forcedKind?: WorldEventKind) => actionsRef.current.devSpawnWorldEvent(forcedKind),
+      alphaEventBoss: (() => {
+        const ab = wildActors.find((w) => w.isAlphaEventBoss && w.state !== 'ko');
+        return ab
+          ? { hp: Math.round(ab.hp), maxHp: Math.round(ab.maxHp), damage: ab.attackDmg, armor: ab.armor, scale: ab.baseScale }
+          : null;
+      })(),
+      bossPhases: bossEntries.map((b) => ({
+        id: b.state.def.id,
+        phase: b.state.phase,
+        state: b.state.state,
+        hp: Math.round(b.state.hp),
+      })),
     });
 
     // 38 Diverse Wild Fauna Across Land, Air & Deep Sea (including flying hunters, ranged spitters, venomous predators & stunning green giants!)
@@ -2683,6 +2801,243 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         walkPhase: i,
       };
     });
+
+    // Dynamic Random World Events (Beacon + Guardians / Golden Alpha Beast + Rare Trophy & DNA)
+    const cleanupWorldEventActors = (eventId?: string) => {
+      for (let wi = wildActors.length - 1; wi >= 0; wi--) {
+        const w = wildActors[wi];
+        if (w.worldEventId && (!eventId || w.worldEventId === eventId)) {
+          scene.remove(w.root);
+          wildActors.splice(wi, 1);
+        }
+      }
+    };
+
+    const disposeActiveWorldEvent = () => {
+      if (activeWorldEventRig) {
+        scene.remove(activeWorldEventRig.root);
+        activeWorldEventRig.dispose();
+        activeWorldEventRig = null;
+      }
+      if (activeWorldEvent) {
+        cleanupWorldEventActors(activeWorldEvent.id);
+        activeWorldEvent = null;
+      }
+    };
+
+    const spawnWorldEvent = (forcedKind?: WorldEventKind) => {
+      disposeActiveWorldEvent();
+      const kind = forcedKind ?? pickNextWorldEventKind(lastWorldEventKind, Math.random());
+      const ev = createWorldEvent(kind, state.eraIndex, worldEventSeq++);
+      lastWorldEventKind = kind;
+      activeWorldEvent = ev;
+      activeWorldEventRig = buildWorldEventRig(ev);
+      scene.add(activeWorldEventRig.root);
+
+      const eraMult = 1 + state.eraIndex * 0.28;
+      if (ev.kind === 'alpha_hunt') {
+        const alphaStats = computeAlphaBeastStats(state.eraIndex);
+        const built = buildWildCreatureMesh('predator', {
+          primary: '#b45309',
+          secondary: '#fef08a',
+          limbs: '#451a03',
+          pattern: 'tribal',
+        });
+        const gy = Math.max(0.3, groundHeightAt(ev.x, ev.z));
+        const alphaPos = new THREE.Vector3(ev.x, gy, ev.z);
+        built.root.position.copy(alphaPos);
+        built.root.scale.setScalar(alphaStats.baseScale);
+        scene.add(built.root);
+        wildActors.push({
+          id: `${ev.id}_alpha`,
+          archetype: 'predator',
+          name: 'Грозный Альфа-Зверь',
+          sizeTag: 'Свирепый Альфа-Хищник',
+          baseScale: alphaStats.baseScale,
+          origScale: alphaStats.baseScale,
+          speedMult: alphaStats.speedMult,
+          attackDmg: alphaStats.damage,
+          origAttackDmg: alphaStats.damage,
+          root: built.root,
+          bodyMat: built.bodyMat,
+          limbs: built.limbs,
+          pos: alphaPos,
+          vel: new THREE.Vector3(),
+          yaw: 0,
+          hp: alphaStats.maxHp,
+          maxHp: alphaStats.maxHp,
+          origMaxHp: alphaStats.maxHp,
+          armor: alphaStats.armor,
+          dnaReward: 65,
+          origDnaReward: 65,
+          xpReward: 95,
+          origXpReward: 95,
+          escalationTier: state.worldEscalationTier,
+          isAquatic: false,
+          isFlying: false,
+          flightAltitude: 0,
+          isSpitter: false,
+          spitCd: 2.0,
+          appliesPoison: alphaStats.appliesPoison,
+          appliesStun: false,
+          pearlReward: 0,
+          swimDepth: 0,
+          homePos: alphaPos.clone(),
+          state: 'wander',
+          timer: 1.2,
+          hitFlash: 0,
+          bleedTimer: 0,
+          bleedTickCd: 0,
+          koTimer: 0,
+          respawnTimer: 99999,
+          walkPhase: 0,
+          worldEventId: ev.id,
+          isAlphaEventBoss: true,
+          noRespawn: true,
+        });
+
+        // Spawn 2 fierce pack escorts guarding the Alpha Beast!
+        for (let ei = 0; ei < alphaStats.escortCount; ei++) {
+          const ang = ei * Math.PI + 0.7;
+          const ex = ev.x + Math.cos(ang) * 5.2;
+          const ez = ev.z + Math.sin(ang) * 5.2;
+          const ey = Math.max(0.3, groundHeightAt(ex, ez));
+          const escBuilt = buildWildCreatureMesh('predator', {
+            primary: '#92400e',
+            secondary: '#fde047',
+            limbs: '#292524',
+            pattern: 'stripes',
+          });
+          const escPos = new THREE.Vector3(ex, ey, ez);
+          const escScale = 1.32;
+          escBuilt.root.position.copy(escPos);
+          escBuilt.root.scale.setScalar(escScale);
+          scene.add(escBuilt.root);
+          const escHp = Math.round(alphaStats.maxHp * 0.28);
+          const escDmg = Math.round(alphaStats.damage * 0.58);
+          wildActors.push({
+            id: `${ev.id}_pack_${ei}`,
+            archetype: 'predator',
+            name: 'Вожак стаи Альфы',
+            sizeTag: 'Стая Альфы',
+            baseScale: escScale,
+            origScale: escScale,
+            speedMult: 1.08,
+            attackDmg: escDmg,
+            origAttackDmg: escDmg,
+            root: escBuilt.root,
+            bodyMat: escBuilt.bodyMat,
+            limbs: escBuilt.limbs,
+            pos: escPos,
+            vel: new THREE.Vector3(),
+            yaw: ang,
+            hp: escHp,
+            maxHp: escHp,
+            origMaxHp: escHp,
+            armor: Math.round(alphaStats.armor * 0.6),
+            dnaReward: 26,
+            origDnaReward: 26,
+            xpReward: 40,
+            origXpReward: 40,
+            escalationTier: state.worldEscalationTier,
+            isAquatic: false,
+            isFlying: false,
+            flightAltitude: 0,
+            isSpitter: false,
+            spitCd: 2.0,
+            appliesPoison: false,
+            appliesStun: false,
+            pearlReward: 0,
+            swimDepth: 0,
+            homePos: escPos.clone(),
+            state: 'wander',
+            timer: 1.4,
+            hitFlash: 0,
+            bleedTimer: 0,
+            bleedTickCd: 0,
+            koTimer: 0,
+            respawnTimer: 99999,
+            walkPhase: ei * 1.3,
+            worldEventId: ev.id,
+            noRespawn: true,
+          });
+        }
+      } else {
+        const gCount = ev.kind === 'golden_caravan' ? 3 : 2;
+        for (let gi = 0; gi < gCount; gi++) {
+          const ang = (gi / gCount) * Math.PI * 2 + 0.5;
+          const distR = ev.kind === 'golden_caravan' ? 5.8 : 4.4;
+          const gx = ev.x + Math.cos(ang) * distR;
+          const gz = ev.z + Math.sin(ang) * distR;
+          const gy = Math.max(0.3, groundHeightAt(gx, gz));
+          const arch: WildArchetype = ev.kind === 'meteor_relic' && gi === 1 ? 'spitter' : 'predator';
+          const built = buildWildCreatureMesh(arch, {
+            primary: ev.color,
+            secondary: '#fde047',
+            limbs: '#1e293b',
+            pattern: 'stripes',
+          });
+          const gPos = new THREE.Vector3(gx, gy, gz);
+          const gScale = ev.kind === 'golden_caravan' ? 1.2 : 1.12;
+          built.root.position.copy(gPos);
+          built.root.scale.setScalar(gScale);
+          scene.add(built.root);
+          const gHp = Math.round((ev.kind === 'golden_caravan' ? 165 : 130) * eraMult);
+          const gDmg = Math.round((ev.kind === 'golden_caravan' ? 16 : 13) * (1 + state.eraIndex * 0.16));
+          wildActors.push({
+            id: `${ev.id}_guard_${gi}`,
+            archetype: arch,
+            name: ev.kind === 'golden_caravan' ? 'Охранник каравана' : 'Страж события',
+            sizeTag: 'Страж события',
+            baseScale: gScale,
+            origScale: gScale,
+            speedMult: ev.kind === 'golden_caravan' ? 1.04 : 0.94,
+            attackDmg: gDmg,
+            origAttackDmg: gDmg,
+            root: built.root,
+            bodyMat: built.bodyMat,
+            limbs: built.limbs,
+            pos: gPos,
+            vel: new THREE.Vector3(),
+            yaw: ang,
+            hp: gHp,
+            maxHp: gHp,
+            origMaxHp: gHp,
+            armor: 5 + state.eraIndex * 2,
+            dnaReward: 24,
+            origDnaReward: 24,
+            xpReward: 34,
+            origXpReward: 34,
+            escalationTier: state.worldEscalationTier,
+            isAquatic: false,
+            isFlying: false,
+            flightAltitude: 0,
+            isSpitter: arch === 'spitter',
+            spitCd: 1.8,
+            appliesPoison: false,
+            appliesStun: false,
+            pearlReward: 0,
+            swimDepth: 0,
+            homePos: gPos.clone(),
+            state: 'wander',
+            timer: 1.4,
+            hitFlash: 0,
+            bleedTimer: 0,
+            bleedTickCd: 0,
+            koTimer: 0,
+            respawnTimer: 99999,
+            walkPhase: gi * 1.4,
+            worldEventId: ev.id,
+            noRespawn: true,
+          });
+        }
+      }
+
+      soundEngine.play('horn');
+      spawnParticles(new THREE.Vector3(ev.x, groundHeightAt(ev.x, ev.z) + 1.8, ev.z), 28, ev.color, 6.5, 1.4);
+      showToast(`★ ${ev.title}: ${ev.description}`, 6.2);
+      syncHudQuick();
+    };
 
     // Pooled Projectiles
     const projGeo = new THREE.DodecahedronGeometry(0.18, 0);
@@ -3375,6 +3730,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         appliesBleed?: boolean;
         hitstop?: number;
         sourceAlly?: AllyActor;
+        sourceGuard?: boolean;
         fromRemoteMqtt?: boolean;
       }
     ) => {
@@ -3389,6 +3745,49 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           recallVassalLevy(faction.id, 'из-за нападения');
         }
         showToast(`«${faction.name}» вступило в бой!`, 3.2);
+      }
+
+      // Immediately provoke the struck enemy AND alert nearby comrades so enemies NEVER ignore hits from player or squad!
+      let attackerKind: 'player' | 'ally' = 'player';
+      let attackerAllyId: string | null = null;
+      if (opts?.sourceAlly) {
+        attackerKind = 'ally';
+        attackerAllyId = opts.sourceAlly.id;
+      } else if (opts?.sourceGuard) {
+        attackerKind = 'ally';
+        attackerAllyId = '__city_guard__';
+      } else if (fromSkill === 'ally') {
+        let bestAllyId: string | null = null;
+        let bestDistSq = Infinity;
+        for (const a of allies) {
+          if (!a.recruited || a.reviveTimer > 0) continue;
+          const dSq = a.pos.distanceToSquared(target.pos);
+          if (dSq < bestDistSq) {
+            bestDistSq = dSq;
+            bestAllyId = a.id;
+          }
+        }
+        if (bestAllyId && bestDistSq <= 45 * 45) {
+          attackerKind = 'ally';
+          attackerAllyId = bestAllyId;
+        }
+      }
+      target.provokedTimer = Math.max(target.provokedTimer, 12.0);
+      target.provokedTargetKind = attackerKind;
+      target.provokedAllyId = attackerAllyId;
+      target.gatherPhase = 'idle';
+      for (const comrade of factionWarriors) {
+        if (!comrade.alive || comrade.id === target.id || comrade.factionId !== target.factionId || comrade.isVassalHelper) {
+          continue;
+        }
+        if (comrade.pos.distanceToSquared(target.pos) <= 16.5 * 16.5) {
+          comrade.provokedTimer = Math.max(comrade.provokedTimer, 8.5);
+          if (!comrade.provokedTargetKind) {
+            comrade.provokedTargetKind = attackerKind;
+            comrade.provokedAllyId = attackerAllyId;
+          }
+          comrade.gatherPhase = 'idle';
+        }
       }
 
       target.hp -= dmg;
@@ -3451,12 +3850,20 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
             };
             showToast(`Перехвачен добытчик врага: ${lootNames[droppedLoot]} и +12 ДНК!`, 3.5);
           }
+          if (target.isRaidCaptain) {
+            state.dnaPoints += 65;
+            state.campResources.ore += 5;
+            grantPlayerXp(55);
+            soundEngine.play('dna');
+            showToast('★ Вожак набега повержен! Трофей: +65 ДНК и +5 руды!', 4.2);
+          }
         }
         spawnParticles(target.pos, 20, '#f43f5e', 5.8, 1.3);
         if (target.isRaider) {
           const leftRaiders = factionWarriors.filter((w) => w.isRaider && w.alive).length;
           if (leftRaiders === 0) {
             activeRaidFactionName = null;
+            activeRaidTactic = null;
             for (const f of state.factions) f.isRaiding = false;
             state.dnaPoints += 45;
             grantPlayerXp(40);
@@ -4467,8 +4874,8 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           meta.parts,
           {
             maxAnisotropy: 2,
-            meleeWeaponId: cmdMeta.role === 'archer' ? 'melee_claws' : meta.meleeWeaponId,
-            rangedWeaponId: cmdMeta.role === 'archer' ? meta.rangedWeaponId : undefined,
+            meleeWeaponId: cmdMeta.role === 'archer' || cmdMeta.role === 'flier' ? 'melee_claws' : meta.meleeWeaponId,
+            rangedWeaponId: cmdMeta.role === 'archer' || cmdMeta.role === 'flier' ? meta.rangedWeaponId : undefined,
             eraGearIndex: meta.eraIndex,
             squadRole: cmdMeta.role,
             factionBannerColor: cmdMeta.color,
@@ -4479,11 +4886,16 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         const vTier = getAllyVisualTier(cmdMeta.level, cmdMeta.upgradeTier);
         const cmdVisual = buildRankVisualsMesh(vTier, true, cmdMeta.color);
         if (cmdVisual) cmdRig.root.add(cmdVisual);
-        cmdRig.root.scale.setScalar(1.06 * (1 + vTier * 0.05));
+        cmdRig.root.scale.setScalar(getSquadClassScale(cmdMeta.role, true) * (1 + vTier * 0.035));
         disableRigShadows(cmdRig);
+        const cmdMult = getSquadClassMultipliers(cmdMeta.role);
         const startCmdPos =
           rp.commanderPos?.clone() ??
-          new THREE.Vector3(rp.curPos.x + 2.4, groundHeightAt(rp.curPos.x + 2.4, rp.curPos.z + 2.4), rp.curPos.z + 2.4);
+          new THREE.Vector3(
+            rp.curPos.x + 2.4,
+            groundHeightAt(rp.curPos.x + 2.4, rp.curPos.z + 2.4) + (cmdMult.isFlying ? cmdMult.flightAltitude : 0),
+            rp.curPos.z + 2.4
+          );
         cmdRig.root.position.copy(startCmdPos);
         scene.add(cmdRig.root);
         rp.commanderRig = cmdRig;
@@ -4513,7 +4925,8 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           // Avoid duplicate rendering when the peer's dedicated commanderRig already renders their Commander
           if (u.isCmd && rp.commanderRig) continue;
           activeIds.add(u.id);
-          const uy = Math.max(WATER_LEVEL - 0.3, groundHeightAt(u.x, u.z));
+          const uMult = getSquadClassMultipliers(u.role);
+          const uy = Math.max(WATER_LEVEL - 0.3, groundHeightAt(u.x, u.z)) + (uMult.isFlying ? uMult.flightAltitude : 0);
           const vTier = Math.max(0, Math.min(3, Math.floor(u.tier ?? 0))) as 0 | 1 | 2 | 3;
           const vHash = `${u.role}|${u.color ?? ''}|${u.isCmd ? 1 : 0}|${u.isGuard ? 1 : 0}|${vTier}|${rp.state.eraIndex}|${rp.state.posture}`;
           let entry = rp.squadRigs.get(u.id);
@@ -4528,8 +4941,8 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
               : rp.state.palette;
             const unitRig = buildCreatureRig(unitPalette, rp.state.parts, {
               maxAnisotropy: 2,
-              meleeWeaponId: u.role === 'archer' ? 'melee_claws' : eraDef.unlockedMeleeWeaponId,
-              rangedWeaponId: u.role === 'archer' ? eraDef.unlockedRangedWeaponId : undefined,
+              meleeWeaponId: u.role === 'archer' || u.role === 'flier' ? 'melee_claws' : eraDef.unlockedMeleeWeaponId,
+              rangedWeaponId: u.role === 'archer' || u.role === 'flier' ? eraDef.unlockedRangedWeaponId : undefined,
               eraGearIndex: rp.state.eraIndex,
               squadRole: u.role,
               factionBannerColor: u.color || (u.isGuard ? '#38bdf8' : rp.state.palette.primary),
@@ -4544,7 +4957,9 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
               );
               if (rankMesh) unitRig.root.add(rankMesh);
             }
-            const unitScale = u.isGuard ? 1.08 : u.isCmd ? 1.06 * (1 + vTier * 0.05) : 1 + vTier * 0.04;
+            const unitScale = u.isGuard
+              ? 1.12
+              : getSquadClassScale(u.role, Boolean(u.isCmd)) * (1 + vTier * 0.035);
             unitRig.root.scale.setScalar(unitScale);
             disableRigShadows(unitRig);
             unitRig.root.position.copy(prevPos);
@@ -4659,7 +5074,8 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       for (const u of units) {
         if (u.isCmd && rp.commanderRig) continue;
         activeIds.add(u.id);
-        const uy = Math.max(WATER_LEVEL - 0.3, groundHeightAt(u.x, u.z));
+        const uMult = getSquadClassMultipliers(u.role);
+        const uy = Math.max(WATER_LEVEL - 0.3, groundHeightAt(u.x, u.z)) + (uMult.isFlying ? uMult.flightAltitude : 0);
         const vTier = Math.max(0, Math.min(3, Math.floor(u.tier ?? 0))) as 0 | 1 | 2 | 3;
         const vHash = `${u.role}|${u.color ?? ''}|${u.isCmd ? 1 : 0}|${u.isGuard ? 1 : 0}|${vTier}|${rp.state.eraIndex}|${rp.state.posture}`;
         let entry = rp.squadRigs.get(u.id);
@@ -4674,8 +5090,8 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
             : rp.state.palette;
           const unitRig = buildCreatureRig(unitPalette, rp.state.parts, {
             maxAnisotropy: 2,
-            meleeWeaponId: u.role === 'archer' ? 'melee_claws' : eraDef.unlockedMeleeWeaponId,
-            rangedWeaponId: u.role === 'archer' ? eraDef.unlockedRangedWeaponId : undefined,
+            meleeWeaponId: u.role === 'archer' || u.role === 'flier' ? 'melee_claws' : eraDef.unlockedMeleeWeaponId,
+            rangedWeaponId: u.role === 'archer' || u.role === 'flier' ? eraDef.unlockedRangedWeaponId : undefined,
             eraGearIndex: rp.state.eraIndex,
             squadRole: u.role,
             factionBannerColor: u.color || (u.isGuard ? '#38bdf8' : rp.state.palette.primary),
@@ -4690,7 +5106,9 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
             );
             if (rankMesh) unitRig.root.add(rankMesh);
           }
-          const unitScale = u.isGuard ? 1.08 : u.isCmd ? 1.06 * (1 + vTier * 0.05) : 1 + vTier * 0.04;
+          const unitScale = u.isGuard
+            ? 1.12
+            : getSquadClassScale(u.role, Boolean(u.isCmd)) * (1 + vTier * 0.035);
           unitRig.root.scale.setScalar(unitScale);
           disableRigShadows(unitRig);
           unitRig.root.position.copy(prevPos);
@@ -5853,7 +6271,12 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       }
 
       // 1. Catch nearby swimming fish (including giant deep-sea fish from boats!)
-      const fishReach = state.activeVehicleId === 'raft_boat' || state.activeVehicleId === 'sail_boat' ? 6.5 : 3.6;
+      const fishReach =
+        state.activeVehicleId === 'raft_boat' ||
+        state.activeVehicleId === 'sail_boat' ||
+        state.activeVehicleId === 'modern_boat'
+          ? 6.5
+          : 3.6;
       for (let fi = 0; fi < worldProps.fishAgents.length; fi++) {
         const f = worldProps.fishAgents[fi];
         if (!f.alive) continue;
@@ -7234,6 +7657,9 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         showToast('Dev: Очереди обучения, постройки транспорта, крафта и воскрешения ускорены!');
         syncHudQuick();
       },
+      devSpawnWorldEvent: (forcedKind?: WorldEventKind) => {
+        spawnWorldEvent(forcedKind);
+      },
       devTriggerDeath: () => {
         if (state.respawn.active) {
           showToast('Воскрешение уже идёт');
@@ -7933,7 +8359,17 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
                 Math.max(1, fac.garrisonSize),
                 bItem.isRaider,
                 bItem.raidTargetId,
-                Boolean(bItem.isVassalHelper)
+                Boolean(bItem.isVassalHelper),
+                false,
+                1,
+                undefined,
+                bItem.isRaider
+                  ? {
+                      raidTactic: bItem.raidTactic,
+                      isRaidCaptain: bItem.isRaidCaptain,
+                      flankSign: bItem.flankSign,
+                    }
+                  : undefined
               );
             }
           }
@@ -8862,6 +9298,13 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         if (comboResetTimer <= 0) comboStep = 1;
       }
 
+      let yawDeltaBank = playerYaw - prevPlayerYawForBank;
+      while (yawDeltaBank > Math.PI) yawDeltaBank -= Math.PI * 2;
+      while (yawDeltaBank < -Math.PI) yawDeltaBank += Math.PI * 2;
+      prevPlayerYawForBank = playerYaw;
+      const targetTurnBank = THREE.MathUtils.clamp((yawDeltaBank / Math.max(0.016, dt)) * 0.24, -1, 1);
+      playerTurnBank = THREE.MathUtils.lerp(playerTurnBank, targetTurnBank, 1 - Math.exp(-10 * dt));
+
       playerRig.update({
         moveSpeed: activeVehDef ? 0.1 : horizSpeed,
         walkPhase: playerWalkPhase,
@@ -8872,6 +9315,8 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         isHovering: isHoveringActive,
         attackProgress: attackAnim > 0 ? 1 - attackAnim : 0,
         comboStep,
+        isGuarding: state.isGuarding,
+        turnBank: playerTurnBank,
         hitFlash: playerHitFlash,
         squashY: playerSquashY,
         time: elapsed,
@@ -9320,6 +9765,10 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           }
         }
         const mult = getSquadClassMultipliers(ally.role);
+        const isFlier = mult.isFlying;
+        const allyCarryCap = getAllyCarryCapacity(ally.role);
+        const allyUsesRanged = isFlier || state.squadCombatStance === 'ranged';
+        const allyCdMult = computeAllyAttackCooldownMult(ally.role, ally.level, Boolean(ally.isCommander));
 
         let goalX = homeCampPos.x + ally.homeOffset.x;
         let goalZ = homeCampPos.z + ally.homeOffset.z;
@@ -9349,22 +9798,22 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           const strikeSiegeWall = (targetW: SolidWallCollider) => {
             const dW = Math.hypot(ally.pos.x - targetW.centerX, ally.pos.z - targetW.centerZ);
             const hitReach = Math.max(3.2, Math.max(targetW.halfWidth, targetW.halfDepth) + 1.95);
-            const useRangedOnWall = state.squadCombatStance === 'ranged' && !(ally.isCommander && ally.hasBatteringRam);
+            const useRangedOnWall = allyUsesRanged && !(ally.isCommander && ally.hasBatteringRam);
             if (useRangedOnWall && dW < 18.5 && ally.attackCd <= 0) {
-              ally.attackCd = ally.role === 'archer' ? 1.15 : 1.5;
+              ally.attackCd = (ally.role === 'archer' || isFlier ? 1.15 : 1.5) * allyCdMult;
               ally.attackAnim = 1.0;
               ally.yaw = Math.atan2(targetW.centerX - ally.pos.x, targetW.centerZ - ally.pos.z);
-              const lvlMult = computeAllyDamageBonusMult(ally.level, ally.upgradeTier, Boolean(ally.isCommander));
+              const lvlMult = computeAllyDamageBonusMult(ally.level, ally.upgradeTier, Boolean(ally.isCommander), ally.role, 'ranged');
               const dmg = Math.max(
                 6,
                 Math.round(m.derived.rangedBaseDamage * 0.45 * mult.rangedMult * eraDef.squadDamageMult * lvlMult)
               );
               damageWallNearPoint(targetW.centerX, targetW.centerZ, 3.4, dmg, false, false, undefined, false);
             } else if (dW <= hitReach && ally.attackCd <= 0) {
-              ally.attackCd = 1.55;
+              ally.attackCd = 1.55 * allyCdMult;
               ally.attackAnim = 1.0;
               ally.yaw = Math.atan2(targetW.centerX - ally.pos.x, targetW.centerZ - ally.pos.z);
-              const lvlMult = computeAllyDamageBonusMult(ally.level, ally.upgradeTier, Boolean(ally.isCommander));
+              const lvlMult = computeAllyDamageBonusMult(ally.level, ally.upgradeTier, Boolean(ally.isCommander), ally.role, 'melee');
               const normalAllyDmg = Math.max(
                 8,
                 Math.round(m.derived.meleeBaseDamage * 0.54 * mult.meleeMult * eraDef.squadDamageMult * lvlMult)
@@ -9640,8 +10089,8 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
               }
             }
           } else if (state.squadCommand === 'gather') {
-            if (isAllyCarrySatchelFull(ally.carrying, ALLY_CARRY_RETURN_THRESHOLD)) {
-              // Allied mobs collect at least 5 items before returning home to deposit the whole satchel!
+            if (isAllyCarrySatchelFull(ally.carrying, allyCarryCap)) {
+              // Gatherers carry up to 10 items per trip; all other warrior classes carry 5 items!
               goalX = homeCampPos.x;
               goalZ = homeCampPos.z;
               const dHome = Math.hypot(ally.pos.x - homeCampPos.x, ally.pos.z - homeCampPos.z);
@@ -9735,10 +10184,10 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
                   }
                 }
               } else {
-                // Periodic focused foraging fallback -> accumulates toward 5 items before heading home!
+                // Periodic focused foraging fallback -> accumulates toward class backpack capacity before heading home!
                 ally.gatherTimer -= dt;
                 if (ally.gatherTimer <= 0) {
-                  ally.gatherTimer = 6.0;
+                  ally.gatherTimer = 5.8;
                   const kind =
                     focus === 'food'
                       ? 'fruit'
@@ -9747,7 +10196,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
                         : focus === 'ore'
                           ? 'ore'
                           : 'wood';
-                  const amt = kind === 'fruit' ? 1 : 2;
+                  const amt = kind === 'fruit' ? Math.max(1, Math.round(mult.gatherMult * 0.8)) : Math.max(1, Math.round(1.6 * mult.gatherMult));
                   const nextSatchel = addToAllyCarrySatchel(ally.carrying, kind, amt);
                   setAllyCarryVisual(ally, nextSatchel);
                 }
@@ -9759,17 +10208,19 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           goalZ = homeCampPos.z + ally.homeOffset.z + Math.cos(elapsed * 0.35 + idx) * 1.4;
         }
 
-        // Smart 2-stage home-camp West Gate waypoint routing (including outer perimeter walkaround!)
+        // Smart 2-stage home-camp West Gate waypoint routing (Fliers soar directly over walls!)
         const homeWallR = getSettlementRingSpec(state.eraIndex, state.eraSubStage).wallRadius;
-        const allyGateRoute = computeSettlementGateWaypoint(
-          ally.pos.x,
-          ally.pos.z,
-          goalX,
-          goalZ,
-          homeCampPos.x,
-          homeCampPos.z,
-          homeWallR
-        );
+        const allyGateRoute = isFlier
+          ? { x: goalX, z: goalZ, routing: false }
+          : computeSettlementGateWaypoint(
+              ally.pos.x,
+              ally.pos.z,
+              goalX,
+              goalZ,
+              homeCampPos.x,
+              homeCampPos.z,
+              homeWallR
+            );
         goalX = allyGateRoute.x;
         goalZ = allyGateRoute.z;
 
@@ -9779,12 +10230,11 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         const combatTargetPos = chaseBoss
           ? new THREE.Vector3(chaseBoss.state.x, groundHeightAt(chaseBoss.state.x, chaseBoss.state.z), chaseBoss.state.z)
           : chaseFactionW?.pos ?? chaseWild?.pos ?? null;
-        const useRangedStance = state.squadCombatStance === 'ranged';
         const stopDist = allyGateRoute.routing
           ? 0.45
           : combatTargetPos
-            ? useRangedStance
-              ? ally.role === 'archer'
+            ? allyUsesRanged
+              ? ally.role === 'archer' || isFlier
                 ? 14.0
                 : 11.5
               : chaseBoss
@@ -9821,50 +10271,52 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           ally.vel.z = moveDirZ * spd;
           ally.pos.x += ally.vel.x * dt;
           ally.pos.z += ally.vel.z * dt;
-          const aWall = resolveWallsCollision(ally.pos.x, ally.pos.z, 0.72, cachedWalls, canPlayerPassGate);
-          if (aWall.collided) {
-            const pushX = aWall.x - ally.pos.x;
-            const pushZ = aWall.z - ally.pos.z;
-            ally.pos.x = aWall.x;
-            ally.pos.z = aWall.z;
-            const hitW = aWall.hitWallId ? cachedWalls.find((cw) => cw.id === aWall.hitWallId) : null;
-            const attackingEnemyWall =
-              state.squadCommand === 'attack' && hitW && !hitW.isStructure && hitW.ownerId !== homeSettlementId;
-            if (attackingEnemyWall && ally.attackCd <= 0 && hitW) {
-              ally.attackCd = 1.65;
-              ally.attackAnim = 1.0;
-              const lvlMultWall = computeAllyDamageBonusMult(ally.level, ally.upgradeTier, Boolean(ally.isCommander));
-              const normalAllyDmg = Math.max(
-                8,
-                Math.round(m.derived.meleeBaseDamage * 0.54 * mult.meleeMult * eraDef.squadDamageMult * lvlMultWall)
-              );
-              const holdingRam = Boolean(ally.isCommander && ally.hasBatteringRam);
-              const siegeBase = computeCommanderAttackDamage(normalAllyDmg, holdingRam);
-              damageWallNearPoint(hitW.centerX, hitW.centerZ, 2.8, siegeBase, false, false, undefined, holdingRam);
-              const spikeDmg = computeAllyWallSpikeBacklash();
-              if (hitW.hasSpikes && !holdingRam && spikeDmg > 0) {
-                damageAlly(ally, spikeDmg);
+          if (!isFlier) {
+            const aWall = resolveWallsCollision(ally.pos.x, ally.pos.z, 0.72, cachedWalls, canPlayerPassGate);
+            if (aWall.collided) {
+              const pushX = aWall.x - ally.pos.x;
+              const pushZ = aWall.z - ally.pos.z;
+              ally.pos.x = aWall.x;
+              ally.pos.z = aWall.z;
+              const hitW = aWall.hitWallId ? cachedWalls.find((cw) => cw.id === aWall.hitWallId) : null;
+              const attackingEnemyWall =
+                state.squadCommand === 'attack' && hitW && !hitW.isStructure && hitW.ownerId !== homeSettlementId;
+              if (attackingEnemyWall && ally.attackCd <= 0 && hitW) {
+                ally.attackCd = 1.65 * allyCdMult;
+                ally.attackAnim = 1.0;
+                const lvlMultWall = computeAllyDamageBonusMult(ally.level, ally.upgradeTier, Boolean(ally.isCommander), ally.role, 'melee');
+                const normalAllyDmg = Math.max(
+                  8,
+                  Math.round(m.derived.meleeBaseDamage * 0.54 * mult.meleeMult * eraDef.squadDamageMult * lvlMultWall)
+                );
+                const holdingRam = Boolean(ally.isCommander && ally.hasBatteringRam);
+                const siegeBase = computeCommanderAttackDamage(normalAllyDmg, holdingRam);
+                damageWallNearPoint(hitW.centerX, hitW.centerZ, 2.8, siegeBase, false, false, undefined, holdingRam);
+                const spikeDmg = computeAllyWallSpikeBacklash();
+                if (hitW.hasSpikes && !holdingRam && spikeDmg > 0) {
+                  damageAlly(ally, spikeDmg);
+                }
+              } else {
+                // Goal-aligned tangential wall/house slide so ally glides smoothly around city structures toward target!
+                const pLen = Math.hypot(pushX, pushZ) || 1;
+                const baseTangX = -pushZ / pLen;
+                const baseTangZ = pushX / pLen;
+                const dotGoal = baseTangX * moveDirX + baseTangZ * moveDirZ;
+                const side =
+                  Math.abs(dotGoal) > 0.14
+                    ? dotGoal >= 0
+                      ? 1
+                      : -1
+                    : (ally.slideDir ?? (idx % 2 === 0 ? 1 : -1));
+                ally.slideDir = side;
+                const tangX = baseTangX * side;
+                const tangZ = baseTangZ * side;
+                ally.pos.x += tangX * spd * dt * 1.05;
+                ally.pos.z += tangZ * spd * dt * 1.05;
+                const slideWall = resolveWallsCollision(ally.pos.x, ally.pos.z, 0.72, cachedWalls, canPlayerPassGate);
+                ally.pos.x = slideWall.x;
+                ally.pos.z = slideWall.z;
               }
-            } else {
-              // Goal-aligned tangential wall/house slide so ally glides smoothly around city structures toward target!
-              const pLen = Math.hypot(pushX, pushZ) || 1;
-              const baseTangX = -pushZ / pLen;
-              const baseTangZ = pushX / pLen;
-              const dotGoal = baseTangX * moveDirX + baseTangZ * moveDirZ;
-              const side =
-                Math.abs(dotGoal) > 0.14
-                  ? dotGoal >= 0
-                    ? 1
-                    : -1
-                  : (ally.slideDir ?? (idx % 2 === 0 ? 1 : -1));
-              ally.slideDir = side;
-              const tangX = baseTangX * side;
-              const tangZ = baseTangZ * side;
-              ally.pos.x += tangX * spd * dt * 1.05;
-              ally.pos.z += tangZ * spd * dt * 1.05;
-              const slideWall = resolveWallsCollision(ally.pos.x, ally.pos.z, 0.72, cachedWalls, canPlayerPassGate);
-              ally.pos.x = slideWall.x;
-              ally.pos.z = slideWall.z;
             }
           }
           // Strictly keep player allies outside intact foreign settlements until a wall or gate is destroyed!
@@ -9872,7 +10324,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
             ally.pos.x,
             ally.pos.z,
             0.72,
-            0,
+            isFlier ? mult.flightAltitude : 0,
             getSettlementPerimeterZones(),
             cachedWalls,
             canPlayerPassGate,
@@ -9901,10 +10353,10 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           ally.vel.set(0, 0, 0);
           if (combatTargetPos && ally.attackCd <= 0) {
             ally.yaw = Math.atan2(dx, dz);
-            const lvlMult = computeAllyDamageBonusMult(ally.level, ally.upgradeTier, Boolean(ally.isCommander));
             const paceScale = Math.max(0.75, m.derived.attackSpeedMult);
-            if (useRangedStance) {
-              ally.attackCd = (ally.role === 'archer' ? 1.85 : 2.15) / paceScale;
+            if (allyUsesRanged) {
+              const lvlMult = computeAllyDamageBonusMult(ally.level, ally.upgradeTier, Boolean(ally.isCommander), ally.role, 'ranged');
+              ally.attackCd = ((ally.role === 'archer' || isFlier ? 1.8 : 2.15) * allyCdMult) / paceScale;
               ally.attackAnim = 0.8;
               const origin = ally.pos.clone().add(new THREE.Vector3(0, 1.25, 0));
               let aimY = combatTargetPos.y + 1.15;
@@ -9949,7 +10401,8 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
                 shot.gravity
               );
             } else {
-              ally.attackCd = 1.55 / paceScale;
+              const lvlMult = computeAllyDamageBonusMult(ally.level, ally.upgradeTier, Boolean(ally.isCommander), ally.role, 'melee');
+              ally.attackCd = (1.55 * allyCdMult) / paceScale;
               ally.attackAnim = 1.0;
               const baseMeleeDmg = Math.max(
                 4,
@@ -9970,8 +10423,20 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         }
 
         const allyGround = groundHeightAt(ally.pos.x, ally.pos.z);
-        const allySwim = allyGround < WATER_LEVEL - 0.3;
-        ally.pos.y = allySwim ? WATER_LEVEL - 0.3 : allyGround;
+        const allySwim = !isFlier && allyGround < WATER_LEVEL - 0.3;
+        if (isFlier) {
+          const swoopingToGather =
+            state.squadCommand === 'gather' &&
+            !isAllyCarrySatchelFull(ally.carrying, allyCarryCap) &&
+            dist < 4.4;
+          const hoverOffset = swoopingToGather
+            ? 1.15
+            : mult.flightAltitude + Math.sin(elapsed * 2.8 + idx * 1.35) * 0.28;
+          const targetAirY = Math.max(allyGround, WATER_LEVEL) + hoverOffset;
+          ally.pos.y = THREE.MathUtils.lerp(ally.pos.y, targetAirY, 1 - Math.exp(-5.5 * dt));
+        } else {
+          ally.pos.y = allySwim ? WATER_LEVEL - 0.3 : allyGround;
+        }
         ally.rig.root.position.copy(ally.pos);
         ally.rig.root.rotation.y = ally.yaw;
         if (ally.ramMesh) {
@@ -9991,14 +10456,16 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
             moveSpeed: allySpeed,
             walkPhase: ally.walkPhase,
             isSwimming: allySwim,
-            isGrounded: !allySwim,
+            isGrounded: !isFlier && !allySwim,
             isGliding: false,
+            isFlying: isFlier,
+            isHovering: isFlier && allySpeed < 0.45,
             attackProgress: ally.attackAnim > 0 ? 1 - ally.attackAnim : 0,
             hitFlash: ally.hitFlash,
             squashY: 1,
             time: elapsed + idx * 0.9,
-            equippedRangedWeapon: useRangedStance ? eraDef.unlockedRangedWeaponId : undefined,
-            isAimingRanged: useRangedStance && Boolean(combatTargetPos),
+            equippedRangedWeapon: allyUsesRanged ? eraDef.unlockedRangedWeaponId : undefined,
+            isAimingRanged: allyUsesRanged && Boolean(combatTargetPos),
           });
         }
       }
@@ -10088,7 +10555,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
             const gDmg = 10 + state.eraIndex * 4 + (cg.level - 1) * 3;
             _v1.set(rawTx - cg.pos.x, 0, rawTz - cg.pos.z).normalize();
             if (threatFw) {
-              damageFactionWarrior(threatFw, gDmg, _v1, 3.8, 'ally');
+              damageFactionWarrior(threatFw, gDmg, _v1, 3.8, 'ally', { sourceGuard: true });
             } else if (threatWild) {
               damageWild(threatWild, gDmg, _v1, 3.8, 'ally');
             }
@@ -10187,18 +10654,41 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
             const existingTargetRaiders = factionWarriors.filter(
               (w) => w.isRaider && w.alive && w.raidTargetId === targetId
             ).length;
-            if (existingTargetRaiders < 4) {
-              const count = ev.raidersCount ?? 3;
+            const maxActiveRaiders =
+              targetId === 'player'
+                ? state.eraIndex >= 6
+                  ? 6
+                  : state.eraIndex >= 4
+                    ? 5
+                    : 4
+                : 4;
+            if (existingTargetRaiders < maxActiveRaiders) {
+              const count = Math.min(maxActiveRaiders - existingTargetRaiders, ev.raidersCount ?? 3);
+              const raidSeq = raidSeqCounter++;
+              const tactic =
+                targetId === 'player' && state.eraIndex >= 4 && raidSeq % 2 === 0
+                  ? RAID_TACTICS_CATALOG.siege_breach
+                  : selectRaidTactic(fac.id, fac.eraIndex, raidSeq);
               if (targetId === 'player') {
                 activeRaidFactionName = fac.name;
+                activeRaidTactic = tactic.kind;
               }
               for (let ri = 0; ri < count; ri++) {
-                const rRole: SquadClass = ri === 0 ? 'guardian' : ri % 2 === 1 ? 'archer' : 'infantry';
-                queueBotWarriorTraining(fac.id, rRole, { isRaider: true, raidTargetId: targetId });
+                const rRole: SquadClass = getRaiderRoleForTactic(tactic, ri);
+                queueBotWarriorTraining(fac.id, rRole, {
+                  isRaider: true,
+                  raidTargetId: targetId,
+                  raidTactic: tactic.kind,
+                  isRaidCaptain: tactic.hasCaptain && ri === 0,
+                  flankSign: ri % 2 === 0 ? 1 : -1,
+                });
               }
               if (targetId === 'player') {
                 soundEngine.play('horn');
-                showToast(`Тревога! Племя «${fac.name}» собирает набег (${count} бойц., обучение 45–60с)!`, 5.0);
+                showToast(
+                  `Тревога! ${tactic.label} племени «${fac.name}» (${count} бойц.) — ${tactic.shortHint}!`,
+                  5.4
+                );
               } else {
                 const targetFac = state.factions.find((tf) => tf.id === targetId);
                 showToast(`Война племён: «${fac.name}» готовит поход на «${targetFac?.name ?? 'соседей'}»!`, 4.2);
@@ -10253,6 +10743,37 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       };
 
       const playerCityWallR = getSettlementRingSpec(state.eraIndex, state.eraSubStage).wallRadius;
+      const playerAliveNow = !state.respawn.active && state.needs.hp > 0;
+      const liveEnemyDefenders: EnemyDefenderCandidate[] = [];
+      if (playerAliveNow) {
+        liveEnemyDefenders.push({
+          id: 'player',
+          kind: 'player',
+          x: playerPos.x,
+          z: playerPos.z,
+          alive: true,
+        });
+      }
+      for (const a of allies) {
+        if (a.recruited && a.reviveTimer <= 0) {
+          liveEnemyDefenders.push({
+            id: a.id,
+            kind: 'ally',
+            x: a.pos.x,
+            z: a.pos.z,
+            alive: true,
+          });
+        }
+      }
+      if (cityGuardActor && cityGuardActor.alive) {
+        liveEnemyDefenders.push({
+          id: '__city_guard__',
+          kind: 'ally',
+          x: cityGuardActor.pos.x,
+          z: cityGuardActor.pos.z,
+          alive: true,
+        });
+      }
 
       for (const fw of factionWarriors) {
         const fac = state.factions.find((f) => f.id === fw.factionId);
@@ -10273,6 +10794,9 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
             fw.alive = true;
             fw.hp = fw.maxHp;
             fw.bleedTimer = 0;
+            fw.provokedTimer = 0;
+            fw.provokedTargetKind = null;
+            fw.provokedAllyId = null;
             fw.pos.copy(fw.homePos);
             fw.flightAlt = fw.hasWings ? fw.targetFlightAlt : 0;
             fw.pos.y = groundHeightAt(fw.pos.x, fw.pos.z) + fw.flightAlt;
@@ -10350,6 +10874,13 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         fw.attackCd = Math.max(0, fw.attackCd - dt);
         fw.attackAnim = Math.max(0, fw.attackAnim - dt * 2.2);
         fw.hitFlash = Math.max(0, fw.hitFlash - dt * 4);
+        if (fw.provokedTimer > 0) {
+          fw.provokedTimer = Math.max(0, fw.provokedTimer - dt);
+          if (fw.provokedTimer === 0) {
+            fw.provokedTargetKind = null;
+            fw.provokedAllyId = null;
+          }
+        }
 
         if (fw.bleedTimer > 0) {
           fw.bleedTimer -= dt;
@@ -10370,6 +10901,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         let desiredGoalX = fw.homePos.x;
         let desiredGoalZ = fw.homePos.z;
         let swoopDownForCombat = false;
+        let engagingLiveDefender = false;
 
         const ownCampX = fw.isVassalHelper ? homeCampPos.x : fac.posX;
         const ownCampZ = fw.isVassalHelper ? homeCampPos.z : fac.posZ;
@@ -10530,8 +11062,10 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           const isHostileToPlayer =
             fac.relation === 'hostile' || (fw.isRaider && fw.raidTargetId === 'player');
           const playerAliveForFaction = !state.respawn.active && state.needs.hp > 0;
-          const playerNearFacCity =
-            playerAliveForFaction && Math.hypot(playerPos.x - fac.posX, playerPos.z - fac.posZ) < 42;
+          const hasNearbyDefender = liveEnemyDefenders.some(
+            (d) => Math.hypot(d.x - fw.pos.x, d.z - fw.pos.z) < (fw.isRaider ? 28 : 26)
+          );
+          const isProvoked = fw.provokedTimer > 0;
 
           if (invadingBot) {
             fw.gatherPhase = 'idle';
@@ -10554,8 +11088,12 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
                 invadingBot.rig.root.visible = false;
               }
             }
-          } else if (isDefendingHomeCity || (isHostileToPlayer && ((playerAliveForFaction && distPlayer < 25) || fw.isRaider))) {
-            // Interrupt resource gathering immediately if under attack / hostile combat!
+          } else if (
+            isProvoked ||
+            isDefendingHomeCity ||
+            (isHostileToPlayer && (fw.isRaider || hasNearbyDefender))
+          ) {
+            // Interrupt resource gathering immediately if under attack or hostile combat!
             fw.gatherPhase = 'idle';
             if (playerAliveForFaction && vision.hasRearDangerSense && distPlayer < 15) {
               const toEnemyX = (fw.pos.x - playerPos.x) / Math.max(0.1, distPlayer);
@@ -10563,68 +11101,188 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
               if (toEnemyX * playerForwardX + toEnemyZ * playerForwardZ < -0.2) rearDanger = true;
             }
 
-            // Pick closest target between player & nearby recruited squad ally (or rush back to defend city walls!)
-            const nearAlly =
-              allies
-                .filter(
-                  (a) =>
-                    a.recruited &&
-                    a.reviveTimer <= 0 &&
-                    (isDefendingHomeCity
-                      ? Math.hypot(a.pos.x - fac.posX, a.pos.z - fac.posZ) < 40
-                      : a.pos.distanceTo(fw.pos) < (playerAliveForFaction ? Math.min(distPlayer, 18) : 22))
-                )
-                .sort((a, b) => a.pos.distanceToSquared(fw.pos) - b.pos.distanceToSquared(fw.pos))[0] ?? null;
-            const targetPt = nearAlly
-              ? nearAlly.pos
-              : isDefendingHomeCity
-                ? playerNearFacCity
-                  ? playerPos
-                  : fw.homePos
-                : playerAliveForFaction && distPlayer < 24
-                  ? playerPos
-                  : homeCampPos;
-            const routed = routeWarriorStep(
-              targetPt.x,
-              targetPt.z,
+            // Strict Priority AI:
+            // 1) Immediate retaliation & engagement of Player / Squad / City Guard FIRST
+            // 2) City Gate SECOND while sealed
+            // 3) Main Hall THIRD once Gate/wall is breached!
+            const raidTacticDef = fw.isRaider && fw.raidTactic ? RAID_TACTICS_CATALOG[fw.raidTactic] : null;
+            const raidSpeedMult = raidTacticDef ? raidTacticDef.speedMult : 1.0;
+            const targetCitySpec =
               fw.isRaider && fw.raidTargetId === 'player'
                 ? { campX: homeCampPos.x, campZ: homeCampPos.z, wallR: playerCityWallR, ownerId: homeSettlementId }
-                : undefined
-            );
-            const distTarget = Math.hypot(targetPt.x - fw.pos.x, targetPt.z - fw.pos.z);
-            const stop = fw.role === 'archer' ? 13.5 : 2.3 * Math.max(1, fw.baseScale * 0.85);
-            if (distTarget < 6.5 && (nearAlly || (playerAliveForFaction && distPlayer < 9))) {
-              swoopDownForCombat = true;
-            }
-            if (distTarget > stop) {
-              advanceWarriorTowards(routed.x, routed.z, 2.75 * fw.speedMult * eraPace);
-            } else if (fw.attackCd <= 0 && (nearAlly || (playerAliveForFaction && distPlayer <= stop + 2.6))) {
-              fw.yaw = Math.atan2(targetPt.x - fw.pos.x, targetPt.z - fw.pos.z);
-              fw.attackCd = (fw.role === 'archer' ? 2.65 : 1.95) / Math.max(0.85, eraPace);
-              fw.attackAnim = 1.0;
-              if (fw.role === 'archer') {
-                const origin = fw.pos.clone().add(new THREE.Vector3(0, 1.2 * fw.baseScale, 0));
-                const shot = computeNpcProjectileShot({
-                  origin,
-                  target: { x: targetPt.x, y: targetPt.y + 1.0, z: targetPt.z },
-                  eraIndex: fac.eraIndex,
-                  weaponId: fw.rangedWeaponId,
-                  spreadRad: 0.045,
-                  randA: Math.random(),
-                  randB: Math.random(),
-                });
-                fireProjectile(
-                  origin,
-                  new THREE.Vector3(shot.velocity.x, shot.velocity.y, shot.velocity.z),
-                  11 + fac.eraIndex * 3,
-                  'enemy',
-                  fac.eraIndex,
-                  shot.gravity
+                : undefined;
+
+            const decision = resolveEnemyCombatPriority({
+              posX: fw.pos.x,
+              posZ: fw.pos.z,
+              provokedTimer: fw.provokedTimer,
+              provokedTargetKind: fw.provokedTargetKind,
+              provokedAllyId: fw.provokedAllyId,
+              defenders: liveEnemyDefenders,
+              engageRadius: isDefendingHomeCity ? 40 : fw.isRaider ? 28 : 26,
+              provokedMaxRange: 72,
+              siegeTargetOwnerId: fw.isRaider && fw.raidTargetId === 'player' ? homeSettlementId : null,
+              walls: cachedWalls,
+            });
+
+            if (decision.kind === 'player' || decision.kind === 'ally') {
+              engagingLiveDefender = true;
+              const targetAlly =
+                decision.kind === 'ally' && decision.targetId !== '__city_guard__'
+                  ? allies.find((a) => a.id === decision.targetId && a.recruited && a.reviveTimer <= 0) ?? null
+                  : null;
+              const targetIsGuard =
+                decision.kind === 'ally' &&
+                decision.targetId === '__city_guard__' &&
+                Boolean(cityGuardActor && cityGuardActor.alive);
+              const targetPt =
+                targetAlly
+                  ? targetAlly.pos
+                  : targetIsGuard && cityGuardActor
+                    ? cityGuardActor.pos
+                    : playerPos;
+
+              let approachX = targetPt.x;
+              let approachZ = targetPt.z;
+              const rawDistTarget = Math.hypot(targetPt.x - fw.pos.x, targetPt.z - fw.pos.z);
+              if (raidTacticDef?.kind === 'flank_ambush' && rawDistTarget > 15 && fw.flankSign && !isProvoked) {
+                const invD = 1 / Math.max(0.1, rawDistTarget);
+                const perpX = -(targetPt.z - fw.pos.z) * invD;
+                const perpZ = (targetPt.x - fw.pos.x) * invD;
+                approachX += perpX * fw.flankSign * 9.5;
+                approachZ += perpZ * fw.flankSign * 9.5;
+              }
+              const routed = routeWarriorStep(approachX, approachZ, targetCitySpec);
+              const stop = fw.role === 'archer' ? 13.5 : 2.35 * Math.max(1, fw.baseScale * 0.85);
+              if (rawDistTarget < 6.5) swoopDownForCombat = true;
+              if (rawDistTarget > stop) {
+                advanceWarriorTowards(routed.x, routed.z, 2.8 * fw.speedMult * raidSpeedMult * eraPace);
+              } else if (fw.attackCd <= 0) {
+                fw.yaw = Math.atan2(targetPt.x - fw.pos.x, targetPt.z - fw.pos.z);
+                fw.attackCd = (fw.role === 'archer' ? 2.55 : 1.9) / Math.max(0.85, eraPace);
+                fw.attackAnim = 1.0;
+                const hitDmg = Math.max(6, Math.round((11 + fac.eraIndex * 3) * fw.baseScale));
+                if (fw.role === 'archer') {
+                  const origin = fw.pos.clone().add(new THREE.Vector3(0, 1.2 * fw.baseScale, 0));
+                  const shot = computeNpcProjectileShot({
+                    origin,
+                    target: { x: targetPt.x, y: targetPt.y + 1.0, z: targetPt.z },
+                    eraIndex: fac.eraIndex,
+                    weaponId: fw.rangedWeaponId,
+                    spreadRad: 0.045,
+                    randA: Math.random(),
+                    randB: Math.random(),
+                  });
+                  fireProjectile(
+                    origin,
+                    new THREE.Vector3(shot.velocity.x, shot.velocity.y, shot.velocity.z),
+                    11 + fac.eraIndex * 3,
+                    'enemy',
+                    fac.eraIndex,
+                    shot.gravity
+                  );
+                } else if (targetAlly) {
+                  damageAlly(targetAlly, hitDmg);
+                } else if (targetIsGuard && cityGuardActor) {
+                  cityGuardActor.hp = Math.max(0, cityGuardActor.hp - hitDmg);
+                  cityGuardActor.hitFlash = 1.0;
+                  spawnFloatingDamage(cityGuardActor.pos, `-${hitDmg}`, '#fb923c');
+                  spawnParticles(cityGuardActor.pos, 8, '#f97316', 3.6, 0.8);
+                  if (cityGuardActor.hp <= 0) {
+                    cityGuardActor.alive = false;
+                    cityGuardActor.respawnTimer = 45;
+                    cityGuardActor.rig.root.visible = false;
+                    showToast('Страж города пал! Восстановится через 45с.', 3.4);
+                  }
+                } else if (playerAliveForFaction) {
+                  applyPlayerOrVehicleDamage(hitDmg, { trauma: 0.28, attackKind: 'melee' });
+                }
+              }
+            } else if (
+              (decision.kind === 'gate' || decision.kind === 'breach_wall' || decision.kind === 'main_hall') &&
+              decision.wall
+            ) {
+              // Priority 2 (City Gate first!) & Priority 3 (March through breach into Main Hall!)
+              const siegeWall = decision.wall;
+              const wallHalfSpan = Math.max(siegeWall.halfWidth, siegeWall.halfDepth);
+              const distWall = Math.hypot(siegeWall.centerX - fw.pos.x, siegeWall.centerZ - fw.pos.z);
+              const hitReach = fw.role === 'archer' ? Math.max(12.5, wallHalfSpan + 6.5) : wallHalfSpan + 2.25;
+              const routed = routeWarriorStep(
+                siegeWall.centerX,
+                siegeWall.centerZ,
+                decision.kind === 'main_hall' ? targetCitySpec : undefined
+              );
+              if (distWall < hitReach + 3.0) swoopDownForCombat = true;
+              if (distWall > hitReach) {
+                advanceWarriorTowards(routed.x, routed.z, 2.8 * fw.speedMult * raidSpeedMult * eraPace);
+              } else if (fw.attackCd <= 0) {
+                fw.yaw = Math.atan2(siegeWall.centerX - fw.pos.x, siegeWall.centerZ - fw.pos.z);
+                fw.attackCd = (fw.role === 'archer' ? 2.4 : 1.95) / Math.max(0.85, eraPace);
+                fw.attackAnim = 1.0;
+                const wallMult = raidTacticDef ? raidTacticDef.wallDamageMult : 1.0;
+                const siegeDmg = Math.round((11 + fac.eraIndex * 2.5) * wallMult * Math.max(0.9, fw.baseScale));
+                if (fw.role === 'archer') {
+                  const origin = fw.pos.clone().add(new THREE.Vector3(0, 1.2 * fw.baseScale, 0));
+                  const shot = computeNpcProjectileShot({
+                    origin,
+                    target: { x: siegeWall.centerX, y: groundHeightAt(siegeWall.centerX, siegeWall.centerZ) + 1.8, z: siegeWall.centerZ },
+                    eraIndex: fac.eraIndex,
+                    weaponId: fw.rangedWeaponId,
+                    spreadRad: 0.04,
+                    randA: Math.random(),
+                    randB: Math.random(),
+                  });
+                  fireProjectile(
+                    origin,
+                    new THREE.Vector3(shot.velocity.x, shot.velocity.y, shot.velocity.z),
+                    Math.max(8, Math.round(siegeDmg * 0.7)),
+                    'enemy',
+                    fac.eraIndex,
+                    shot.gravity
+                  );
+                }
+                damageWallNearPoint(
+                  siegeWall.centerX,
+                  siegeWall.centerZ,
+                  Math.max(2.8, wallHalfSpan + 1.4),
+                  siegeDmg,
+                  true,
+                  false,
+                  fw.factionId
                 );
-              } else if (nearAlly) {
-                damageAlly(nearAlly, Math.max(6, Math.round((11 + fac.eraIndex * 3) * fw.baseScale)));
-              } else if (playerAliveForFaction) {
-                applyPlayerOrVehicleDamage((11 + fac.eraIndex * 3) * fw.baseScale, { trauma: 0.28, attackKind: 'melee' });
+                if (siegeWall.hasSpikes && !siegeWall.isMainHall && fw.role !== 'archer') {
+                  const spikeDmg = 8 + (siegeWall.eraIndex ?? 0) * 3;
+                  fw.hp = Math.max(0, fw.hp - spikeDmg);
+                  fw.hitFlash = 0.25;
+                  spawnParticles(fw.pos.clone().add(new THREE.Vector3(0, 1.0, 0)), 6, '#e2e8f0', 3.4, 0.7);
+                  if (fw.hp <= 0) {
+                    fw.hp = 0;
+                    fw.alive = false;
+                    fw.rig.root.visible = false;
+                    fw.respawnTimer = fw.isRaider ? 9999 : getUnitTrainingDurationSeconds(fw.role);
+                    spawnParticles(fw.pos, 18, '#f43f5e', 5.2, 1.2);
+                    if (fw.isRaider) {
+                      const leftRaiders = factionWarriors.filter((w) => w.isRaider && w.alive).length;
+                      if (leftRaiders === 0) {
+                        activeRaidFactionName = null;
+                        activeRaidTactic = null;
+                        for (const f of state.factions) f.isRaiding = false;
+                        state.dnaPoints += 45;
+                        grantPlayerXp(40);
+                        soundEngine.play('horn');
+                        showToast('Набег отбит! Поселение в безопасности (+45 ДНК)', 4.0);
+                      }
+                    }
+                    continue;
+                  }
+                }
+              }
+            } else {
+              // No active live defender or remaining wall target: rally back to home camp or march into player camp center
+              const fallbackPt = isDefendingHomeCity ? fw.homePos : homeCampPos;
+              const routed = routeWarriorStep(fallbackPt.x, fallbackPt.z, targetCitySpec);
+              if (Math.hypot(fallbackPt.x - fw.pos.x, fallbackPt.z - fw.pos.z) > 2.8) {
+                advanceWarriorTowards(routed.x, routed.z, 2.55 * fw.speedMult * raidSpeedMult * eraPace);
               }
             }
           } else if (fw.isGatherer) {
@@ -10775,10 +11433,18 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           // Raiders siege their target settlement's walls (player OR another AI tribe!)
           const hitW = fwWall.hitWallId ? cachedWalls.find((cw) => cw.id === fwWall.hitWallId) : null;
           const targetOwner = fw.raidTargetId === 'player' ? homeSettlementId : fw.raidTargetId;
-          if (fw.isRaider && fw.attackCd <= 0 && hitW && !hitW.isStructure && hitW.ownerId === targetOwner) {
+          if (
+            fw.isRaider &&
+            !engagingLiveDefender &&
+            fw.attackCd <= 0 &&
+            hitW &&
+            !hitW.isStructure &&
+            hitW.ownerId === targetOwner
+          ) {
             fw.attackCd = 2.1;
             fw.attackAnim = 1.0;
-            damageWallNearPoint(hitW.centerX, hitW.centerZ, 2.5, 10, true, false, fw.factionId);
+            const wallMult = fw.raidTactic ? RAID_TACTICS_CATALOG[fw.raidTactic].wallDamageMult : 1.0;
+            damageWallNearPoint(hitW.centerX, hitW.centerZ, 2.5, Math.round(10 * wallMult), true, false, fw.factionId);
             // Spiked fortified walls deal thorny recoil damage back to melee raiders!
             if (hitW.hasSpikes) {
               const spikeDmg = 8 + (hitW.eraIndex ?? 0) * 3;
@@ -10795,6 +11461,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
                   const leftRaiders = factionWarriors.filter((w) => w.isRaider && w.alive).length;
                   if (leftRaiders === 0) {
                     activeRaidFactionName = null;
+                    activeRaidTactic = null;
                     for (const f of state.factions) f.isRaiding = false;
                     state.dnaPoints += 45;
                     grantPlayerXp(40);
@@ -10983,9 +11650,30 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         );
         if (
           activeMqtt &&
-          (prevBossState !== b.state.state || res.telegraphStarted || res.staggeredStarted || res.boulderImpact)
+          (prevBossState !== b.state.state ||
+            res.telegraphStarted ||
+            res.staggeredStarted ||
+            res.boulderImpact ||
+            res.shockwaveImpact ||
+            res.barrageImpact ||
+            res.phaseChanged)
         ) {
           scheduleImmediateMqttSnapshot();
+        }
+
+        if (res.phaseChanged === 2) {
+          soundEngine.playAt('horn', b.state.x, b.state.z, playerPos.x, playerPos.z, 62);
+          spawnParticles(
+            new THREE.Vector3(b.state.x, groundHeightAt(b.state.x, b.state.z) + 2.2, b.state.z),
+            42,
+            b.state.def.isAquatic ? '#22d3ee' : '#f97316',
+            9.5,
+            1.8
+          );
+          if (Math.hypot(playerPos.x - b.state.x, playerPos.z - b.state.z) < 48) {
+            state.trauma = Math.min(1, state.trauma + 0.52);
+          }
+          showToast(`⚡ «${b.state.def.name}» впадает в Ярость (Фаза II)! Атаки ускорены!`, 3.4);
         }
 
         if (res.telegraphStarted === 'boulder') {
@@ -10994,6 +11682,12 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         } else if (res.telegraphStarted === 'charge') {
           soundEngine.playAt('horn', b.state.x, b.state.z, playerPos.x, playerPos.z, 44);
           showToast(`${b.state.def.name}: таран! Шагните в сторону из полосы!`, 2.2);
+        } else if (res.telegraphStarted === 'shockwave') {
+          soundEngine.playAt('horn', b.state.x, b.state.z, playerPos.x, playerPos.z, 48);
+          showToast(`${b.state.def.name}: ударная волна! Прыгните [Пробел] или выйдите из круга!`, 2.5);
+        } else if (res.telegraphStarted === 'barrage') {
+          soundEngine.playAt('horn', b.state.x, b.state.z, playerPos.x, playerPos.z, 48);
+          showToast(`${b.state.def.name}: тройной залп! Выбегите из красных зон!`, 2.5);
         } else if (res.staggeredStarted) {
           showToast(`${b.state.def.name} оглушён! Наносите повышенный урон!`, 2.4);
         }
@@ -11027,6 +11721,76 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           }
         }
 
+        if (res.shockwaveImpact) {
+          const imp = res.shockwaveImpact;
+          const baseY = b.state.def.isAquatic
+            ? Math.max(groundHeightAt(imp.x, imp.z), WATER_LEVEL) + 0.4
+            : groundHeightAt(imp.x, imp.z) + 0.45;
+          for (let ri = 0; ri < 8; ri++) {
+            const ang = (ri / 8) * Math.PI * 2;
+            const px = imp.x + Math.cos(ang) * imp.radius * 0.62;
+            const pz = imp.z + Math.sin(ang) * imp.radius * 0.62;
+            spawnParticles(
+              new THREE.Vector3(px, baseY, pz),
+              5,
+              b.state.def.isAquatic ? '#38bdf8' : '#a855f7',
+              6.2,
+              1.1
+            );
+          }
+          soundEngine.playAt('hit', imp.x, imp.z, playerPos.x, playerPos.z, 52);
+          const distP = Math.hypot(playerPos.x - imp.x, playerPos.z - imp.z);
+          if (distP < 42) {
+            state.trauma = Math.min(1, state.trauma + 0.56 * Math.max(0.18, 1 - distP / 42));
+          }
+          if (distP <= imp.radius) {
+            const altAboveGround = playerPos.y - groundHeightAt(playerPos.x, playerPos.z);
+            if (!isJumpDodgingShockwave(altAboveGround)) {
+              applyPlayerOrVehicleDamage(imp.damage, {
+                prefix: 'ВОЛНА ',
+                trauma: 0.52,
+                color: '#c084fc',
+                attackKind: 'boss',
+              });
+              const nx = (playerPos.x - imp.x) / Math.max(0.2, distP);
+              const nz = (playerPos.z - imp.z) / Math.max(0.2, distP);
+              playerVel.x += nx * 8.5;
+              playerVel.z += nz * 8.5;
+            } else {
+              showToast('✓ Прыжок через ударную волну!', 1.8);
+            }
+          }
+        }
+
+        if (res.barrageImpact) {
+          const imp = res.barrageImpact;
+          let hitPlayer = false;
+          let nearAny = false;
+          for (const pt of imp.points) {
+            const py = b.state.def.isAquatic
+              ? Math.max(groundHeightAt(pt.x, pt.z), WATER_LEVEL) + 0.45
+              : groundHeightAt(pt.x, pt.z) + 0.5;
+            spawnParticles(new THREE.Vector3(pt.x, py, pt.z), 18, b.state.def.isAquatic ? '#38bdf8' : '#fb923c', 6.4, 1.35);
+            const dPt = Math.hypot(playerPos.x - pt.x, playerPos.z - pt.z);
+            if (dPt <= pt.radius) hitPlayer = true;
+            else if (dPt <= pt.radius + 7) nearAny = true;
+          }
+          soundEngine.playAt('hit', b.state.x, b.state.z, playerPos.x, playerPos.z, 50);
+          if (Math.hypot(playerPos.x - b.state.x, playerPos.z - b.state.z) < 46) {
+            state.trauma = Math.min(1, state.trauma + 0.45);
+          }
+          if (hitPlayer) {
+            applyPlayerOrVehicleDamage(imp.damage, {
+              prefix: 'ЗАЛП ',
+              trauma: 0.5,
+              color: '#f97316',
+              attackKind: 'boss',
+            });
+          } else if (nearAny) {
+            showToast('✓ Уклонение от тройного залпа!', 1.8);
+          }
+        }
+
         if (res.chargeHitCheck && !b.state.chargeHitDone) {
           const distP = Math.hypot(playerPos.x - res.chargeHitCheck.x, playerPos.z - res.chargeHitCheck.z);
           if (distP <= res.chargeHitCheck.radius + 0.6) {
@@ -11052,6 +11816,101 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         b.rig.update(b.state, elapsed, dt);
       }
 
+      // 5.5 DYNAMIC RANDOM WORLD EVENTS (Sky Beacon + Capture / Alpha Hunt + Rare Trophy & DNA)
+      if (!isMqttNonHost && gameStateRef.current === 'playing') {
+        if (!activeWorldEvent) {
+          worldEventTimer -= dt;
+          if (worldEventTimer <= 0) {
+            spawnWorldEvent();
+          }
+        } else {
+          const playerAliveForEv = !state.respawn.active && state.needs.hp > 0;
+          if (activeWorldEvent.kind === 'alpha_hunt') {
+            const alpha = wildActors.find((w) => w.worldEventId === activeWorldEvent?.id && w.isAlphaEventBoss && w.state !== 'ko');
+            if (alpha) {
+              activeWorldEvent.x = alpha.pos.x;
+              activeWorldEvent.z = alpha.pos.z;
+            }
+          } else if (activeWorldEvent.kind === 'golden_caravan') {
+            const preDist = playerAliveForEv
+              ? Math.hypot(activeWorldEvent.x - playerPos.x, activeWorldEvent.z - playerPos.z)
+              : 9999;
+            stepCaravanMovement(activeWorldEvent, dt, preDist <= activeWorldEvent.interactRadius);
+            // Keep living caravan escort guards marching cleanly alongside the moving convoy!
+            let escortIdx = 0;
+            for (const g of wildActors) {
+              if (g.worldEventId === activeWorldEvent.id && g.state !== 'ko') {
+                const ang = activeWorldEvent.yaw + (escortIdx - 1) * 1.85 + Math.PI * 0.5;
+                const tx = activeWorldEvent.x + Math.cos(ang) * 5.6;
+                const tz = activeWorldEvent.z + Math.sin(ang) * 5.6;
+                g.homePos.set(tx, Math.max(0.3, groundHeightAt(tx, tz)), tz);
+                // If guard fell far behind while wandering, smoothly nudge it toward the convoy
+                if (g.state !== 'chase') {
+                  const gdx = tx - g.pos.x;
+                  const gdz = tz - g.pos.z;
+                  const gd = Math.hypot(gdx, gdz);
+                  if (gd > 2.2) {
+                    const catchSpd = Math.min(gd, 5.2 * dt);
+                    g.pos.x += (gdx / gd) * catchSpd;
+                    g.pos.z += (gdz / gd) * catchSpd;
+                    g.pos.y = Math.max(0.3, groundHeightAt(g.pos.x, g.pos.z));
+                    g.yaw = Math.atan2(gdx, gdz);
+                  }
+                }
+                escortIdx++;
+              }
+            }
+          }
+          const guardiansAlive = wildActors.filter(
+            (w) => w.worldEventId === activeWorldEvent?.id && w.state !== 'ko'
+          ).length;
+          const alphaAlive = wildActors.some(
+            (w) => w.worldEventId === activeWorldEvent?.id && w.isAlphaEventBoss && w.state !== 'ko'
+          );
+          const alphaDefeated = activeWorldEvent.kind === 'alpha_hunt' && !alphaAlive;
+          const playerDistToEv = playerAliveForEv
+            ? Math.hypot(activeWorldEvent.x - playerPos.x, activeWorldEvent.z - playerPos.z)
+            : 9999;
+          const evTick = tickWorldEvent(activeWorldEvent, dt, playerDistToEv, guardiansAlive, alphaDefeated);
+          activeWorldEventRig?.update(activeWorldEvent, elapsed, dt);
+
+          if (evTick.completedNow) {
+            const doneEv = activeWorldEvent;
+            state.dnaPoints += doneEv.dnaReward;
+            grantPlayerXp(doneEv.xpReward);
+            state.campResources.wood += doneEv.resourceReward.wood;
+            state.campResources.stone += doneEv.resourceReward.stone;
+            state.campResources.ore += doneEv.resourceReward.ore;
+            if (doneEv.kind === 'ancient_obelisk') {
+              state.needs.hp = m.derived.maxHp;
+              state.needs.stamina = m.derived.maxStamina;
+            }
+            spawnParticles(
+              new THREE.Vector3(doneEv.x, groundHeightAt(doneEv.x, doneEv.z) + 1.6, doneEv.z),
+              40,
+              '#fde047',
+              7.5,
+              1.6
+            );
+            soundEngine.play('dna');
+            soundEngine.play('horn');
+            showToast(
+              `🏆 Событие «${doneEv.title}» завершено! +${doneEv.dnaReward} ДНК · Трофей: ${doneEv.trophyLabel}`,
+              5.6
+            );
+            disposeActiveWorldEvent();
+            worldEventTimer = WORLD_EVENT_SPAWN_INTERVAL_SEC;
+            syncHudQuick();
+          } else if (evTick.expiredNow) {
+            const expTitle = activeWorldEvent.title;
+            disposeActiveWorldEvent();
+            worldEventTimer = WORLD_EVENT_SPAWN_INTERVAL_SEC;
+            showToast(`Событие «${expTitle}» завершилось`, 3.4);
+            syncHudQuick();
+          }
+        }
+      }
+
       // 6. UPDATE 20 DIVERSE WILD FAUNA (Size-Dependent Speed, Vision Culling, Solid Walls)
       for (const w of wildActors) {
         w.hitFlash = Math.max(0, w.hitFlash - dt * 4.5);
@@ -11064,7 +11923,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
             w.root.rotation.z = (1 - w.koTimer / 0.45) * 1.4;
           } else {
             w.root.visible = false;
-            if (!isMqttNonHost) {
+            if (!isMqttNonHost && !w.noRespawn) {
               w.respawnTimer -= dt;
               if (w.respawnTimer <= 0) {
                 w.hp = w.maxHp;
@@ -11857,6 +12716,16 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           }
         }
 
+        if (activeWorldEvent && !activeWorldEvent.completed) {
+          mapEntities.push({
+            x: activeWorldEvent.x,
+            z: activeWorldEvent.z,
+            kind: 'event',
+            label: activeWorldEvent.shortLabel,
+            color: activeWorldEvent.color,
+          });
+        }
+
         // Closest engaged or nearby Colossal Boss for Boss Health Bar + Telegraph Warning
         let activeBossHud: WorldHudSnapshot['activeBoss'] = null;
         let bestBossDist = Infinity;
@@ -11870,6 +12739,10 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
               warn = '⚠ ВАЛУН! Выбегите из красного круга!';
             } else if (b.state.state === 'telegraph_charge') {
               warn = '⚠ ТАРАН! Отступите в сторону из красной полосы!';
+            } else if (b.state.state === 'telegraph_shockwave') {
+              warn = '⚠ УДАРНАЯ ВОЛНА! Прыгните [Пробел] или выйдите из круга!';
+            } else if (b.state.state === 'telegraph_barrage') {
+              warn = '⚠ ТРОЙНОЙ ЗАЛП! Выбегите из 3 красных зон!';
             } else if (b.state.state === 'staggered') {
               warn = '★ БОСС ОГЛУШЁН! Наносите повышенный урон (+35%)!';
             }
@@ -11882,16 +12755,47 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
               hp: b.state.hp,
               maxHp: b.state.maxHp,
               state: b.state.state,
+              phase: b.state.phase,
               telegraphWarning: warn,
             };
           }
         }
 
         const aliveRaidersCount = factionWarriors.filter((w) => w.isRaider && w.alive).length;
+        const activeRaidTacticDef = activeRaidTactic ? RAID_TACTICS_CATALOG[activeRaidTactic] : null;
         const activeRaidHud =
           aliveRaidersCount > 0 && activeRaidFactionName
-            ? { factionName: activeRaidFactionName, remainingRaiders: aliveRaidersCount }
+            ? {
+                factionName: activeRaidFactionName,
+                remainingRaiders: aliveRaidersCount,
+                tacticLabel: activeRaidTacticDef?.label,
+                tacticColor: activeRaidTacticDef?.color,
+              }
             : null;
+        const activeWorldEventHud: WorldHudSnapshot['activeWorldEvent'] = activeWorldEvent
+          ? (() => {
+              const distToEv = Math.hypot(activeWorldEvent.x - playerPos.x, activeWorldEvent.z - playerPos.z);
+              return {
+                id: activeWorldEvent.id,
+                kind: activeWorldEvent.kind,
+                title: activeWorldEvent.title,
+                shortLabel: activeWorldEvent.shortLabel,
+                objectiveHint: activeWorldEvent.objectiveHint,
+                description: activeWorldEvent.description,
+                distanceMeters: Math.round(distToEv),
+                remainingSec: Math.max(0, Math.ceil(activeWorldEvent.remainingSec)),
+                progress: activeWorldEvent.progress,
+                channelSec: activeWorldEvent.channelSec,
+                inZone: distToEv <= activeWorldEvent.interactRadius,
+                dnaReward: activeWorldEvent.dnaReward,
+                trophyLabel: activeWorldEvent.trophyLabel,
+                color: activeWorldEvent.color,
+                guardiansAlive: wildActors.filter(
+                  (w) => w.worldEventId === activeWorldEvent?.id && w.state !== 'ko'
+                ).length,
+              };
+            })()
+          : null;
 
         // Context prompt ONLY when right next to interactable!
         let contextHint: string | null = null;
@@ -12170,6 +13074,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           coopResting: state.coopResting,
           activeBoss: activeBossHud,
           activeRaid: activeRaidHud,
+          activeWorldEvent: activeWorldEventHud,
           coopRoom: mqttSnap
             ? {
                 code: mqttSnap.roomCode,
@@ -12265,6 +13170,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         scene.remove(b.rig.telegraphGroup);
         b.rig.dispose();
       }
+      disposeActiveWorldEvent();
 
       playerSettlement?.dispose();
       for (const fs of factionSettlements.values()) fs.dispose();
@@ -12425,6 +13331,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         onDevToggleVisionRing={() => actionsRef.current.devToggleVisionRing()}
         onDevFinishQueues={() => actionsRef.current.devFinishQueues()}
         onDevTriggerDeath={() => actionsRef.current.devTriggerDeath()}
+        onDevSpawnWorldEvent={() => actionsRef.current.devSpawnWorldEvent()}
         onJumpFreeCamToBase={() => actionsRef.current.jumpFreeCamToBase()}
         onDevAdvanceEscalation={() => actionsRef.current.devAdvanceEscalation()}
         onOpenCoopModal={onOpenCoopModal}

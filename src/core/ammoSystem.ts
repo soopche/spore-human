@@ -161,6 +161,7 @@ export function getAmmoTypeForWeapon(rangedWeaponId: string): AmmoType {
     case 'ranged_crossbow':
       return 'bolts';
     case 'ranged_musket':
+    case 'ranged_sniper':
       return 'bullets';
     case 'ranged_plasma':
       return 'plasma';

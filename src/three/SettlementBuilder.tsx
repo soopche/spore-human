@@ -146,7 +146,6 @@ export function getSettlementRingSpec(
       };
       break;
     case 5:
-    default:
       base = {
         eraIndex: 5,
         wallRadius: 21.0,  // +25% larger metropolis circumference
@@ -158,6 +157,22 @@ export function getSettlementRingSpec(
         walkableTop: true,
         jumpable: false,
         defensePositions: 8,
+        rampCount: 4,
+      };
+      break;
+    case 6:
+    default:
+      base = {
+        eraIndex: 6,
+        wallRadius: 24.0,  // Largest city in the game — Era 6 Modern Metropolis!
+        segmentCount: 24,
+        wallHeight: 5.8,
+        wallDepth: 3.6,
+        wallHp: 820,
+        gateHp: 640,
+        walkableTop: true,
+        jumpable: false,
+        defensePositions: 10,
         rampCount: 4,
       };
       break;
@@ -303,6 +318,34 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
       bumpScale: 0.12,
       roughness: 0.82,
     })
+  );
+  // Modern present-day materials (Era 6 — architectural concrete, asphalt, reflective tinted glass, warm floodlights)
+  const modernConcreteMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.78, metalness: 0.1 })
+  );
+  const modernDarkConcreteMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.72, metalness: 0.22 })
+  );
+  const asphaltMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: '#334155',
+      roughness: 0.92,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    })
+  );
+  const modernGlassMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: '#1e3a5f', roughness: 0.12, metalness: 0.82 })
+  );
+  const roadStripeMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.7 })
+  );
+  const helipadYellowMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.55 })
+  );
+  const modernBeaconRedMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: '#ef4444', emissive: '#dc2626', emissiveIntensity: 1.4 })
   );
   const darkStoneMat = trackMat(
     new THREE.MeshStandardMaterial({
@@ -451,17 +494,17 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
    */
   const addTownCourtyard = (wallR: number) => {
     const plazaR = Math.max(4.4, wallR - 0.75);
-    const floorMat = era >= 5 ? scifiMat : era >= 2 ? cobblePlazaMat : earthPlazaMat;
+    const floorMat = era === 6 ? asphaltMat : era === 5 ? scifiMat : era >= 2 ? cobblePlazaMat : earthPlazaMat;
 
-    const mainDisc = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(plazaR, plazaR + 0.25, 0.08, 28)), floorMat);
+    const mainDisc = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(plazaR, plazaR + 0.25, 0.08, 32)), floorMat);
     mainDisc.position.y = 0.03;
     mainDisc.receiveShadow = true;
     group.add(mainDisc);
 
     // Inner heart circle around the central campfire/plaza
-    const innerRingMat = era >= 5 ? techGlowMat : era >= 2 ? darkStoneMat : stoneMat;
+    const innerRingMat = era === 6 ? modernConcreteMat : era === 5 ? techGlowMat : era >= 2 ? darkStoneMat : stoneMat;
     const heartRing = new THREE.Mesh(
-      trackGeo(new THREE.RingGeometry(2.15, 2.55, 24)),
+      trackGeo(new THREE.RingGeometry(2.15, 2.65, 24)),
       innerRingMat
     );
     heartRing.rotation.x = -Math.PI / 2;
@@ -469,14 +512,29 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
     group.add(heartRing);
 
     // Main gate road leading west from center to the gate & slightly outside
-    const roadLen = wallR + 2.2;
-    const roadMat = era >= 5 ? darkStoneMat : era >= 2 ? darkStoneMat : earthPlazaMat;
-    const road = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(roadLen, 0.09, 2.45)), roadMat);
+    const roadLen = wallR + 2.4;
+    const roadMat = era === 6 ? asphaltMat : era >= 2 ? darkStoneMat : earthPlazaMat;
+    const road = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(roadLen, 0.09, era === 6 ? 3.2 : 2.45)), roadMat);
     road.position.set(-roadLen * 0.5 + 0.6, 0.04, 0);
     road.receiveShadow = true;
     group.add(road);
 
-    // Decorative roadside curb stones in Era 2+
+    // Era 6 modern white dashed center-lane stripes & pedestrian crosswalk near West Gate
+    if (era === 6) {
+      const dashCount = Math.max(4, Math.floor(wallR / 2.6));
+      for (let i = 1; i <= dashCount; i++) {
+        const dash = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.15, 0.02, 0.16)), roadStripeMat);
+        dash.position.set(-i * 2.4 + 0.4, 0.095, 0);
+        group.add(dash);
+      }
+      for (let c = -2; c <= 2; c++) {
+        const zebra = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.05, 0.02, 0.28)), roadStripeMat);
+        zebra.position.set(-wallR + 3.2, 0.096, c * 0.54);
+        group.add(zebra);
+      }
+    }
+
+    // Decorative roadside curb stones in Era 2–4
     if (era >= 2 && era <= 4) {
       const steps = Math.max(3, Math.floor(wallR / 2.2));
       for (let i = 1; i <= steps; i++) {
@@ -685,7 +743,7 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
     lz: number,
     size: number,
     wallH: number,
-    style: 'tribal' | 'medieval_wood' | 'medieval_stone' | 'scifi'
+    style: 'tribal' | 'medieval_wood' | 'medieval_stone' | 'scifi' | 'modern'
   ) => {
     const gy = localGroundY(lx, lz);
     const yawToCenter = Math.atan2(-lx, -lz); // Local +Z faces toward (0,0) courtyard center!
@@ -866,6 +924,53 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
         wallH + roofH,
         yawToCenter
       );
+    } else if (style === 'modern') {
+      // Era 6 present-day concrete & reflective glass office/apartment mid-rise
+      const w = size * 1.85;
+      const d = size * 1.65;
+      const lobby = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(w + 0.24, 0.45, d + 0.24)), modernDarkConcreteMat);
+      lobby.position.y = 0.22;
+      lobby.receiveShadow = true;
+      house.add(lobby);
+
+      const core = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(w, wallH, d)), modernConcreteMat);
+      core.position.y = 0.45 + wallH * 0.5;
+      core.castShadow = true;
+      core.receiveShadow = true;
+      house.add(core);
+
+      // Horizontal dark reflective glass window strips across floors
+      const floors = Math.max(2, Math.floor(wallH / 1.35));
+      for (let f = 0; f < floors; f++) {
+        const fy = 0.95 + f * (wallH / floors) * 0.88;
+        const glassBand = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(w + 0.08, 0.62, d + 0.08)), modernGlassMat);
+        glassBand.position.y = fy;
+        house.add(glassBand);
+      }
+
+      // Flat rooftop parapet + AC/ventilation unit + communication mast
+      const roofCap = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(w + 0.2, 0.24, d + 0.2)), modernDarkConcreteMat);
+      roofCap.position.y = 0.45 + wallH + 0.12;
+      house.add(roofCap);
+
+      const hvac = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(w * 0.36, 0.48, d * 0.34)), metalMat);
+      hvac.position.set(w * 0.18, 0.45 + wallH + 0.44, -d * 0.12);
+      house.add(hvac);
+
+      // Warm entrance canopy on ground floor
+      const entryDoor = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.1, 1.35, 0.16)), modernGlassMat);
+      entryDoor.position.set(0, 1.05, d * 0.5 + 0.05);
+      house.add(entryDoor);
+
+      registerStructureCollider(
+        `modern_${Math.round(lx)}_${Math.round(lz)}`,
+        lx,
+        lz,
+        w * 0.32,
+        d * 0.32,
+        wallH + 0.8,
+        yawToCenter
+      );
     } else {
       // Era 5 futuristic sci-fi habitat tower
       const w = size * 1.65;
@@ -936,8 +1041,8 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
 
     // Defensive outward spikes along the outer (+Z) wall face & battlements!
     if (hasSpikes && !isGate) {
-      const spikeMat = era >= 5 ? techGlowMat : era >= 3 ? spikeMetalMat : darkWoodMat;
-      const tipMat = era >= 5 ? techGlowMat : era >= 2 ? spikeMetalMat : beamMat;
+      const spikeMat = era === 5 ? techGlowMat : era >= 3 ? spikeMetalMat : darkWoodMat;
+      const tipMat = era === 5 ? techGlowMat : era >= 2 ? spikeMetalMat : beamMat;
       const spikeCount = Math.max(3, Math.floor(width / (subStage === 1 ? 0.78 : 1.05)));
       const spikeLen = subStage === 1 ? 0.88 : 0.66;
       const spikeRad = subStage === 1 ? 0.1 : 0.085;
@@ -963,7 +1068,7 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
 
     if (walkableTop && !isGate) {
       // Clear flat fighting deck planking/flagstone on top of the thick wall
-      const deckMat = era >= 5 ? scifiMat : era >= 3 ? darkStoneMat : darkWoodMat;
+      const deckMat = era === 6 ? modernDarkConcreteMat : era === 5 ? scifiMat : era >= 3 ? darkStoneMat : darkWoodMat;
       const deck = new THREE.Mesh(
         trackGeo(new THREE.BoxGeometry(width + 0.08, 0.14, depth * 0.86)),
         deckMat
@@ -975,7 +1080,7 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
       // Outer parapet breastwork along local +Z (outward) so defenders can shoot over safely!
       const breastwork = new THREE.Mesh(
         trackGeo(new THREE.BoxGeometry(width + 0.06, 0.46, Math.max(0.26, depth * 0.18))),
-        era >= 5 ? techGlowMat : segMat
+        era === 5 ? techGlowMat : era === 6 ? modernDarkConcreteMat : segMat
       );
       breastwork.position.set(0, height * 0.5 + 0.25, depth * 0.41);
       breastwork.castShadow = true;
@@ -995,7 +1100,7 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
           if (subStage === 1) {
             const crownSpike = new THREE.Mesh(
               trackGeo(new THREE.ConeGeometry(0.075, 0.42, 6)),
-              era >= 5 ? techGlowMat : spikeMetalMat
+              era === 5 ? techGlowMat : spikeMetalMat
             );
             crownSpike.position.set(mx, height * 0.5 + 1.08, depth * 0.41);
             holder.add(crownSpike);
@@ -1008,7 +1113,7 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
           const sx = -width * 0.44 + (sIdx / Math.max(1, topStakeCount - 1)) * width * 0.88;
           const tip = new THREE.Mesh(
             trackGeo(new THREE.ConeGeometry(0.11, 0.52, 6)),
-            era >= 5 ? techGlowMat : subStage === 1 ? spikeMetalMat : darkWoodMat
+            era === 5 ? techGlowMat : subStage === 1 || era === 6 ? spikeMetalMat : darkWoodMat
           );
           tip.position.set(sx, height * 0.5 + 0.68, depth * 0.41);
           holder.add(tip);
@@ -1180,14 +1285,14 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
     wallDepth: number,
     idx: number
   ) => {
-    const platW = era >= 5 ? 3.4 : era >= 4 ? 3.1 : era >= 3 ? 2.75 : 2.35;
-    const platD = era >= 5 ? 3.1 : era >= 4 ? 2.85 : era >= 3 ? 2.55 : 2.2;
+    const platW = era === 6 ? 3.8 : era === 5 ? 3.4 : era >= 4 ? 3.1 : era >= 3 ? 2.75 : 2.35;
+    const platD = era === 6 ? 3.4 : era === 5 ? 3.1 : era >= 4 ? 2.85 : era >= 3 ? 2.55 : 2.2;
     const radialPos = wallRadius + wallDepth * 0.16;
     const lx = Math.cos(angle) * radialPos;
     const lz = Math.sin(angle) * radialPos;
     const yaw = -angle + Math.PI / 2;
     const gy = localGroundY(lx, lz);
-    const baseMat = era >= 5 ? scifiMat : era >= 4 ? stoneMat : era >= 3 ? darkStoneMat : darkWoodMat;
+    const baseMat = era === 6 ? modernConcreteMat : era === 5 ? scifiMat : era >= 4 ? stoneMat : era >= 3 ? darkStoneMat : darkWoodMat;
 
     const bastion = new THREE.Group();
     bastion.position.set(lx, gy, lz);
@@ -1201,13 +1306,13 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
 
     const deck = new THREE.Mesh(
       trackGeo(new THREE.BoxGeometry(platW + 0.16, 0.16, platD + 0.16)),
-      era >= 5 ? darkStoneMat : era >= 3 ? stoneMat : woodMat
+      era === 6 ? modernDarkConcreteMat : era === 5 ? darkStoneMat : era >= 3 ? stoneMat : woodMat
     );
     deck.position.y = wallHeight + 0.05;
     deck.receiveShadow = true;
     bastion.add(deck);
 
-    const wallShieldMat = era >= 5 ? techGlowMat : era >= 3 ? stoneMat : woodMat;
+    const wallShieldMat = era === 6 ? modernDarkConcreteMat : era === 5 ? techGlowMat : era >= 3 ? stoneMat : woodMat;
     const frontRail = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(platW + 0.12, 0.65, 0.24)), wallShieldMat);
     frontRail.position.set(0, wallHeight + 0.36, platD * 0.46);
     bastion.add(frontRail);
@@ -1217,7 +1322,15 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
       bastion.add(sideRail);
     }
 
-    if (era >= 5) {
+    if (era === 6) {
+      // Modern watchtower floodlight pole (crisp warm LED beam, steel mast)
+      const pole = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.08, 0.11, 2.2, 8)), metalMat);
+      pole.position.set(0, wallHeight + 1.1, platD * 0.35);
+      bastion.add(pole);
+      const lampHead = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.75, 0.24, 0.28)), windowGlowMat);
+      lampHead.position.set(0, wallHeight + 2.22, platD * 0.38);
+      bastion.add(lampHead);
+    } else if (era === 5) {
       const turret = new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.36, 0)), techGlowMat);
       turret.position.set(0, wallHeight + 1.05, platD * 0.36);
       bastion.add(turret);
@@ -1323,7 +1436,7 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
         gateMarkers.position.set(wx, gyGate, wz);
         gateMarkers.rotation.y = yaw;
         const pillarH = Math.max(2.3, wallHeight + 1.25);
-        const pillarMat = era >= 5 ? scifiMat : era >= 2 ? darkStoneMat : beamMat;
+        const pillarMat = era === 6 ? modernDarkConcreteMat : era === 5 ? scifiMat : era >= 2 ? darkStoneMat : beamMat;
         for (const side of [-1, 1]) {
           const px = side * (gateWidth * 0.5 + 0.22);
           const pillar = new THREE.Mesh(
@@ -1337,7 +1450,7 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
 
           const beacon = new THREE.Mesh(
             trackGeo(new THREE.SphereGeometry(0.28, 8, 6)),
-            era >= 5 ? techGlowMat : fireMidMat
+            era === 6 ? windowGlowMat : era === 5 ? techGlowMat : fireMidMat
           );
           beacon.position.set(px, pillarH + 0.28, 0.14);
           gateMarkers.add(beacon);
@@ -1367,7 +1480,7 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
 
           const bridgeDeck = new THREE.Mesh(
             trackGeo(new THREE.BoxGeometry(gateWidth + 0.68, 0.28, Math.max(wallDepth * 1.08, 1.85))),
-            era >= 5 ? scifiMat : era >= 3 ? darkStoneMat : beamMat
+            era === 6 ? modernDarkConcreteMat : era === 5 ? scifiMat : era >= 3 ? darkStoneMat : beamMat
           );
           bridgeDeck.position.y = -0.08;
           bridgeDeck.castShadow = true;
@@ -1376,7 +1489,7 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
 
           const bridgeParapet = new THREE.Mesh(
             trackGeo(new THREE.BoxGeometry(gateWidth + 0.6, 0.48, Math.max(0.26, wallDepth * 0.18))),
-            era >= 5 ? techGlowMat : wallMat
+            era === 5 ? techGlowMat : wallMat
           );
           bridgeParapet.position.set(0, 0.26, wallDepth * 0.44);
           bridge.add(bridgeParapet);
@@ -1410,7 +1523,7 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
     }
 
     if (walkableTop && spec.rampCount > 0) {
-      const rampMat = era >= 5 ? scifiMat : era >= 3 ? stoneMat : woodMat;
+      const rampMat = era === 6 ? modernConcreteMat : era === 5 ? scifiMat : era >= 3 ? stoneMat : woodMat;
       const rampAngles = computeRampSegmentAngles(segCount, gateIdx, spec.rampCount);
       for (let r = 0; r < rampAngles.length; r++) {
         registerInteriorRamp(`ramp_${r}`, wallR, rampAngles[r], wallHeight, wallDepth, rampMat);
@@ -1450,7 +1563,7 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
     holder.position.set(lx, gy + height * 0.5 + 0.3, lz);
 
     const hallMat = trackMat((wallMat as THREE.MeshStandardMaterial).clone());
-    const trimMat = era >= 5 ? metalMat : era >= 3 ? darkStoneMat : beamMat;
+    const trimMat = era === 6 ? modernDarkConcreteMat : era === 5 ? metalMat : era >= 3 ? darkStoneMat : beamMat;
 
     // Stepped stone foundation base
     const plinth = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(width + 0.5, 0.45, depth + 0.5)), darkStoneMat);
@@ -1483,14 +1596,20 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
     doorFrame.position.set(-width * 0.5 - 0.05, -height * 0.5 + doorH * 0.5, 0);
     holder.add(doorFrame);
 
-    const doorPanel = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.3, doorH, doorW)), doorDarkMat);
+    const doorPanel = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(0.3, doorH, doorW)),
+      era === 6 ? modernGlassMat : doorDarkMat
+    );
     doorPanel.position.set(-width * 0.5 - 0.08, -height * 0.5 + doorH * 0.48, 0);
     holder.add(doorPanel);
 
     // Porch awning & twin entrance columns + stone steps
-    const porchRoof = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.15, 0.16, doorW + 0.95)), era >= 2 ? roofMat : darkWoodMat);
+    const porchRoof = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(1.15, 0.16, doorW + 0.95)),
+      era === 6 ? modernDarkConcreteMat : era >= 2 ? roofMat : darkWoodMat
+    );
     porchRoof.position.set(-width * 0.5 - 0.55, -height * 0.5 + doorH + 0.24, 0);
-    porchRoof.rotation.z = 0.24;
+    porchRoof.rotation.z = era === 6 ? 0.04 : 0.24;
     porchRoof.castShadow = true;
     holder.add(porchRoof);
     for (const side of [-1, 1]) {
@@ -1498,7 +1617,7 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
       col.position.set(-width * 0.5 - 0.96, -height * 0.5 + doorH * 0.5, side * (doorW * 0.5 + 0.3));
       holder.add(col);
       // Warm flanking entrance lanterns
-      const sconce = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.14, 7, 6)), era >= 5 ? techGlowMat : windowGlowMat);
+      const sconce = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.14, 7, 6)), era === 5 ? techGlowMat : windowGlowMat);
       sconce.position.set(-width * 0.5 - 0.96, -height * 0.5 + doorH * 0.85, side * (doorW * 0.5 + 0.3));
       holder.add(sconce);
     }
@@ -1507,7 +1626,7 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
     holder.add(porchStep);
 
     // Glowing mullioned windows along side and back facades
-    const glowMat = era >= 5 ? techGlowMat : windowGlowMat;
+    const glowMat = era === 6 ? modernGlassMat : era === 5 ? techGlowMat : windowGlowMat;
     for (const side of [-1, 1]) {
       for (const ox of [-width * 0.24, width * 0.24]) {
         const pane = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.64, 0.72, 0.1)), glowMat);
@@ -1518,7 +1637,7 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
       }
     }
 
-    // Tasteful compact twin vertical crest pennants flanking the porch (replaces ugly flat red slab!)
+    // Tasteful compact twin vertical crest pennants flanking the porch
     for (const side of [-1, 1]) {
       const pennant = new THREE.Mesh(
         trackGeo(new THREE.PlaneGeometry(0.5, Math.min(1.45, height * 0.45))),
@@ -1529,16 +1648,23 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
       holder.add(pennant);
     }
 
-    // Overhanging pitched hip roof + ridge crest + stone chimney
+    // Overhanging pitched hip roof (or flat modern rooftop deck in Era 6)
     const roofH = Math.max(1.55, height * 0.52);
-    const roof = new THREE.Mesh(
-      trackGeo(new THREE.ConeGeometry(Math.max(width, depth) * 0.84, roofH, 4)),
-      era >= 5 ? metalMat : era >= 2 ? roofMat : thatchMat
-    );
-    roof.rotation.y = Math.PI / 4;
-    roof.position.y = height * 0.5 + roofH * 0.48;
-    roof.castShadow = true;
-    holder.add(roof);
+    if (era === 6) {
+      const flatRoof = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(width + 0.36, 0.36, depth + 0.36)), modernDarkConcreteMat);
+      flatRoof.position.y = height * 0.5 + 0.22;
+      flatRoof.castShadow = true;
+      holder.add(flatRoof);
+    } else {
+      const roof = new THREE.Mesh(
+        trackGeo(new THREE.ConeGeometry(Math.max(width, depth) * 0.84, roofH, 4)),
+        era === 5 ? metalMat : era >= 2 ? roofMat : thatchMat
+      );
+      roof.rotation.y = Math.PI / 4;
+      roof.position.y = height * 0.5 + roofH * 0.48;
+      roof.castShadow = true;
+      holder.add(roof);
+    }
 
     if (era >= 1 && era <= 4) {
       const chimney = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.62, roofH + 0.9, 0.62)), darkStoneMat);
@@ -1547,11 +1673,11 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
       holder.add(chimney);
     }
 
-    if (subStage === 1) {
+    if (subStage === 1 && era !== 6) {
       const spire = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.08, 0.12, 2.2, 7)), metalMat);
       spire.position.y = height * 0.5 + roofH + 0.85;
       holder.add(spire);
-      const crest = new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.38, 0)), era >= 5 ? techGlowMat : windowGlowMat);
+      const crest = new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.38, 0)), era === 5 ? techGlowMat : windowGlowMat);
       crest.position.y = height * 0.5 + roofH + 2.05;
       holder.add(crest);
     }
@@ -1915,6 +2041,100 @@ export function buildSettlement3D(opts: SettlementVisualOptions): SettlementBuil
     if (!opts.isSoftwareGl) {
       fireLight = new THREE.PointLight('#7dd3fc', 3.4, 64, 1.1);
       fireLight.position.set(3.4, 8.8, -0.4);
+      group.add(fireLight);
+    }
+  }
+
+  // ================= ERA 6: PRESENT-DAY MODERN METROPOLIS (LARGEST CITY) =================
+  if (era === 6) {
+    const wallR = ringSpec.wallRadius;
+    addTownCourtyard(wallR);
+    buildCircularWallRing(ringSpec, modernConcreteMat, modernDarkConcreteMat, false, 'modwall');
+
+    // Modern Command Headquarters Skyscraper as the Main Hall
+    const hqX = 4.6;
+    const hqZ = -0.4;
+    const hqY = localGroundY(hqX, hqZ);
+    registerMainHall(hqX, hqZ, 6.2, 6.4, 6.0, 920, modernConcreteMat);
+
+    // Upper reflective glass office tower tiers atop the HQ base
+    const tier2 = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(4.6, 5.4, 4.4)), modernGlassMat);
+    tier2.position.set(hqX, hqY + 9.4, hqZ);
+    tier2.castShadow = true;
+    group.add(tier2);
+
+    const tier2Frame = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(4.85, 0.35, 4.65)), modernConcreteMat);
+    tier2Frame.position.set(hqX, hqY + 12.15, hqZ);
+    group.add(tier2Frame);
+
+    const tier3 = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(3.1, 3.8, 3.0)), modernGlassMat);
+    tier3.position.set(hqX, hqY + 14.1, hqZ);
+    tier3.castShadow = true;
+    group.add(tier3);
+
+    // Rooftop steel comms mast + aviation warning red beacon + satellite dish
+    const mast = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.08, 0.14, 4.4, 8)), metalMat);
+    mast.position.set(hqX, hqY + 18.2, hqZ);
+    group.add(mast);
+
+    const redBeacon = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.28, 8, 8)), modernBeaconRedMat);
+    redBeacon.position.set(hqX, hqY + 20.5, hqZ);
+    group.add(redBeacon);
+
+    const dish = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.78, 0.2, 0.45, 10)), modernConcreteMat);
+    dish.position.set(hqX + 1.05, hqY + 16.4, hqZ + 0.85);
+    dish.rotation.z = -0.45;
+    group.add(dish);
+
+    // 6 Modern concrete-and-glass city mid-rise towers neatly spaced inside the wide 24m perimeter
+    addHouse(-6.4, -7.8, 1.85, 6.2, 'modern');
+    addHouse(6.8, -8.2, 1.8, 5.6, 'modern');
+    addHouse(7.2, 8.0, 1.9, 6.6, 'modern');
+    addHouse(-6.4, 7.8, 1.75, 5.2, 'modern');
+    addHouse(-1.0, -12.2, 1.65, 4.8, 'modern');
+    addHouse(-1.0, 12.2, 1.7, 5.0, 'modern');
+
+    // Modern Streetlamps along the central boulevard
+    for (const lx of [-13.5, -5.5]) {
+      for (const side of [-1, 1]) {
+        const ly = localGroundY(lx, side * 2.5);
+        const pole = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.07, 0.09, 4.6, 7)), metalMat);
+        pole.position.set(lx, ly + 2.3, side * 2.5);
+        group.add(pole);
+        const arm = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.14, 0.1, 0.95)), metalMat);
+        arm.position.set(lx, ly + 4.55, side * 2.05);
+        group.add(arm);
+        const bulb = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.32, 0.12, 0.46)), windowGlowMat);
+        bulb.position.set(lx, ly + 4.46, side * 1.68);
+        group.add(bulb);
+      }
+    }
+
+    // Exterior Concrete Helipad outside the northern perimeter (-Z) with crisp yellow 'H' marking
+    const hpX = -1.5;
+    const hpZ = -(wallR + 5.6);
+    const hpY = localGroundY(hpX, hpZ);
+    const heliPad = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(4.6, 5.0, 0.42, 24)), asphaltMat);
+    heliPad.position.set(hpX, hpY + 0.21, hpZ);
+    heliPad.receiveShadow = true;
+    group.add(heliPad);
+
+    const heliCircle = new THREE.Mesh(trackGeo(new THREE.RingGeometry(3.35, 3.72, 28)), helipadYellowMat);
+    heliCircle.rotation.x = -Math.PI / 2;
+    heliCircle.position.set(hpX, hpY + 0.44, hpZ);
+    group.add(heliCircle);
+
+    const hLeft = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.45, 0.04, 2.9)), helipadYellowMat);
+    hLeft.position.set(hpX - 0.95, hpY + 0.44, hpZ);
+    const hRight = hLeft.clone();
+    hRight.position.x = hpX + 0.95;
+    const hBar = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.1, 0.04, 0.45)), helipadYellowMat);
+    hBar.position.set(hpX, hpY + 0.44, hpZ);
+    group.add(hLeft, hRight, hBar);
+
+    if (!opts.isSoftwareGl) {
+      fireLight = new THREE.PointLight('#fef3c7', 3.4, 72, 1.1);
+      fireLight.position.set(hqX, 11.5, hqZ);
       group.add(fireLight);
     }
   }

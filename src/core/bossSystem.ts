@@ -20,9 +20,22 @@ export type BossAiState =
   | 'melee_windup'
   | 'telegraph_boulder'
   | 'telegraph_charge'
+  | 'telegraph_shockwave'
+  | 'telegraph_barrage'
   | 'charging'
   | 'staggered'
   | 'dead';
+
+export type BossSkillKind = 'boulder' | 'charge' | 'shockwave' | 'barrage';
+
+export const BOSS_PHASE2_HP_THRESHOLD = 0.55;
+export const SHOCKWAVE_JUMP_CLEAR_ALTITUDE = 1.15;
+
+export interface BossBarrageZone {
+  x: number;
+  z: number;
+  radius: number;
+}
 
 export interface BossDefinition {
   id: BossId;
@@ -256,6 +269,8 @@ export interface BossRuntimeState {
   rewardMult: number;
   sizeMult: number;
   provoked: boolean;
+  /** 1 = Standard phase, 2 = Enraged phase (<= 55% HP, faster cooldowns + barrage combos) */
+  phase: 1 | 2;
   state: BossAiState;
   stateTimer: number;
   stateDuration: number;
@@ -263,12 +278,15 @@ export interface BossRuntimeState {
   meleeCooldown: number;
   telegraphX: number;
   telegraphZ: number;
+  shockwaveRadius: number;
+  barragePoints: BossBarrageZone[];
   chargeDirX: number;
   chargeDirZ: number;
   chargeStartX: number;
   chargeStartZ: number;
   chargeHitDone: boolean;
-  lastSkill: 'boulder' | 'charge';
+  lastSkill: BossSkillKind;
+  skillCycleIndex: number;
   respawnTimer: number;
   roamAngle: number;
 }
@@ -286,19 +304,23 @@ export function createInitialBossState(def: BossDefinition): BossRuntimeState {
     rewardMult: 1,
     sizeMult: 1,
     provoked: false,
+    phase: 1,
     state: 'passive_roam',
     stateTimer: 0,
     stateDuration: 0,
-    skillCooldown: 3.5,
+    skillCooldown: 3.2,
     meleeCooldown: 0,
     telegraphX: def.homeX,
     telegraphZ: def.homeZ,
+    shockwaveRadius: Math.round((def.boulderRadius + 5.8) * 10) / 10,
+    barragePoints: [],
     chargeDirX: 0,
     chargeDirZ: 1,
     chargeStartX: def.homeX,
     chargeStartZ: def.homeZ,
     chargeHitDone: false,
     lastSkill: 'charge',
+    skillCycleIndex: 0,
     respawnTimer: 0,
     roamAngle: 0,
   };
@@ -323,10 +345,45 @@ export function applyBossEscalation(boss: BossRuntimeState, esc: WorldEscalation
 
 export interface BossTickOutput {
   boulderImpact?: { x: number; z: number; radius: number; damage: number };
+  shockwaveImpact?: { x: number; z: number; radius: number; damage: number };
+  barrageImpact?: { points: BossBarrageZone[]; damage: number };
   meleeStrike?: { x: number; z: number; range: number; damage: number };
   chargeHitCheck?: { x: number; z: number; radius: number; damage: number };
-  telegraphStarted?: 'boulder' | 'charge';
+  telegraphStarted?: BossSkillKind;
+  phaseChanged?: 2;
   staggeredStarted?: boolean;
+}
+
+/**
+ * Returns true if the player jumped/flew high enough above ground to clear a boss ground shockwave!
+ */
+export function isJumpDodgingShockwave(altitudeAboveGround: number): boolean {
+  return altitudeAboveGround >= SHOCKWAVE_JUMP_CLEAR_ALTITUDE;
+}
+
+/**
+ * Selects the next telegraphed boss skill based on distance, phase, and rotation index so attacks stay varied.
+ */
+export function selectNextBossSkill(
+  boss: Pick<BossRuntimeState, 'phase' | 'lastSkill' | 'skillCycleIndex' | 'shockwaveRadius'>,
+  distTarget: number
+): BossSkillKind {
+  // Close-range pressure -> seismic shockwave if not just used!
+  if (distTarget <= boss.shockwaveRadius * 0.92 && boss.lastSkill !== 'shockwave') {
+    return 'shockwave';
+  }
+  const pool: BossSkillKind[] =
+    boss.phase === 2
+      ? ['barrage', 'charge', 'shockwave', 'boulder']
+      : ['boulder', 'shockwave', 'charge'];
+  for (let attempt = 0; attempt < pool.length; attempt++) {
+    const candidate = pool[(boss.skillCycleIndex + attempt) % pool.length];
+    if (candidate === boss.lastSkill) continue;
+    if (candidate === 'charge' && distTarget > 24) continue;
+    if (candidate === 'shockwave' && distTarget > boss.shockwaveRadius + 3.5) continue;
+    return candidate;
+  }
+  return boss.phase === 2 ? 'barrage' : 'boulder';
 }
 
 /**
@@ -527,6 +584,8 @@ export function stepBossAI(
       boss.x = boss.def.homeX;
       boss.z = boss.def.homeZ;
       boss.provoked = false;
+      boss.phase = 1;
+      boss.barragePoints = [];
       boss.state = 'passive_roam';
       boss.stateTimer = 0;
     }
@@ -546,7 +605,7 @@ export function stepBossAI(
     if (targetAlive && distTarget <= boss.def.aggroRadius) {
       boss.provoked = true;
       boss.state = 'chase';
-      boss.skillCooldown = 2.6;
+      boss.skillCooldown = 2.4;
     } else {
       boss.roamAngle += dt * 0.22;
       const goalX = boss.def.homeX + Math.cos(boss.roamAngle) * 7.5;
@@ -562,15 +621,29 @@ export function stepBossAI(
       if (boss.hp < boss.maxHp) {
         boss.hp = Math.min(boss.maxHp, boss.hp + dt * 12);
       }
+      if (boss.hp > boss.maxHp * BOSS_PHASE2_HP_THRESHOLD) {
+        boss.phase = 1;
+      }
       return out;
     }
   }
+
+  // Trigger Phase 2 Enrage smoothly at <= 55% HP!
+  if (boss.phase === 1 && boss.hp <= boss.maxHp * BOSS_PHASE2_HP_THRESHOLD) {
+    boss.phase = 2;
+    boss.skillCooldown = Math.min(boss.skillCooldown, 1.4);
+    out.phaseChanged = 2;
+  }
+
+  const phaseCdMult = boss.phase === 2 ? 0.78 : 1.0;
+  const phaseSpeedMult = boss.phase === 2 ? 1.15 : 1.0;
 
   // Leash back if player fled far away
   if (!targetAlive || distHome > boss.def.leashRadius || distTarget > boss.def.leashRadius + 14) {
     boss.provoked = false;
     boss.state = 'passive_roam';
     boss.stateTimer = 0;
+    boss.barragePoints = [];
     return out;
   }
 
@@ -578,14 +651,13 @@ export function stepBossAI(
     boss.stateTimer -= dt;
     if (boss.stateTimer <= 0) {
       boss.state = 'chase';
-      boss.skillCooldown = 3.2;
+      boss.skillCooldown = 2.8 * phaseCdMult;
     }
     return out;
   }
 
   if (boss.state === 'telegraph_boulder') {
     boss.stateTimer -= dt;
-    // Boss faces target spot during windup
     boss.yaw = Math.atan2(boss.telegraphX - boss.x, boss.telegraphZ - boss.z);
     if (boss.stateTimer <= 0) {
       out.boulderImpact = {
@@ -595,7 +667,38 @@ export function stepBossAI(
         damage: Math.round(boss.def.boulderDamage * (boss.damageMult || 1)),
       };
       boss.state = 'chase';
-      boss.skillCooldown = 5.4;
+      boss.skillCooldown = 4.6 * phaseCdMult;
+    }
+    return out;
+  }
+
+  if (boss.state === 'telegraph_shockwave') {
+    boss.stateTimer -= dt;
+    boss.yaw = Math.atan2(dx, dz);
+    if (boss.stateTimer <= 0) {
+      out.shockwaveImpact = {
+        x: boss.x,
+        z: boss.z,
+        radius: boss.shockwaveRadius,
+        damage: Math.round(boss.def.boulderDamage * 0.92 * (boss.damageMult || 1)),
+      };
+      boss.state = 'chase';
+      boss.skillCooldown = 4.8 * phaseCdMult;
+    }
+    return out;
+  }
+
+  if (boss.state === 'telegraph_barrage') {
+    boss.stateTimer -= dt;
+    boss.yaw = Math.atan2(boss.telegraphX - boss.x, boss.telegraphZ - boss.z);
+    if (boss.stateTimer <= 0) {
+      out.barrageImpact = {
+        points: boss.barragePoints.map((p) => ({ ...p })),
+        damage: Math.round(boss.def.boulderDamage * 0.85 * (boss.damageMult || 1)),
+      };
+      boss.barragePoints = [];
+      boss.state = 'chase';
+      boss.skillCooldown = 5.0 * phaseCdMult;
     }
     return out;
   }
@@ -604,7 +707,8 @@ export function stepBossAI(
     boss.stateTimer -= dt;
     if (boss.stateTimer <= 0) {
       boss.state = 'charging';
-      boss.stateDuration = boss.def.chargeLength / boss.def.chargeSpeed;
+      const effChargeSpeed = boss.def.chargeSpeed * phaseSpeedMult;
+      boss.stateDuration = boss.def.chargeLength / effChargeSpeed;
       boss.stateTimer = boss.stateDuration;
       boss.chargeHitDone = false;
     }
@@ -613,8 +717,9 @@ export function stepBossAI(
 
   if (boss.state === 'charging') {
     boss.stateTimer -= dt;
-    boss.x += boss.chargeDirX * boss.def.chargeSpeed * dt;
-    boss.z += boss.chargeDirZ * boss.def.chargeSpeed * dt;
+    const effChargeSpeed = boss.def.chargeSpeed * phaseSpeedMult;
+    boss.x += boss.chargeDirX * effChargeSpeed * dt;
+    boss.z += boss.chargeDirZ * effChargeSpeed * dt;
     out.chargeHitCheck = {
       x: boss.x,
       z: boss.z,
@@ -623,8 +728,8 @@ export function stepBossAI(
     };
     if (boss.stateTimer <= 0) {
       boss.state = 'staggered';
-      boss.stateDuration = 2.1;
-      boss.stateTimer = 2.1;
+      boss.stateDuration = boss.phase === 2 ? 1.85 : 2.1;
+      boss.stateTimer = boss.stateDuration;
       out.staggeredStarted = true;
     }
     return out;
@@ -640,7 +745,7 @@ export function stepBossAI(
         damage: Math.round(boss.def.meleeDamage * (boss.damageMult || 1)),
       };
       boss.state = 'chase';
-      boss.meleeCooldown = 2.3;
+      boss.meleeCooldown = 2.2 * phaseCdMult;
     }
     return out;
   }
@@ -648,14 +753,16 @@ export function stepBossAI(
   // Default engaged state: 'chase'
   boss.yaw = Math.atan2(dx, dz);
 
-  // Trigger dodgeable telegraphed special skills when cooldown is ready
-  if (boss.skillCooldown <= 0 && distTarget >= 6.5 && distTarget <= 30) {
-    const pickCharge = boss.lastSkill === 'boulder' && distTarget <= 23;
-    if (pickCharge) {
-      boss.lastSkill = 'charge';
+  // Trigger varied dodgeable telegraphed special skills when cooldown is ready
+  if (boss.skillCooldown <= 0 && distTarget >= 3.2 && distTarget <= 32) {
+    const skill = selectNextBossSkill(boss, distTarget);
+    boss.lastSkill = skill;
+    boss.skillCycleIndex = (boss.skillCycleIndex + 1) % 12;
+
+    if (skill === 'charge') {
       boss.state = 'telegraph_charge';
-      boss.stateDuration = 1.75;
-      boss.stateTimer = 1.75;
+      boss.stateDuration = boss.phase === 2 ? 1.45 : 1.7;
+      boss.stateTimer = boss.stateDuration;
       const len = Math.max(0.01, distTarget);
       boss.chargeDirX = dx / len;
       boss.chargeDirZ = dz / len;
@@ -664,28 +771,59 @@ export function stepBossAI(
       boss.yaw = Math.atan2(boss.chargeDirX, boss.chargeDirZ);
       out.telegraphStarted = 'charge';
       return out;
-    } else {
-      boss.lastSkill = 'boulder';
-      boss.state = 'telegraph_boulder';
-      boss.stateDuration = 1.65;
-      boss.stateTimer = 1.65;
-      boss.telegraphX = targetX;
-      boss.telegraphZ = targetZ;
-      out.telegraphStarted = 'boulder';
+    }
+
+    if (skill === 'shockwave') {
+      boss.state = 'telegraph_shockwave';
+      boss.stateDuration = boss.phase === 2 ? 1.45 : 1.65;
+      boss.stateTimer = boss.stateDuration;
+      boss.telegraphX = boss.x;
+      boss.telegraphZ = boss.z;
+      out.telegraphStarted = 'shockwave';
       return out;
     }
+
+    if (skill === 'barrage') {
+      boss.state = 'telegraph_barrage';
+      boss.stateDuration = 1.75;
+      boss.stateTimer = 1.75;
+      boss.telegraphX = targetX;
+      boss.telegraphZ = targetZ;
+      const len = Math.max(0.01, distTarget);
+      const fwdX = dx / len;
+      const fwdZ = dz / len;
+      const rightX = -fwdZ;
+      const rightZ = fwdX;
+      const zoneR = Math.max(3.2, boss.def.boulderRadius * 0.78);
+      boss.barragePoints = [
+        { x: targetX, z: targetZ, radius: zoneR },
+        { x: targetX + rightX * 5.6 + fwdX * 1.4, z: targetZ + rightZ * 5.6 + fwdZ * 1.4, radius: zoneR },
+        { x: targetX - rightX * 5.6 + fwdX * 1.4, z: targetZ - rightZ * 5.6 + fwdZ * 1.4, radius: zoneR },
+      ];
+      out.telegraphStarted = 'barrage';
+      return out;
+    }
+
+    // Default: 'boulder'
+    boss.state = 'telegraph_boulder';
+    boss.stateDuration = boss.phase === 2 ? 1.45 : 1.65;
+    boss.stateTimer = boss.stateDuration;
+    boss.telegraphX = targetX;
+    boss.telegraphZ = targetZ;
+    out.telegraphStarted = 'boulder';
+    return out;
   }
 
   if (distTarget <= 4.6 && boss.meleeCooldown <= 0) {
     boss.state = 'melee_windup';
-    boss.stateDuration = 0.85;
-    boss.stateTimer = 0.85;
+    boss.stateDuration = boss.phase === 2 ? 0.72 : 0.85;
+    boss.stateTimer = boss.stateDuration;
     return out;
   }
 
   if (distTarget > 3.8) {
-    boss.x += (dx / Math.max(0.01, distTarget)) * boss.def.moveSpeed * dt;
-    boss.z += (dz / Math.max(0.01, distTarget)) * boss.def.moveSpeed * dt;
+    boss.x += (dx / Math.max(0.01, distTarget)) * boss.def.moveSpeed * phaseSpeedMult * dt;
+    boss.z += (dz / Math.max(0.01, distTarget)) * boss.def.moveSpeed * phaseSpeedMult * dt;
   }
 
   return out;

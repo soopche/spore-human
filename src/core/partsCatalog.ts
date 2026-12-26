@@ -43,6 +43,73 @@ export function isPartEraLocked(part: Pick<PartDefinition, 'eraRequired'>, eraIn
   return part.eraRequired !== undefined && eraIndex < part.eraRequired;
 }
 
+/**
+ * Multi-slot Armor+ (`special`) capacity scaling by Era:
+ * - Eras 0–2: 1 armor/special piece
+ * - Eras 3–4: 2 armor/special pieces simultaneously
+ * - Eras 5–6: 3 armor/special pieces simultaneously
+ */
+export const SPECIAL_SLOT_LIMIT_BY_ERA: Record<EraIndex, number> = {
+  0: 1,
+  1: 1,
+  2: 1,
+  3: 2,
+  4: 2,
+  5: 3,
+  6: 3,
+};
+
+export function getMaxSpecialSlotsForEra(eraIndex: EraIndex): number {
+  const clamped = Math.max(0, Math.min(6, Math.floor(eraIndex))) as EraIndex;
+  return SPECIAL_SLOT_LIMIT_BY_ERA[clamped] ?? 1;
+}
+
+/**
+ * Pure toggle/equip helper for multi-slot `special` (Броня+) parts:
+ * - Clicking an already-equipped `special` piece unequips it.
+ * - Clicking a new `special` piece adds it if equipped count < `getMaxSpecialSlotsForEra(eraIndex)`.
+ * - If at cap (e.g. 1/1 in Era 0–2), replaces the oldest equipped `special` when limit === 1 for smooth single-slot swapping,
+ *   or blocks with `{ atLimit: true }` when limit >= 2 so the user explicitly chooses which armor to swap!
+ */
+export function toggleSpecialPart(
+  parts: EquippedPart[],
+  partDef: PartDefinition,
+  eraIndex: EraIndex
+): { parts: EquippedPart[]; action: 'equipped' | 'unequipped' | 'replaced' | 'at_limit' } {
+  const limit = getMaxSpecialSlotsForEra(eraIndex);
+  const existingIdx = parts.findIndex((p) => p.slot === 'special' && p.partId === partDef.id);
+  if (existingIdx >= 0) {
+    return {
+      parts: parts.filter((_, idx) => idx !== existingIdx),
+      action: 'unequipped',
+    };
+  }
+  const equippedSpecials = parts.filter((p) => p.slot === 'special');
+  const nextEntry: EquippedPart = {
+    slot: 'special',
+    partId: partDef.id,
+    attachment: partDef.defaultAttachment,
+    scale: partDef.defaultScale,
+    length: 1,
+    width: 1,
+    posY: 0,
+    posZ: 0,
+  };
+  if (equippedSpecials.length < limit) {
+    return {
+      parts: [...parts, nextEntry],
+      action: 'equipped',
+    };
+  }
+  if (limit === 1) {
+    return {
+      parts: [...parts.filter((p) => p.slot !== 'special'), nextEntry],
+      action: 'replaced',
+    };
+  }
+  return { parts, action: 'at_limit' };
+}
+
 export interface BodyPoseConfig {
   /** Spine pitch offset in degrees (-30 = leaning down, 0 = posture default, +45 = reared up / upright). */
   spinePitch: number;
@@ -153,6 +220,7 @@ export interface PartDefinition {
     | 'eyes_hawk'
     | 'eyes_eagle_multi'
     | 'eyes_human'
+    | 'eyes_sunglasses'
     | 'ears_none'
     | 'ears_cat_pointed'
     | 'ears_wolf_tall'
@@ -201,6 +269,7 @@ export interface PartDefinition {
     | 'wings_eagle'
     | 'wings_dragon'
     | 'wings_dragonfly'
+    | 'tail_none'
     | 'tail_fish_fan'
     | 'tail_spiked'
     | 'tail_whip'
@@ -210,7 +279,9 @@ export interface PartDefinition {
     | 'special_shell'
     | 'special_horns'
     | 'special_crest'
-    | 'special_jetpack';
+    | 'special_jetpack'
+    | 'special_knight_plate'
+    | 'special_tactical_vest';
 }
 
 export interface EquippedPart {
@@ -500,6 +571,28 @@ export const PARTS_CATALOG: PartDefinition[] = [
     modifiers: { intellect: 8, agility: 4, visionRange: 130, rangedBase: 22 },
     unlocksSkill: 'Орлиный взор (130+ м, подсветка всех ресурсов и врагов)',
     visualStyle: 'eyes_eagle_multi',
+  },
+  {
+    id: 'eyes_sunglasses',
+    slot: 'eyes',
+    name: 'Очки затемнённые',
+    description: 'Эпоха 6 (Наше время): стильные затемнённые тактические очки с антибликовым фильтром, дальним обзором 115 м и высокой точностью.',
+    unlockedByDefault: false,
+    dnaCost: 190,
+    eraRequired: 6,
+    symmetric: true,
+    allowedAttachments: ['front', 'top'],
+    defaultAttachment: 'front',
+    defaultScale: 1.04,
+    minScale: 0.82,
+    maxScale: 1.38,
+    eyeTrait: 'predator',
+    nightVision: 0.84,
+    waterVision: 0.8,
+    aimAccuracy: 0.97,
+    modifiers: { intellect: 7, leadership: 6, agility: 3, visionRange: 115, rangedBase: 20 },
+    unlocksSkill: 'Антиблик и снайперский фокус (+Лидерство и точность)',
+    visualStyle: 'eyes_sunglasses',
   },
 
   // ================= MOUTHS (6 TYPES) =================
@@ -1359,7 +1452,24 @@ export const PARTS_CATALOG: PartDefinition[] = [
     visualStyle: 'wings_dragonfly',
   },
 
-  // ================= TAILS (5 TYPES) =================
+  // ================= TAILS (6 TYPES, INCLUDING TAILLESS) =================
+  {
+    id: 'tail_none',
+    slot: 'tail',
+    name: 'Без хвоста',
+    description: 'Компактный бесхвостый силуэт: облегчает тело, ускоряет спринт, прыжки и уклонения в бою.',
+    unlockedByDefault: true,
+    dnaCost: 0,
+    symmetric: false,
+    allowedAttachments: ['rear'],
+    defaultAttachment: 'rear',
+    defaultScale: 1.0,
+    minScale: 0.8,
+    maxScale: 1.2,
+    modifiers: { agility: 5, stamina: 3, intellect: 1, sprintEfficiency: 0.16, jumpBonus: 0.9 },
+    unlocksSkill: 'Лёгкий баланс (−масса тела, +16% спринт и манёвренность)',
+    visualStyle: 'tail_none',
+  },
   {
     id: 'tail_fish_fan',
     slot: 'tail',
@@ -1541,6 +1651,42 @@ export const PARTS_CATALOG: PartDefinition[] = [
     unlocksSkill: 'Реактивный полёт и зависание (−45% расход энергии в воздухе)',
     visualStyle: 'special_jetpack',
   },
+  {
+    id: 'special_knight_plate',
+    slot: 'special',
+    name: 'Стальные латы',
+    description: 'Тяжёлый кованый нагрудник и наплечники (Эпоха 4+): колоссальная защита, запас здоровья и мощь в ближнем бою.',
+    unlockedByDefault: false,
+    dnaCost: 310,
+    eraRequired: 4,
+    symmetric: false,
+    allowedAttachments: ['top', 'mid'],
+    defaultAttachment: 'mid',
+    defaultScale: 1.04,
+    minScale: 0.85,
+    maxScale: 1.4,
+    modifiers: { armor: 28, health: 18, physique: 8, agility: -1, blockBonus: 0.34, knockbackBonus: 0.25 },
+    unlocksSkill: 'Стальной бастион (+28 брони, +34% к блоку и стойкость)',
+    visualStyle: 'special_knight_plate',
+  },
+  {
+    id: 'special_tactical_vest',
+    slot: 'special',
+    name: 'Тактический бронежилет',
+    description: 'Современная кевларовая разгрузка с керамическими плитами (Эпоха 6): максимум брони без потери скорости и точность стрельбы.',
+    unlockedByDefault: false,
+    dnaCost: 460,
+    eraRequired: 6,
+    symmetric: false,
+    allowedAttachments: ['top', 'mid'],
+    defaultAttachment: 'mid',
+    defaultScale: 1.02,
+    minScale: 0.85,
+    maxScale: 1.38,
+    modifiers: { armor: 32, health: 22, stamina: 8, agility: 4, rangedBase: 14, blockBonus: 0.3 },
+    unlocksSkill: 'Кевларовые плиты (+32 брони, +14 к стрельбе и мобильность)',
+    visualStyle: 'special_tactical_vest',
+  },
 ];
 
 // Backward-compatibility alias map for old saves
@@ -1633,8 +1779,21 @@ export const WEAPONS_CATALOG: WeaponDefinition[] = [
     staminaCost: 8,
     description: 'Плазменный клинок Столицы перед выходом в космос.',
   },
+  {
+    id: 'melee_tactical_knife',
+    category: 'melee',
+    name: 'Тактический нож',
+    eraRequired: 6,
+    dnaCost: 0,
+    damage: 40,
+    range: 4.1,
+    coneDeg: 116,
+    cooldown: 0.44,
+    staminaCost: 6,
+    description: 'Современный боевой нож из матовой стали с серрейтором: молниеносные и смертоносные удары.',
+  },
 
-  // Ranged evolution tree (Eras 0 -> 5) — +20% faster projectile flight across all eras so targets struggle to dodge
+  // Ranged evolution tree (Eras 0 -> 6) — +20% faster projectile flight across all eras so targets struggle to dodge
   {
     id: 'ranged_stone',
     category: 'ranged',
@@ -1719,6 +1878,20 @@ export const WEAPONS_CATALOG: WeaponDefinition[] = [
     projectileStyle: 'plasma',
     description: 'Сфокусированный плазменный импульс Столицы.',
   },
+  {
+    id: 'ranged_sniper',
+    category: 'ranged',
+    name: 'Снайперская винтовка',
+    eraRequired: 6,
+    dnaCost: 0,
+    damage: 54,
+    range: 125,
+    cooldown: 1.05,
+    staminaCost: 5,
+    projectileSpeed: 78.0,
+    projectileStyle: 'bullet',
+    description: 'Современная снайперская винтовка с оптическим прицелом: максимальная дальность и пробивной урон.',
+  },
 ];
 
 export const WEAPONS_BY_ID: Record<string, WeaponDefinition> = Object.fromEntries(
@@ -1767,6 +1940,7 @@ export const INTERNAL_ORGAN_LIMIT_BY_ERA: Record<EraIndex, number> = {
   3: 4,
   4: 4,
   5: 5,
+  6: 5,
 };
 
 export function getMaxInternalOrgansForEra(eraIndex: EraIndex): number {

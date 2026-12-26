@@ -269,9 +269,13 @@ export function computeCreatureStats(
       harvestBonus += Math.max(0, (len - 1.0) * 0.18 + (scale - 1.0) * 0.12);
       armor += Math.max(0, Math.round((wid - 1.0) * 2.5));
     } else if (def.slot === 'tail') {
-      extraMassFromMorph += (wid - 1.0) * 0.18 + (len - 1.0) * 0.12;
-      swimBonus += (len - 1.0) * 3.2 + (wid - 1.0) * 1.8;
-      slopeStability += Math.max(0, (len - 1.0) * 0.35);
+      if (def.visualStyle === 'tail_none') {
+        extraMassFromMorph -= 0.26;
+      } else {
+        extraMassFromMorph += (wid - 1.0) * 0.18 + (len - 1.0) * 0.12;
+        swimBonus += (len - 1.0) * 3.2 + (wid - 1.0) * 1.8;
+        slopeStability += Math.max(0, (len - 1.0) * 0.35);
+      }
     } else if (def.slot === 'special') {
       extraMassFromMorph += (scale - 1.0) * 0.35 + (wid - 1.0) * 0.25;
     } else if (def.slot === 'wings') {

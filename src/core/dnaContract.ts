@@ -590,7 +590,13 @@ function normalizeDiet(value: unknown): DietType {
 }
 
 function normalizeSquadClass(rawRole: unknown): SquadClass {
-  if (rawRole === 'infantry' || rawRole === 'archer' || rawRole === 'gatherer' || rawRole === 'guardian') {
+  if (
+    rawRole === 'infantry' ||
+    rawRole === 'archer' ||
+    rawRole === 'gatherer' ||
+    rawRole === 'guardian' ||
+    rawRole === 'flier'
+  ) {
     return rawRole;
   }
   if (rawRole === 'fighter') return 'infantry';
@@ -754,6 +760,7 @@ function mapLegacyParts(raw: Record<string, unknown>, diet: DietType): EquippedP
   if (Array.isArray(raw.parts)) {
     const validParts: EquippedPart[] = [];
     const seenSlots = new Set<PartSlot>();
+    const seenSpecialIds = new Set<string>();
 
     for (const item of raw.parts) {
       if (!item || typeof item !== 'object') continue;
@@ -787,7 +794,11 @@ function mapLegacyParts(raw: Record<string, unknown>, diet: DietType): EquippedP
           typeof rec.posZ === 'number' && Number.isFinite(rec.posZ)
             ? Math.max(-0.35, Math.min(0.35, rec.posZ))
             : undefined;
-        if (!seenSlots.has(def.slot)) {
+        const canAddPart =
+          def.slot === 'special'
+            ? !seenSpecialIds.has(def.id) && seenSpecialIds.size < 3
+            : !seenSlots.has(def.slot);
+        if (canAddPart) {
           validParts.push({
             slot: def.slot,
             partId: def.id,
@@ -799,6 +810,7 @@ function mapLegacyParts(raw: Record<string, unknown>, diet: DietType): EquippedP
             ...(posZ !== undefined ? { posZ } : {}),
           });
           seenSlots.add(def.slot);
+          if (def.slot === 'special') seenSpecialIds.add(def.id);
         }
       } else if (typeof rec.type === 'string') {
         const t = rec.type.toLowerCase();
@@ -1065,7 +1077,7 @@ export function parseSporeAnalogDna(
 
   const eraIndex: EraIndex =
     typeof obj.eraIndex === 'number' && Number.isFinite(obj.eraIndex)
-      ? (Math.max(0, Math.min(5, Math.floor(obj.eraIndex))) as EraIndex)
+      ? (Math.max(0, Math.min(6, Math.floor(obj.eraIndex))) as EraIndex)
       : legacyEraToIndex(typeof obj.era === 'string' ? obj.era : undefined);
   const era: EraId = getEraDefinition(eraIndex).legacyId;
 
@@ -1391,7 +1403,7 @@ export function parseSporeAnalogDna(
             ? rel
             : df.relation,
         reputation: Math.round(numOr(r.reputation, df.reputation, -100, 100)),
-        eraIndex: Math.max(0, Math.min(5, Math.round(numOr(r.eraIndex, df.eraIndex, 0, 5)))) as EraIndex,
+        eraIndex: Math.max(0, Math.min(6, Math.round(numOr(r.eraIndex, df.eraIndex, 0, 6)))) as EraIndex,
         eraSubStage: (r.eraSubStage === 1 ? 1 : 0) as EraSubStage,
         discovered: Boolean(r.discovered),
         tributeCooldown: numOr(r.tributeCooldown, 0, 0, 300),
@@ -1485,7 +1497,7 @@ export function parseSporeAnalogDna(
     if (remSec > 0) {
       eraResearch = {
         actionKind: er.actionKind === 'substage' ? 'substage' : 'next_era',
-        targetEra: Math.max(0, Math.min(5, Math.floor(numOr(er.targetEra, eraIndex, 0, 5)))) as EraIndex,
+        targetEra: Math.max(0, Math.min(6, Math.floor(numOr(er.targetEra, eraIndex, 0, 6)))) as EraIndex,
         targetSubStage: er.targetSubStage === 1 ? 1 : 0,
         targetTitle: typeof er.targetTitle === 'string' ? er.targetTitle.slice(0, 80) : `Эпоха ${eraIndex}`,
         totalSeconds: totalSec,

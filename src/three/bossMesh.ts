@@ -9,6 +9,9 @@ export interface BossRig {
   telegraphGroup: THREE.Group;
   boulderRingGroup: THREE.Group;
   boulderFillMesh: THREE.Mesh;
+  shockwaveRingGroup: THREE.Group;
+  shockwaveFillMesh: THREE.Mesh;
+  barrageRingGroups: THREE.Group[];
   chargeLaneGroup: THREE.Group;
   chargeFillMesh: THREE.Mesh;
   hitFlash: number;
@@ -432,12 +435,74 @@ export function buildBossRig(def: BossDefinition): BossRig {
   }
   telegraphGroup.add(chargeLaneGroup);
 
+  // 3) Expanding Seismic / Abyssal Shockwave Ring around boss (jump or step outside to dodge!)
+  const shockR = def.boulderRadius + 5.8;
+  const shockwaveRingGroup = new THREE.Group();
+  shockwaveRingGroup.visible = false;
+  const swOuterGeo = trackGeo(new THREE.RingGeometry(shockR - 0.42, shockR, 36));
+  swOuterGeo.rotateX(-Math.PI / 2);
+  const swOuterMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: def.isAquatic ? '#22d3ee' : '#facc15',
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    })
+  );
+  shockwaveRingGroup.add(new THREE.Mesh(swOuterGeo, swOuterMat));
+
+  const swFillGeo = trackGeo(new THREE.RingGeometry(0.6, shockR, 32));
+  swFillGeo.rotateX(-Math.PI / 2);
+  const swFillMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: def.isAquatic ? '#38bdf8' : '#f97316',
+      transparent: true,
+      opacity: 0.34,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    })
+  );
+  const shockwaveFillMesh = new THREE.Mesh(swFillGeo, swFillMat);
+  shockwaveFillMesh.position.y = 0.03;
+  shockwaveRingGroup.add(shockwaveFillMesh);
+  telegraphGroup.add(shockwaveRingGroup);
+
+  // 4) Triple Barrage Impact Circles (Phase 2 fan/cluster strike — 3 simultaneous dodgeable zones!)
+  const barrageRingGroups: THREE.Group[] = [];
+  const barrageFillMeshes: THREE.Mesh[] = [];
+  const baseBarrageR = Math.max(3.2, def.boulderRadius * 0.78);
+  const bRingGeo = trackGeo(new THREE.RingGeometry(baseBarrageR - 0.32, baseBarrageR, 28));
+  bRingGeo.rotateX(-Math.PI / 2);
+  const bFillGeo = trackGeo(new THREE.CircleGeometry(baseBarrageR, 24));
+  bFillGeo.rotateX(-Math.PI / 2);
+  const bBorderMat = trackMat(
+    new THREE.MeshBasicMaterial({ color: '#f43f5e', transparent: true, opacity: 0.92, side: THREE.DoubleSide, depthWrite: false })
+  );
+  const bFillMat = trackMat(
+    new THREE.MeshBasicMaterial({ color: '#fb923c', transparent: true, opacity: 0.36, side: THREE.DoubleSide, depthWrite: false })
+  );
+  for (let bi = 0; bi < 3; bi++) {
+    const bg = new THREE.Group();
+    bg.visible = false;
+    bg.add(new THREE.Mesh(bRingGeo, bBorderMat));
+    const bf = new THREE.Mesh(bFillGeo, bFillMat);
+    bf.position.y = 0.02;
+    bg.add(bf);
+    barrageRingGroups.push(bg);
+    barrageFillMeshes.push(bf);
+    telegraphGroup.add(bg);
+  }
+
   const rig: BossRig = {
     root,
     bodyGroup,
     telegraphGroup,
     boulderRingGroup,
     boulderFillMesh,
+    shockwaveRingGroup,
+    shockwaveFillMesh,
+    barrageRingGroups,
     chargeLaneGroup,
     chargeFillMesh,
     hitFlash: 0,
@@ -445,7 +510,9 @@ export function buildBossRig(def: BossDefinition): BossRig {
       if (state.state === 'dead') {
         root.visible = false;
         boulderRingGroup.visible = false;
+        shockwaveRingGroup.visible = false;
         chargeLaneGroup.visible = false;
+        for (const bg of barrageRingGroups) bg.visible = false;
         return;
       }
       root.visible = true;
@@ -458,6 +525,13 @@ export function buildBossRig(def: BossDefinition): BossRig {
         root.scale.setScalar(targetScale);
       }
 
+      const isEnraged = state.phase === 2;
+      const isAnyTelegraph =
+        state.state === 'telegraph_boulder' ||
+        state.state === 'telegraph_charge' ||
+        state.state === 'telegraph_shockwave' ||
+        state.state === 'telegraph_barrage';
+
       if (rig.hitFlash > 0) {
         rig.hitFlash = Math.max(0, rig.hitFlash - dt * 4);
         mainMat.emissive.setRGB(rig.hitFlash * 0.75, rig.hitFlash * 0.35, rig.hitFlash * 0.25);
@@ -465,56 +539,78 @@ export function buildBossRig(def: BossDefinition): BossRig {
         // Staggered punish glow (yellowish vulnerable state)
         const pulse = 0.25 + Math.sin(time * 12) * 0.15;
         mainMat.emissive.setRGB(pulse, pulse * 0.85, 0.08);
-      } else if (state.state === 'telegraph_boulder' || state.state === 'telegraph_charge') {
-        const warn = 0.35 + Math.sin(time * 16) * 0.22;
-        mainMat.emissive.setRGB(warn, warn * 0.25, 0.06);
+      } else if (isAnyTelegraph) {
+        const warn = 0.38 + Math.sin(time * 18) * 0.24;
+        mainMat.emissive.setRGB(warn, warn * 0.28, state.state === 'telegraph_shockwave' ? warn * 0.5 : 0.06);
+      } else if (isEnraged) {
+        // Phase 2 molten / abyssal rage pulse
+        const rage = 0.22 + Math.sin(time * 7.5) * 0.12;
+        if (def.isAquatic) {
+          mainMat.emissive.setRGB(0.05, rage * 0.75, rage * 1.15);
+        } else {
+          mainMat.emissive.setRGB(rage * 1.15, rage * 0.26, 0.04);
+        }
       } else {
         mainMat.emissive.setRGB(0, 0, 0);
       }
+      glowMat.emissiveIntensity = isEnraged ? 2.1 + Math.sin(time * 9) * 0.5 : 1.4;
 
       // Heavy weighty locomotion / aquatic swimming / telegraph poses
-      const walkFreq = state.state === 'charging' ? 11 : state.provoked ? 3.8 : 2.1;
+      const walkFreq = (state.state === 'charging' ? 11.5 : state.provoked ? 4.1 : 2.1) * (isEnraged ? 1.15 : 1.0);
       if (def.isAquatic) {
-        bodyGroup.position.y = Math.sin(time * (walkFreq * 0.7)) * 0.26;
-        bodyGroup.rotation.z = Math.sin(time * walkFreq * 0.8) * 0.12;
+        bodyGroup.position.y = Math.sin(time * (walkFreq * 0.7)) * 0.28;
+        bodyGroup.rotation.z = Math.sin(time * walkFreq * 0.8) * (isAnyTelegraph ? 0.18 : 0.12);
         bodyGroup.rotation.x =
           state.state === 'charging'
-            ? 0.16
-            : state.state === 'telegraph_boulder'
-              ? -0.28
-              : 0;
-        leftArm.rotation.z = Math.sin(time * walkFreq) * 0.24;
-        rightArm.rotation.z = -Math.sin(time * walkFreq) * 0.24;
+            ? 0.18
+            : state.state === 'telegraph_shockwave'
+              ? -0.34
+              : state.state === 'telegraph_boulder' || state.state === 'telegraph_barrage'
+                ? -0.28
+                : 0;
+        leftArm.rotation.z = Math.sin(time * walkFreq) * 0.28;
+        rightArm.rotation.z = -Math.sin(time * walkFreq) * 0.28;
         limbs.forEach((l, i) => {
-          l.rotation.y = Math.sin(time * walkFreq * 1.15 - i * 0.7) * 0.36;
+          l.rotation.y = Math.sin(time * walkFreq * 1.15 - i * 0.7) * 0.38;
         });
       } else {
-        bodyGroup.position.y = Math.abs(Math.sin(time * walkFreq)) * (state.state === 'charging' ? 0.24 : 0.12);
+        const rearLift = state.state === 'telegraph_shockwave' ? 0.38 + Math.sin(time * 16) * 0.06 : 0;
+        bodyGroup.position.y =
+          rearLift + Math.abs(Math.sin(time * walkFreq)) * (state.state === 'charging' ? 0.26 : 0.13);
         bodyGroup.rotation.x =
           state.state === 'charging'
-            ? 0.28
+            ? 0.3
             : state.state === 'staggered'
               ? 0.22 + Math.sin(time * 8) * 0.08
-              : state.state === 'telegraph_boulder'
-                ? -0.22
-                : 0;
+              : state.state === 'telegraph_shockwave'
+                ? -0.32
+                : state.state === 'telegraph_boulder' || state.state === 'telegraph_barrage'
+                  ? -0.24
+                  : 0;
+        bodyGroup.rotation.z = Math.sin(time * walkFreq) * (state.provoked ? 0.07 : 0.03);
 
-        if (state.state === 'telegraph_boulder' || state.state === 'melee_windup') {
-          leftArm.rotation.x = -1.35;
-          rightArm.rotation.x = -1.35;
+        if (
+          state.state === 'telegraph_boulder' ||
+          state.state === 'telegraph_barrage' ||
+          state.state === 'telegraph_shockwave' ||
+          state.state === 'melee_windup'
+        ) {
+          const shake = Math.sin(time * 22) * 0.12;
+          leftArm.rotation.x = -1.48 + shake;
+          rightArm.rotation.x = -1.48 - shake;
         } else if (state.state === 'telegraph_charge') {
-          leftArm.rotation.x = 0.5;
-          rightArm.rotation.x = 0.5;
+          leftArm.rotation.x = 0.55;
+          rightArm.rotation.x = 0.55;
         } else if (state.state === 'staggered') {
           leftArm.rotation.x = 0.45 + Math.sin(time * 6) * 0.15;
           rightArm.rotation.x = 0.45 - Math.sin(time * 6) * 0.15;
         } else {
-          leftArm.rotation.x = Math.sin(time * walkFreq) * 0.35;
-          rightArm.rotation.x = -Math.sin(time * walkFreq) * 0.35;
+          leftArm.rotation.x = Math.sin(time * walkFreq) * 0.42;
+          rightArm.rotation.x = -Math.sin(time * walkFreq) * 0.42;
         }
 
         limbs.forEach((l, i) => {
-          l.rotation.x = Math.sin(time * walkFreq + i * Math.PI) * 0.28;
+          l.rotation.x = Math.sin(time * walkFreq + i * Math.PI) * 0.32;
         });
       }
 
@@ -528,6 +624,36 @@ export function buildBossRig(def: BossDefinition): BossRig {
         boulderFillMesh.scale.set(progress, 1, progress);
       } else {
         boulderRingGroup.visible = false;
+      }
+
+      if (state.state === 'telegraph_shockwave') {
+        shockwaveRingGroup.visible = true;
+        const rawSy = groundHeightAt(state.x, state.z);
+        const sy = (def.isAquatic ? Math.max(rawSy, WATER_LEVEL) : rawSy) + 0.17;
+        shockwaveRingGroup.position.set(state.x, sy, state.z);
+        const progress = Math.max(0.06, Math.min(1, 1 - state.stateTimer / Math.max(0.1, state.stateDuration)));
+        shockwaveFillMesh.scale.set(progress, 1, progress);
+      } else {
+        shockwaveRingGroup.visible = false;
+      }
+
+      if (state.state === 'telegraph_barrage' && state.barragePoints.length > 0) {
+        const progress = Math.max(0.06, Math.min(1, 1 - state.stateTimer / Math.max(0.1, state.stateDuration)));
+        for (let bi = 0; bi < barrageRingGroups.length; bi++) {
+          const pt = state.barragePoints[bi];
+          const bg = barrageRingGroups[bi];
+          if (pt) {
+            bg.visible = true;
+            const rawBy = groundHeightAt(pt.x, pt.z);
+            const by = (def.isAquatic ? Math.max(rawBy, WATER_LEVEL) : rawBy) + 0.16;
+            bg.position.set(pt.x, by, pt.z);
+            barrageFillMeshes[bi].scale.set(progress, 1, progress);
+          } else {
+            bg.visible = false;
+          }
+        }
+      } else {
+        for (const bg of barrageRingGroups) bg.visible = false;
       }
 
       if (state.state === 'telegraph_charge' || state.state === 'charging') {

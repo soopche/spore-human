@@ -5,7 +5,9 @@ export type VehicleId =
   | 'mount_cart'
   | 'sail_boat'
   | 'armored_transport'
-  | 'hover_glider';
+  | 'hover_glider'
+  | 'modern_tank'
+  | 'modern_boat';
 
 export type VehicleDomain = 'water' | 'land' | 'hover';
 
@@ -153,6 +155,50 @@ export const VEHICLES_CATALOG: VehicleDefinition[] = [
     repairCost: { wood: 8, stone: 8, ore: 18 },
     primaryColor: '#e2e8f0',
     accentColor: '#0ea5e9',
+  },
+  {
+    id: 'modern_tank',
+    name: 'Современный танк',
+    shortName: 'Танк',
+    description: 'Эпоха 6: гусеничный основной танк с мощной бронёй, тяжёлым тараном стен и высоким запасом прочности.',
+    requiredEra: 6,
+    minIntellect: 12,
+    domain: 'land',
+    baseSpeed: 13.8,
+    baseTurnRate: 1.85,
+    cargoMult: 3.0,
+    armorBonus: 28,
+    ramDamage: 74,
+    visionBonusMeters: 28,
+    hasReconCam: false,
+    canDeepSeaFish: false,
+    maxHp: 760,
+    craftCost: { wood: 24, stone: 36, ore: 64 },
+    repairCost: { wood: 10, stone: 14, ore: 24 },
+    primaryColor: '#4b5548',
+    accentColor: '#334155',
+  },
+  {
+    id: 'modern_boat',
+    name: 'Современная лодка (катер)',
+    shortName: 'Катер',
+    description: 'Эпоха 6: скоростной современный катер с двойным мотором, тонированным стеклом и глубоководной рыбалкой.',
+    requiredEra: 6,
+    minIntellect: 11,
+    domain: 'water',
+    baseSpeed: 20.5,
+    baseTurnRate: 2.35,
+    cargoMult: 2.8,
+    armorBonus: 12,
+    ramDamage: 26,
+    visionBonusMeters: 26,
+    hasReconCam: false,
+    canDeepSeaFish: true,
+    maxHp: 380,
+    craftCost: { wood: 28, stone: 16, ore: 38 },
+    repairCost: { wood: 10, stone: 6, ore: 14 },
+    primaryColor: '#f8fafc',
+    accentColor: '#1e3a5f',
   },
 ];
 
@@ -584,4 +630,5 @@ export function resolveVehicleKeyAction(params: {
   }
   return { action: 'open_modal' };
 }
+
 

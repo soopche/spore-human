@@ -5,6 +5,7 @@ import {
   consumeWeaponAmmo,
   craftWoodAmmo,
   createDefaultAmmoInventory,
+  getAmmoTypeForWeapon,
   resupplyAmmoAtBase,
 } from './ammoSystem';
 import {
@@ -30,10 +31,12 @@ import {
   POSTURE_MIN_ERA,
   WEAPONS_BY_ID,
   getMaxInternalOrgansForEra,
+  getMaxSpecialSlotsForEra,
   isPartEraLocked,
   isPostureUnlockedForEra,
   normalizeBodyPose,
   normalizeOrganPlacements,
+  toggleSpecialPart,
 } from './partsCatalog';
 import {
   GRAPHICS_PRESETS,
@@ -48,21 +51,25 @@ import {
   computeSafeFactionSpawnPos,
   generateFactionSpeciesBlueprint,
   pickFactionGatherTarget,
+  resolveEnemyCombatPriority,
   resolveTargetSettlementBreachWaypoint,
   stepNpcUnstuck,
 } from './factionSpecies';
 import {
+  ERAS_CATALOG,
   canAdvanceEra,
   formatDurationMMSS,
   getEraDefinition,
   getEraTransitionDurationSeconds,
 } from './erasCatalog';
 import {
+  ALL_SQUAD_CLASSES,
   COMMANDER_REVIVE_SECONDS,
   LOOT_SHIELD_SECONDS,
   MAX_ALLY_LEVEL,
   MAX_COMMANDER_LEVEL,
   MAX_SQUAD_HARD_CAP,
+  SQUAD_CLASS_PROFILES,
   TREATY_DURATION_SECONDS,
   TRIBE_MERCENARY_CATALOG,
   BATTERING_RAM_CRAFT_SECONDS,
@@ -76,24 +83,32 @@ import {
   applyConquestDecision,
   canSummonVassalLevy,
   collectFactionTribute,
+  computeAllyArmorMitigation,
+  computeAllyAttackCooldownMult,
   computeAllyDamageBonusMult,
   computeAllyMaxHp,
   computeAllyNextXp,
+  computeAllyStats,
   computeCityGuardMaxHp,
   computeCommanderAttackDamage,
   computeEffectiveAllyXpGain,
   computeEffectiveMaxSquadSize,
   computeEraSquadProgression,
   computeFormationOffset,
+  computeRaidCadenceForEra,
   computeTributePayout,
   computeVassalBonusSquadSlots,
   createDefaultFactions,
   createInitialBatteringRamState,
   evaluateDiplomacyAccess,
+  getAllyCarryCapacity,
   getAllyLevelUpgradeCost,
   getAllyMaxLevel,
   getAllyUpgradeCost,
   getAllyVisualTier,
+  getSquadClassMultipliers,
+  getSquadClassProfile,
+  getSquadClassScale,
   getSquadRankTitle,
   getSquadRecruitCost,
   getUnitTrainingDurationSeconds,
@@ -105,6 +120,7 @@ import {
 } from './factionsSystem';
 import {
   BOSS_DEFINITIONS,
+  BOSS_PHASE2_HP_THRESHOLD,
   WORLD_ESCALATION_INTERVAL_SEC,
   WORLD_ESCALATION_MAX_TIERS,
   applyBossEscalation,
@@ -115,10 +131,26 @@ import {
   getBossForDropPart,
   getBossWorldBaseY,
   hitTestBossBody,
+  isJumpDodgingShockwave,
   isPointInChargeLane,
   rayHitBossBody,
+  selectNextBossSkill,
   stepBossAI,
 } from './bossSystem';
+import {
+  CARAVAN_CAPTURE_SECONDS,
+  CARAVAN_INTERACT_RADIUS,
+  CARAVAN_ROUTE_WAYPOINTS,
+  RAID_TACTICS_CATALOG,
+  WORLD_EVENT_ANCHORS,
+  computeAlphaBeastStats,
+  createWorldEvent,
+  getRaiderRoleForTactic,
+  pickNextWorldEventKind,
+  selectRaidTactic,
+  stepCaravanMovement,
+  tickWorldEvent,
+} from './worldEventsSystem';
 import {
   MAX_SHARED_SAVE_BYTES,
   clampWorldCoord,
@@ -618,7 +650,17 @@ test('vehiclesSystem gates vehicles by era & relaxed intellect and scales perfor
   assert.equal(era2Ready.find((v) => v.def.id === 'raft_boat')?.canDrive, true);
 
   const era5Genius = evaluateVehicleAccess(5, 18);
-  assert.equal(era5Genius.every((v) => v.canDrive), true);
+  assert.equal(
+    era5Genius.filter((v) => v.def.requiredEra <= 5).every((v) => v.canDrive),
+    true
+  );
+  assert.equal(
+    era5Genius.filter((v) => v.def.requiredEra === 6).every((v) => !v.canDrive),
+    true
+  );
+
+  const era6Genius = evaluateVehicleAccess(6, 18);
+  assert.equal(era6Genius.every((v) => v.canDrive), true);
 
   const hoverSlow = computeVehiclePerformance(VEHICLES_BY_ID.hover_glider, 14);
   const hoverFast = computeVehiclePerformance(VEHICLES_BY_ID.hover_glider, 24);
@@ -1324,7 +1366,7 @@ test('mqttRoom validates 2-digit room codes (10-99), topics, broker URLs, host e
   assert.ok(cleanMeta);
   assert.equal(cleanMeta.playerId, 'peer_42');
   assert.equal(cleanMeta.name, 'Рыцарь');
-  assert.equal(cleanMeta.eraIndex, 5);
+  assert.equal(cleanMeta.eraIndex, 6);
   assert.equal(cleanMeta.inEditor, true);
   assert.equal(cleanMeta.parts.length, 1);
   assert.ok(cleanMeta.parts[0].scale <= 1.8);
@@ -4418,7 +4460,650 @@ test('V key quick-toggles chosen vehicle (summon/stow) and opens switcher modal 
   );
 });
 
+test('Boss AI 2.0 transitions to Phase 2 enrage at <= 55% HP and executes dodgeable Shockwave Ring and 3-Zone Barrage skills', () => {
+  const boss = createInitialBossState(BOSS_DEFINITIONS[0]);
+  boss.provoked = true;
+  boss.state = 'chase';
+  assert.equal(boss.phase, 1);
 
+  // Close target -> Phase 1 triggers jump-dodgeable Shockwave Ring!
+  boss.skillCooldown = 0;
+  boss.lastSkill = 'boulder';
+  const shockStart = stepBossAI(boss, 0.1, boss.x + 6, boss.z, true);
+  assert.equal(shockStart.telegraphStarted, 'shockwave');
+  assert.equal(boss.state, 'telegraph_shockwave');
 
+  // Jump-dodge helper lets airborne players clear the ground shockwave
+  assert.equal(isJumpDodgingShockwave(0.3), false);
+  assert.equal(isJumpDodgingShockwave(1.4), true);
+
+  // Completing shockwave telegraph fires shockwaveImpact
+  const shockHit = stepBossAI(boss, boss.stateDuration + 0.05, boss.x + 6, boss.z, true);
+  assert.ok(shockHit.shockwaveImpact);
+  assert.equal(shockHit.shockwaveImpact!.radius, boss.shockwaveRadius);
+  assert.ok(shockHit.shockwaveImpact!.damage > 0);
+  assert.equal(boss.state, 'chase');
+
+  // Drop boss HP to 50% -> enters Phase 2 Enrage and unlocks 3-zone Triple Barrage!
+  boss.hp = Math.round(boss.maxHp * (BOSS_PHASE2_HP_THRESHOLD - 0.05));
+  boss.skillCooldown = 0;
+  boss.lastSkill = 'shockwave';
+  boss.skillCycleIndex = 0;
+  const phase2Res = stepBossAI(boss, 0.1, boss.x + 15, boss.z, true);
+  assert.equal(phase2Res.phaseChanged, 2);
+  assert.equal(boss.phase, 2);
+  assert.equal(phase2Res.telegraphStarted, 'barrage');
+  assert.equal(boss.state, 'telegraph_barrage');
+  assert.equal(boss.barragePoints.length, 3);
+
+  const barrageHit = stepBossAI(boss, boss.stateDuration + 0.05, boss.x + 15, boss.z, true);
+  assert.ok(barrageHit.barrageImpact);
+  assert.equal(barrageHit.barrageImpact!.points.length, 3);
+  assert.equal(boss.barragePoints.length, 0);
+
+  // Skill selector varies across skills without repeating immediately
+  const nextSkill = selectNextBossSkill({ phase: 2, lastSkill: 'barrage', skillCycleIndex: 1, shockwaveRadius: 10 }, 16);
+  assert.notEqual(nextSkill, 'barrage');
+});
+
+test('Tactical raid variants rotate across Siege Breach, Flank Ambush, Archer Volley, and Warlord Assault with distinct combat bonuses', () => {
+  const seen = new Set<string>();
+  for (let i = 0; i < 4; i++) {
+    const t = selectRaidTactic('aggressive_raider', 2, i);
+    seen.add(t.kind);
+  }
+  assert.equal(seen.size, 4, 'All 4 raid tactics must rotate cleanly');
+
+  // Era 0 first raid avoids Warlord Assault so new players aren't overwhelmed immediately
+  const era0First = selectRaidTactic('iron_bastion', 0, 0);
+  assert.notEqual(era0First.kind, 'warlord_assault');
+
+  // Siege Breach hits walls harder; Flank Ambush runs faster; Warlord Assault spawns a Captain!
+  assert.ok(RAID_TACTICS_CATALOG.siege_breach.wallDamageMult >= 1.5);
+  assert.ok(RAID_TACTICS_CATALOG.flank_ambush.speedMult >= 1.15);
+  assert.ok(RAID_TACTICS_CATALOG.flank_ambush.flankSpreadRad >= 0.6);
+  assert.equal(RAID_TACTICS_CATALOG.warlord_assault.hasCaptain, true);
+  assert.ok(RAID_TACTICS_CATALOG.warlord_assault.captainHpMult >= 1.5);
+  assert.equal(getRaiderRoleForTactic(RAID_TACTICS_CATALOG.archer_volley, 0), 'archer');
+});
+
+test('Dynamic random world events spawn outside all settlements, scale rewards by era, enforce guardian/channel rules, and expire cleanly', () => {
+  // All world event anchors stay strictly outside all 5 settlement pads
+  for (const anchor of WORLD_EVENT_ANCHORS) {
+    for (const pad of SETTLEMENT_PADS) {
+      const d = Math.hypot(anchor.x - pad.x, anchor.z - pad.z);
+      assert.ok(d >= 26, `Event anchor (${anchor.x},${anchor.z}) too close to pad (${pad.x},${pad.z}) (dist=${d})`);
+    }
+  }
+
+  // Event picker never repeats the exact same event back-to-back
+  for (const roll of [0, 0.33, 0.66, 0.99]) {
+    assert.notEqual(pickNextWorldEventKind('meteor_relic', roll), 'meteor_relic');
+  }
+
+  // Era scaling increases DNA & resource rewards
+  const e0 = createWorldEvent('meteor_relic', 0, 1, 0);
+  const e4 = createWorldEvent('meteor_relic', 4, 2, 0);
+  assert.ok(e4.dnaReward > e0.dnaReward * 1.8);
+  assert.ok(e4.resourceReward.ore > e0.resourceReward.ore);
+
+  // Meteor relic is blocked while guardians are alive, then completes smoothly when guardians are cleared!
+  const blocked = tickWorldEvent(e0, 1.5, 3.0, 2);
+  assert.equal(blocked.blockedByGuardians, true);
+  assert.equal(e0.progress, 0);
+
+  const channeling = tickWorldEvent(e0, 1.25, 3.0, 0);
+  assert.equal(channeling.isChanneling, true);
+  assert.ok(e0.progress > 0.4 && e0.progress < 1);
+
+  const done = tickWorldEvent(e0, 2.0, 3.0, 0);
+  assert.equal(done.completedNow, true);
+  assert.equal(e0.completed, true);
+
+  // Ancient Obelisk channels slower while guardians alive, faster when clear
+  const obelisk = createWorldEvent('ancient_obelisk', 2, 3, 2);
+  tickWorldEvent(obelisk, 2.0, 4.0, 2);
+  const contestedProg = obelisk.progress;
+  assert.ok(contestedProg > 0 && contestedProg < 0.2);
+
+  // Alpha Hunt completes when alpha beast is defeated
+  const alpha = createWorldEvent('alpha_hunt', 1, 4, 1);
+  assert.equal(tickWorldEvent(alpha, 1.0, 4.0, 1, false).completedNow, false);
+  assert.equal(tickWorldEvent(alpha, 0.1, 4.0, 0, true).completedNow, true);
+
+  // Expiry triggers cleanly when remainingSec hits 0
+  const expiring = createWorldEvent('golden_caravan', 0, 5, 3);
+  const expRes = tickWorldEvent(expiring, expiring.totalDurationSec + 1, 80, 2);
+  assert.equal(expRes.expiredNow, true);
+  assert.equal(expiring.expired, true);
+});
+
+test('warrior classes have Russian descriptions, distinct sizes & speeds, Commander is largest, and gatherers carry 10 vs 5', () => {
+  assert.equal(ALL_SQUAD_CLASSES.length, 5);
+  for (const role of ALL_SQUAD_CLASSES) {
+    const p = getSquadClassProfile(role);
+    assert.ok(p.label.length >= 3, `${role} must have label`);
+    assert.ok(p.description.length >= 25, `${role} must have descriptive Russian summary`);
+    assert.ok(p.sizeTag.length >= 4, `${role} must have sizeTag`);
+    assert.ok(p.growthSummary.length >= 10, `${role} must have growthSummary`);
+  }
+
+  // Size ordering: Gatherer < Archer < Infantry < Guardian < Commander (Commander strictly largest of all!)
+  const gScale = getSquadClassScale('gatherer', false);
+  const aScale = getSquadClassScale('archer', false);
+  const fScale = getSquadClassScale('flier', false);
+  const iScale = getSquadClassScale('infantry', false);
+  const grdScale = getSquadClassScale('guardian', false);
+  assert.ok(gScale < aScale, `gatherer (${gScale}) must be smaller than archer (${aScale})`);
+  assert.ok(aScale < iScale, `archer (${aScale}) must be smaller than infantry (${iScale})`);
+  assert.ok(fScale < iScale, `flier (${fScale}) must be smaller than infantry (${iScale})`);
+  assert.ok(iScale < grdScale, `infantry (${iScale}) must be smaller than guardian (${grdScale})`);
+  for (const role of ALL_SQUAD_CLASSES) {
+    const cmdScale = getSquadClassScale(role, true);
+    assert.ok(cmdScale > grdScale, `Commander (${role}: ${cmdScale}) must be strictly larger than even guardian (${grdScale})`);
+    assert.ok(cmdScale >= 1.38, `Commander scale (${cmdScale}) must be >= 1.38`);
+  }
+
+  // Speed ordering: Gatherer fastest; Archer faster than Infantry; Guardian slowest
+  assert.ok(SQUAD_CLASS_PROFILES.gatherer.speedMult > SQUAD_CLASS_PROFILES.archer.speedMult);
+  assert.ok(SQUAD_CLASS_PROFILES.archer.speedMult > SQUAD_CLASS_PROFILES.infantry.speedMult);
+  assert.ok(SQUAD_CLASS_PROFILES.infantry.speedMult > SQUAD_CLASS_PROFILES.guardian.speedMult);
+
+  // Backpack capacities: Gatherer carries 10; everyone else carries 5
+  assert.equal(getAllyCarryCapacity('gatherer'), 10);
+  assert.equal(getAllyCarryCapacity('archer'), 5);
+  assert.equal(getAllyCarryCapacity('infantry'), 5);
+  assert.equal(getAllyCarryCapacity('guardian'), 5);
+  assert.equal(getAllyCarryCapacity('flier'), 5);
+});
+
+test('warrior classes have unique base stats & per-level growth, and Flier is an expensive continuously-flying ranged class', () => {
+  const archer8 = computeAllyStats('archer', 8, 2);
+  const infantry8 = computeAllyStats('infantry', 8, 2);
+  const guardian8 = computeAllyStats('guardian', 8, 2);
+  const gatherer8 = computeAllyStats('gatherer', 8, 2);
+  const flier8 = computeAllyStats('flier', 8, 2);
+  const cmdInfantry8 = computeAllyStats('infantry', 8, 2, { isCommander: true });
+
+  // Distinct role stat identities at Level 8:
+  assert.ok(archer8.agility > infantry8.agility * 1.8, 'Archer must grow much higher agility than Infantry');
+  assert.ok(infantry8.strength > archer8.strength * 1.5, 'Infantry must grow much higher strength than Archer');
+  assert.ok(guardian8.armor > infantry8.armor && guardian8.endurance > infantry8.endurance, 'Guardian must lead armor & endurance');
+  assert.ok(gatherer8.gatherPower > infantry8.gatherPower * 2, 'Gatherer must lead gatherPower');
+  assert.ok(flier8.agility > archer8.agility, 'Flier must have top agility');
+  assert.ok(cmdInfantry8.strength > infantry8.strength && cmdInfantry8.endurance > infantry8.endurance, 'Commander gets +35% stats');
+
+  // Armor mitigation & agility attack cooldown reflect class stats
+  assert.ok(computeAllyArmorMitigation(guardian8.armor) < computeAllyArmorMitigation(gatherer8.armor));
+  assert.ok(computeAllyAttackCooldownMult('archer', 8) < computeAllyAttackCooldownMult('infantry', 8));
+  assert.ok(computeAllyAttackCooldownMult('flier', 8) < computeAllyAttackCooldownMult('guardian', 8));
+
+  // Class-specific melee vs ranged damage scaling
+  assert.ok(
+    computeAllyDamageBonusMult(8, 0, false, 'infantry', 'melee') >
+      computeAllyDamageBonusMult(8, 0, false, 'archer', 'melee')
+  );
+  assert.ok(
+    computeAllyDamageBonusMult(8, 0, false, 'archer', 'ranged') >
+      computeAllyDamageBonusMult(8, 0, false, 'infantry', 'ranged')
+  );
+
+  // Flier class properties & higher cost
+  const flierMult = getSquadClassMultipliers('flier');
+  assert.equal(flierMult.isFlying, true);
+  assert.ok(flierMult.flightAltitude >= 2.5);
+  assert.equal(flierMult.prefersRanged, true);
+
+  for (const era of [1, 3, 5] as const) {
+    const flierCost = getSquadRecruitCost('flier', era);
+    for (const other of ['gatherer', 'archer', 'infantry', 'guardian'] as const) {
+      const otherCost = getSquadRecruitCost(other, era);
+      assert.ok(flierCost.dna > otherCost.dna, `Flier DNA cost at era ${era} must exceed ${other}`);
+      assert.ok(flierCost.wood > otherCost.wood, `Flier wood cost at era ${era} must exceed ${other}`);
+    }
+  }
+});
+
+test('Era 6 (Наше время) adds 6th stage + 6th substage, sniper rifle, tactical knife, tinted sunglasses, modern tank & speedboat', () => {
+  assert.equal(ERAS_CATALOG.length, 7);
+  const era6 = getEraDefinition(6);
+  assert.equal(era6.index, 6);
+  assert.ok(era6.name.includes('Наше время'), `Expected Era 6 name to include Наше время, got ${era6.name}`);
+
+  // Progression continues past 5★ -> 6 -> 6★ -> max
+  const from5Star = canAdvanceEra(5, 99, 99, { wood: 999, stone: 999, ore: 999 }, 5000, {
+    subStage: 1,
+    squadCount: 6,
+    physique: 50,
+    leadership: 50,
+    agility: 50,
+  });
+  assert.equal(from5Star.nextEra?.index, 6);
+  assert.equal(from5Star.actionKind, 'next_era');
+  assert.equal(from5Star.pathOptions.length, 5);
+
+  const from6Base = canAdvanceEra(6, 99, 99, { wood: 999, stone: 999, ore: 999 }, 5000, {
+    subStage: 0,
+    squadCount: 6,
+    physique: 50,
+    leadership: 50,
+    agility: 50,
+  });
+  assert.equal(from6Base.nextEra?.index, 6);
+  assert.equal(from6Base.actionKind, 'substage');
+  assert.equal(from6Base.pathOptions.length, 5);
+
+  const at6Star = canAdvanceEra(6, 99, 99, { wood: 999, stone: 999, ore: 999 }, 5000, {
+    subStage: 1,
+    squadCount: 6,
+    physique: 50,
+    leadership: 50,
+    agility: 50,
+  });
+  assert.equal(at6Star.nextEra, null);
+  assert.equal(at6Star.canAdvance, false);
+  assert.equal(at6Star.actionKind, 'max');
+  assert.equal(getEraTransitionDurationSeconds(6, 'next_era'), 210);
+  assert.equal(getMaxInternalOrgansForEra(6), 5);
+
+  // Era 6 weapons: Tactical Knife (melee) & Sniper Rifle (ranged bullets, ultra-flat arc)
+  const knife = WEAPONS_BY_ID['melee_tactical_knife'];
+  const sniper = WEAPONS_BY_ID['ranged_sniper'];
+  assert.ok(knife && knife.category === 'melee' && knife.eraRequired === 6);
+  assert.ok(sniper && sniper.category === 'ranged' && sniper.eraRequired === 6);
+  assert.ok(knife.damage > WEAPONS_BY_ID['melee_energy_blade'].damage);
+  assert.ok(sniper.damage > WEAPONS_BY_ID['ranged_plasma'].damage);
+  assert.ok(sniper.range >= 32);
+  assert.equal(getAmmoTypeForWeapon('ranged_sniper'), 'bullets');
+  assert.ok(getProjectileGravityForWeapon('ranged_sniper') <= 0.15);
+
+  // Tinted Sunglasses part gated to Era 6
+  const shades = PARTS_BY_ID['eyes_sunglasses'];
+  assert.ok(shades && shades.slot === 'eyes' && shades.eraRequired === 6);
+  assert.equal(isPartEraLocked(shades, 5), true);
+  assert.equal(isPartEraLocked(shades, 6), false);
+
+  // Modern Tank & Modern Speedboat vehicles
+  const tank = VEHICLES_BY_ID['modern_tank'];
+  const boat = VEHICLES_BY_ID['modern_boat'];
+  assert.ok(tank && tank.requiredEra === 6 && tank.domain === 'land');
+  assert.ok(boat && boat.requiredEra === 6 && boat.domain === 'water');
+  assert.ok(tank.maxHp >= 700 && tank.armorBonus >= 20);
+  assert.ok(boat.baseSpeed >= 15 && boat.maxHp >= 350);
+
+  // 30s build timer & HP persistence work seamlessly for Era 6 vehicles
+  let fleet = normalizeVehicleFleet(undefined);
+  const started = startVehicleBuild(fleet, 'modern_tank', { wood: 300, stone: 300, ore: 300 });
+  assert.equal(started.ok, true);
+  assert.equal(started.action, 'started');
+  fleet = started.fleet;
+  const done = tickVehicleBuilds(fleet, VEHICLE_BUILD_DURATION_SEC + 1);
+  assert.ok(done.completed.includes('modern_tank'));
+  const damaged = damageVehicleState(done.fleet, 'modern_tank', 120);
+  const tankHpAfter = damaged.fleet.modern_tank?.hp ?? 0;
+  assert.ok(tankHpAfter < tank.maxHp && tankHpAfter > tank.maxHp - 120, `Tank armor should mitigate 120 dmg (got HP ${tankHpAfter}/${tank.maxHp})`);
+  assert.equal(damaged.destroyed, false);
+});
+
+test('Era 6 Modern Metropolis is the largest city in progression with widest perimeter, tallest walls, and highest HQ HP', () => {
+  const era5Base = getSettlementRingSpec(5, 0);
+  const era5Spec = getSettlementRingSpec(5, 1);
+  const era6Base = getSettlementRingSpec(6, 0);
+  const era6Star = getSettlementRingSpec(6, 1);
+
+  assert.ok(era6Base.wallRadius > era5Spec.wallRadius, `Era 6 wallRadius (${era6Base.wallRadius}) must exceed Era 5 (${era5Spec.wallRadius})`);
+  assert.ok(era6Base.wallRadius >= 24, `Era 6 wallRadius should be >= 24, got ${era6Base.wallRadius}`);
+  assert.ok(era6Base.wallHeight > era5Base.wallHeight);
+  assert.ok(era6Star.wallHeight > era5Spec.wallHeight);
+  assert.ok(era6Base.defensePositions > era5Spec.defensePositions);
+  assert.ok(era6Star.wallHp > era5Spec.wallHp);
+  assert.ok(computeMainBuildingMaxHp(6, 0) > computeMainBuildingMaxHp(5, 1));
+  assert.ok(computeMainBuildingMaxHp(6, 1) > computeMainBuildingMaxHp(6, 0));
+
+  // Wide West Gate layout works cleanly on Era 6 ring
+  const layout = computeCircularRingLayout(era6Base.wallRadius, era6Base.segmentCount, era6Base.wallDepth);
+  assert.ok(layout.gateWidth >= 6.5, `Era 6 gate width should be >= 6.5m, got ${layout.gateWidth.toFixed(2)}`);
+});
+
+test('Alpha Hunt event boss is dramatically stronger across every era with armor, poison, large scale, and pack escorts', () => {
+  const alphaEra0 = computeAlphaBeastStats(0);
+  const alphaEra3 = computeAlphaBeastStats(3);
+  const alphaEra6 = computeAlphaBeastStats(6);
+
+  // Much stronger than old 255 HP / 17 dmg version
+  assert.ok(alphaEra0.maxHp >= 750, `Era 0 Alpha HP (${alphaEra0.maxHp}) must be >= 750`);
+  assert.ok(alphaEra0.damage >= 35, `Era 0 Alpha damage (${alphaEra0.damage}) must be >= 35`);
+  assert.ok(alphaEra0.armor >= 14, `Era 0 Alpha armor (${alphaEra0.armor}) must be >= 14`);
+  assert.ok(alphaEra0.baseScale >= 2.1, `Alpha baseScale (${alphaEra0.baseScale}) must be >= 2.1`);
+  assert.equal(alphaEra0.appliesPoison, true);
+  assert.equal(alphaEra0.escortCount, 2);
+
+  // Steep scaling through mid & late eras
+  assert.ok(alphaEra3.maxHp > alphaEra0.maxHp * 2.0);
+  assert.ok(alphaEra6.maxHp >= 2700, `Era 6 Alpha HP (${alphaEra6.maxHp}) must be >= 2700`);
+  assert.ok(alphaEra6.damage > alphaEra3.damage && alphaEra3.damage > alphaEra0.damage);
+  assert.ok(alphaEra6.armor > alphaEra0.armor);
+});
+
+test('all 4 world events have clear Russian descriptions and Golden Caravan moves smoothly along an open route with 20s capture', () => {
+  const kinds = ['meteor_relic', 'golden_caravan', 'alpha_hunt', 'ancient_obelisk'] as const;
+  for (const kind of kinds) {
+    const ev = createWorldEvent(kind, 3, 1, 0);
+    assert.ok(ev.title.length >= 4);
+    assert.ok(ev.description.length >= 25, `${kind} must have a clear Russian description`);
+  }
+
+  // Golden Caravan configuration: 20s capture, generous follow radius, route clear of all 5 settlement pads
+  assert.equal(CARAVAN_CAPTURE_SECONDS, 20.0);
+  assert.ok(CARAVAN_INTERACT_RADIUS >= 11.0);
+  assert.ok(CARAVAN_ROUTE_WAYPOINTS.length >= 5);
+  for (const wp of CARAVAN_ROUTE_WAYPOINTS) {
+    for (const pad of SETTLEMENT_PADS) {
+      const dist = Math.hypot(wp.x - pad.x, wp.z - pad.z);
+      assert.ok(
+        dist >= 30,
+        `Caravan waypoint (${wp.x}, ${wp.z}) too close to settlement pad (${pad.x}, ${pad.z}) (${dist.toFixed(1)}m)`
+      );
+    }
+  }
+
+  // Caravan rolls along its route, rotates yaw, spins wheels, and slows slightly when player walks alongside
+  const caravan = createWorldEvent('golden_caravan', 4, 2, 0);
+  assert.equal(caravan.channelSec, 20.0);
+  assert.equal(caravan.interactRadius, CARAVAN_INTERACT_RADIUS);
+  const startX = caravan.x;
+  const startZ = caravan.z;
+
+  const moveFree = stepCaravanMovement(caravan, 2.0, false);
+  const distFree = Math.hypot(caravan.x - startX, caravan.z - startZ);
+  assert.ok(distFree >= 6.0 && moveFree.movedDist >= 6.0, `Expected caravan to roll >= 6m in 2s, moved ${distFree.toFixed(2)}m`);
+  assert.ok(caravan.wheelPhase > 0);
+  assert.ok(Number.isFinite(caravan.yaw));
+
+  const midX = caravan.x;
+  const midZ = caravan.z;
+  stepCaravanMovement(caravan, 2.0, true);
+  const distInZone = Math.hypot(caravan.x - midX, caravan.z - midZ);
+  assert.ok(distInZone > 3.0 && distInZone < distFree, 'Caravan should keep moving smoothly while slightly slower when contested');
+
+  // Capture progress: 45% rate while guards alive, 100% rate (20s total) when guards cleared, gentle decay when leaving
+  const capEv = createWorldEvent('golden_caravan', 4, 3, 1);
+  tickWorldEvent(capEv, 4.0, 5.0, 2); // 2 guards alive -> +4 * 0.45 = 1.8s / 20s = 0.09
+  assert.ok(capEv.progress > 0.07 && capEv.progress < 0.12, `Expected ~9% progress with guards alive, got ${capEv.progress}`);
+
+  // Walking away gently decays progress
+  const beforeDecay = capEv.progress;
+  tickWorldEvent(capEv, 2.0, 30.0, 2);
+  assert.ok(capEv.progress < beforeDecay && capEv.progress > 0);
+
+  // With guards cleared, 20s inside the moving zone completes capture
+  const cleanEv = createWorldEvent('golden_caravan', 4, 4, 2);
+  assert.equal(tickWorldEvent(cleanEv, 10.0, 6.0, 0).completedNow, false);
+  assert.ok(Math.abs(cleanEv.progress - 0.5) < 0.02);
+  assert.equal(tickWorldEvent(cleanEv, 10.2, 6.0, 0).completedNow, true);
+  assert.equal(cleanEv.completed, true);
+});
+
+test('Multi-slot Armor+ scales 1/2/3 by Era, persists all 3 armors in DNA, and includes 2 late-era armors', () => {
+  // Slot limits: Eras 0-2 -> 1, Eras 3-4 -> 2, Eras 5-6 -> 3
+  assert.equal(getMaxSpecialSlotsForEra(0), 1);
+  assert.equal(getMaxSpecialSlotsForEra(1), 1);
+  assert.equal(getMaxSpecialSlotsForEra(2), 1);
+  assert.equal(getMaxSpecialSlotsForEra(3), 2);
+  assert.equal(getMaxSpecialSlotsForEra(4), 2);
+  assert.equal(getMaxSpecialSlotsForEra(5), 3);
+  assert.equal(getMaxSpecialSlotsForEra(6), 3);
+
+  // Two new late-era armors after Era 3 exist with strong stats
+  const knight = PARTS_BY_ID['special_knight_plate'];
+  const vest = PARTS_BY_ID['special_tactical_vest'];
+  assert.ok(knight && knight.slot === 'special' && knight.eraRequired === 4);
+  assert.ok(vest && vest.slot === 'special' && vest.eraRequired === 6);
+  assert.ok((knight.modifiers.armor ?? 0) >= 24 && (knight.modifiers.blockBonus ?? 0) >= 0.3);
+  assert.ok((vest.modifiers.armor ?? 0) >= 28 && (vest.modifiers.rangedBase ?? 0) >= 10);
+
+  const shell = PARTS_BY_ID['special_shell_armor'];
+  const horns = PARTS_BY_ID['special_ram_horns'];
+  const jetpack = PARTS_BY_ID['special_jetpack'];
+  assert.ok(shell && horns && jetpack);
+
+  // Era 2 (max 1): equipping a 2nd replaces the 1st cleanly
+  const baseParts = createPresetSave('amphibian').parts.filter((p) => p.slot !== 'special');
+  let res = toggleSpecialPart(baseParts, shell, 2);
+  assert.equal(res.action, 'equipped');
+  assert.equal(res.parts.filter((p) => p.slot === 'special').length, 1);
+  res = toggleSpecialPart(res.parts, horns, 2);
+  assert.equal(res.action, 'replaced');
+  assert.deepEqual(
+    res.parts.filter((p) => p.slot === 'special').map((p) => p.partId),
+    ['special_ram_horns']
+  );
+
+  // Era 4 (max 2): equips 2 simultaneously, blocks 3rd with at_limit, unequips on re-click
+  res = toggleSpecialPart(res.parts, knight, 4);
+  assert.equal(res.action, 'equipped');
+  assert.equal(res.parts.filter((p) => p.slot === 'special').length, 2);
+  const blocked = toggleSpecialPart(res.parts, shell, 4);
+  assert.equal(blocked.action, 'at_limit');
+  assert.equal(blocked.parts.filter((p) => p.slot === 'special').length, 2);
+
+  // Era 6 (max 3): equips 3 armors simultaneously and stacks stats + survives DNA serialization!
+  const third = toggleSpecialPart(res.parts, vest, 6);
+  assert.equal(third.action, 'equipped');
+  const threeSpecialIds = third.parts.filter((p) => p.slot === 'special').map((p) => p.partId);
+  assert.deepEqual(threeSpecialIds, ['special_ram_horns', 'special_knight_plate', 'special_tactical_vest']);
+
+  const stats0 = computeCreatureStats(baseParts, 'omnivore');
+  const stats3 = computeCreatureStats(third.parts, 'omnivore');
+  assert.ok(
+    stats3.derived.armor >= stats0.derived.armor + 55,
+    `Expected 3 stacked armors to boost armor by >=55, got ${stats0.derived.armor} -> ${stats3.derived.armor}`
+  );
+  assert.ok(stats3.derived.rangedBaseDamage > stats0.derived.rangedBaseDamage);
+
+  // DNA save/load preserves all 3 distinct special armors
+  const save6 = { ...createPresetSave('amphibian'), eraIndex: 6 as const, parts: third.parts };
+  const parsed = parseSporeAnalogDna(exportSaveAsJson(save6));
+  assert.equal(parsed.ok, true);
+  if (parsed.ok) {
+    assert.deepEqual(
+      parsed.data.parts.filter((p) => p.slot === 'special').map((p) => p.partId),
+      threeSpecialIds
+    );
+  }
+
+  // Clicking an already-equipped armor unequips it cleanly
+  const unequipped = toggleSpecialPart(third.parts, knight, 6);
+  assert.equal(unequipped.action, 'unequipped');
+  assert.deepEqual(
+    unequipped.parts.filter((p) => p.slot === 'special').map((p) => p.partId),
+    ['special_ram_horns', 'special_tactical_vest']
+  );
+});
+
+test('Tailless option (tail_none) is unlocked by default, grants agility/sprint/jump bonuses, and lowers mass', () => {
+  const noTail = PARTS_BY_ID['tail_none'];
+  assert.ok(noTail, 'tail_none must exist in PARTS_BY_ID');
+  assert.equal(noTail.slot, 'tail');
+  assert.equal(noTail.visualStyle, 'tail_none');
+  assert.equal(noTail.unlockedByDefault, true);
+  assert.equal(noTail.dnaCost, 0);
+  assert.ok((noTail.modifiers.agility ?? 0) >= 4);
+  assert.ok((noTail.modifiers.sprintEfficiency ?? 0) > 0);
+  assert.ok((noTail.modifiers.jumpBonus ?? 0) > 0);
+
+  const baseParts = createPresetSave('amphibian').parts;
+  const tailedStats = computeCreatureStats(
+    baseParts.map((p) => (p.slot === 'tail' ? { ...p, partId: 'tail_spiked_club' } : p)),
+    'omnivore'
+  );
+  const taillessStats = computeCreatureStats(
+    baseParts.map((p) => (p.slot === 'tail' ? { ...p, partId: 'tail_none' } : p)),
+    'omnivore'
+  );
+  assert.ok(
+    taillessStats.derived.mass < tailedStats.derived.mass,
+    `Expected tailless build mass (${taillessStats.derived.mass}) < tailed mass (${tailedStats.derived.mass})`
+  );
+  assert.ok(taillessStats.derived.walkSpeed > tailedStats.derived.walkSpeed);
+  assert.ok(taillessStats.derived.jumpForce > tailedStats.derived.jumpForce);
+});
+
+test('Enemy AI immediately retaliates on player/squad hit and follows strict Player/Squad > Gate > Main Hall priority', () => {
+  const mkWall = (
+    id: string,
+    cx: number,
+    cz: number,
+    isGate: boolean,
+    isMainHall: boolean,
+    destroyed = false
+  ): SolidWallCollider => ({
+    id,
+    ownerId: 'player',
+    centerX: cx,
+    centerZ: cz,
+    halfWidth: isMainHall ? 3.5 : 2.2,
+    halfDepth: isMainHall ? 3.5 : 0.7,
+    yaw: 0,
+    hp: destroyed ? 0 : 400,
+    maxHp: 400,
+    isGate,
+    isMainHall,
+    isStructure: false,
+    isOpen: false,
+    destroyed,
+  });
+
+  const sealedCityWalls = [
+    mkWall('wall_n', 0, -14, false, false),
+    mkWall('gate_w', -14, 0, true, false),
+    mkWall('wall_s', 0, 14, false, false),
+    mkWall('main_hall', 0, 0, false, true),
+  ];
+
+  // 1) Sniped from 48m away -> provoked enemy IMMEDIATELY targets player instead of ignoring or hitting gate!
+  const provokedShot = resolveEnemyCombatPriority({
+    posX: -20,
+    posZ: 0,
+    provokedTimer: 10.0,
+    provokedTargetKind: 'player',
+    provokedAllyId: null,
+    defenders: [{ id: 'player', kind: 'player', x: -68, z: 0, alive: true }],
+    engageRadius: 26,
+    siegeTargetOwnerId: 'player',
+    walls: sealedCityWalls,
+  });
+  assert.equal(provokedShot.kind, 'player');
+  assert.equal(provokedShot.targetId, 'player');
+
+  // 2) Raider standing right beside the gate while squad ally is within combat range ALWAYS fights ally FIRST!
+  const allyDefense = resolveEnemyCombatPriority({
+    posX: -16,
+    posZ: 0,
+    provokedTimer: 0,
+    provokedTargetKind: null,
+    provokedAllyId: null,
+    defenders: [
+      { id: 'player', kind: 'player', x: 60, z: 60, alive: true },
+      { id: 'ally_1', kind: 'ally', x: -10, z: 2, alive: true },
+    ],
+    engageRadius: 26,
+    siegeTargetOwnerId: 'player',
+    walls: sealedCityWalls,
+  });
+  assert.equal(allyDefense.kind, 'ally');
+  assert.equal(allyDefense.targetId, 'ally_1');
+
+  // 3) Raider approaching sealed city with NO defender in range targets the CITY GATE FIRST (even if side wall is closer!)
+  const gatePriority = resolveEnemyCombatPriority({
+    posX: -2,
+    posZ: -20,
+    provokedTimer: 0,
+    provokedTargetKind: null,
+    provokedAllyId: null,
+    defenders: [{ id: 'player', kind: 'player', x: 80, z: 80, alive: true }],
+    engageRadius: 26,
+    siegeTargetOwnerId: 'player',
+    walls: sealedCityWalls,
+  });
+  assert.equal(gatePriority.kind, 'gate');
+  assert.equal(gatePriority.targetId, 'gate_w');
+
+  // 4) Once the Gate is destroyed, raider immediately targets the MAIN HALL to storm inside the city!
+  const breachedCityWalls = sealedCityWalls.map((w) =>
+    w.id === 'gate_w' ? { ...w, destroyed: true, hp: 0 } : w
+  );
+  const hallPriority = resolveEnemyCombatPriority({
+    posX: -16,
+    posZ: 0,
+    provokedTimer: 0,
+    provokedTargetKind: null,
+    provokedAllyId: null,
+    defenders: [{ id: 'player', kind: 'player', x: 80, z: 80, alive: true }],
+    engageRadius: 26,
+    siegeTargetOwnerId: 'player',
+    walls: breachedCityWalls,
+  });
+  assert.equal(hallPriority.kind, 'main_hall');
+  assert.equal(hallPriority.targetId, 'main_hall');
+
+  // 5) Even after gate is breached, if player/ally attacks them on the way to Main Hall, they immediately peel off to fight!
+  const peelOff = resolveEnemyCombatPriority({
+    posX: -10,
+    posZ: 0,
+    provokedTimer: 9.0,
+    provokedTargetKind: 'ally',
+    provokedAllyId: 'ally_2',
+    defenders: [{ id: 'ally_2', kind: 'ally', x: -35, z: 0, alive: true }],
+    engageRadius: 26,
+    siegeTargetOwnerId: 'player',
+    walls: breachedCityWalls,
+  });
+  assert.equal(peelOff.kind, 'ally');
+  assert.equal(peelOff.targetId, 'ally_2');
+});
+
+test('Era 4-6 raids become progressively more active without being nonstop, and AI factions advance up to Era 6', () => {
+  const c2 = computeRaidCadenceForEra(2, 2);
+  const c3 = computeRaidCadenceForEra(3, 3);
+  const c4 = computeRaidCadenceForEra(4, 4);
+  const c5 = computeRaidCadenceForEra(5, 5);
+  const c6 = computeRaidCadenceForEra(6, 6);
+
+  assert.equal(c2.cooldownSec, 145);
+  assert.equal(c3.cooldownSec, 145);
+  assert.ok(c4.cooldownSec < c3.cooldownSec && c4.cooldownSec >= 60);
+  assert.ok(c5.cooldownSec < c4.cooldownSec && c5.cooldownSec >= 60);
+  assert.ok(c6.cooldownSec < c5.cooldownSec && c6.cooldownSec >= 60);
+
+  assert.ok(c4.playerTargetChance > c3.playerTargetChance);
+  assert.ok(c6.playerTargetChance >= c5.playerTargetChance);
+  assert.ok(c4.maxRaiders >= 5 && c6.maxRaiders >= 6);
+
+  // Verify tickFactionsAI schedules faster Era 6 raid cooldown and allows Era 6 faction progression
+  const factions = createDefaultFactions().map((f, idx) =>
+    idx === 0
+      ? {
+          ...f,
+          relation: 'hostile' as const,
+          eraIndex: 5 as const,
+          eraSubStage: 1 as const,
+          garrisonSize: 6,
+          growthProgress: 99.5,
+          raidCooldown: 0.5,
+          isRaiding: false,
+        }
+      : f
+  );
+  const tickRes = tickFactionsAI(factions, 1.0, 6);
+  const updatedF0 = tickRes.updated[0];
+  assert.equal(updatedF0.eraIndex, 6, 'AI faction should be able to advance to Era 6');
+  const raidEv = tickRes.events.find((e) => e.type === 'raid_launched' && e.factionId === updatedF0.id);
+  assert.ok(raidEv, 'Hostile faction with expired raidCooldown should launch a raid');
+  assert.ok(
+    updatedF0.raidCooldown <= 75 && updatedF0.raidCooldown >= 60,
+    `Expected Era 6 raid cooldown in 60..75s range, got ${updatedF0.raidCooldown}`
+  );
+});
 
 

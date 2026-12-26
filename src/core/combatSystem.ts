@@ -148,9 +148,11 @@ export function getProjectileGravityForWeapon(weaponId?: string | null, eraIndex
       return 0.65;
     case 'ranged_plasma':
       return 0;
+    case 'ranged_sniper':
+      return 0.12;
     default: {
-      const clamped = Math.max(0, Math.min(5, Math.floor(eraIndex)));
-      const byEra = [10.5, 7.0, 4.2, 2.0, 0.65, 0];
+      const clamped = Math.max(0, Math.min(6, Math.floor(eraIndex)));
+      const byEra = [10.5, 7.0, 4.2, 2.0, 0.65, 0, 0.12];
       return byEra[clamped] ?? 4.2;
     }
   }
@@ -607,8 +609,8 @@ export function computeNpcProjectileShot(opts: {
   randB?: number;
 }): { velocity: Vec3Like; gravity: number; speed: number } {
   const gravity = getProjectileGravityForWeapon(opts.weaponId, opts.eraIndex);
-  const eraDefaultSpeeds = [18.6, 22.2, 27.6, 34.8, 46.8, 60.0];
-  const clampedEra = Math.max(0, Math.min(5, Math.round(opts.eraIndex)));
+  const eraDefaultSpeeds = [18.6, 22.2, 27.6, 34.8, 46.8, 60.0, 78.0];
+  const clampedEra = Math.max(0, Math.min(6, Math.round(opts.eraIndex)));
   const speed = Math.max(16, opts.speedOverride ?? eraDefaultSpeeds[clampedEra]);
   const velocity = computeAimLaunchVelocity(
     opts.origin,

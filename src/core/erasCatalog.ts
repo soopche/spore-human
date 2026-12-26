@@ -1,4 +1,4 @@
-export type EraIndex = 0 | 1 | 2 | 3 | 4 | 5;
+export type EraIndex = 0 | 1 | 2 | 3 | 4 | 5 | 6;
 export type EraSubStage = 0 | 1;
 
 export type LegacyEraId = 'cell' | 'shore' | 'tribe' | 'civilization' | 'space';
@@ -265,10 +265,47 @@ export const ERAS_CATALOG: EraDefinition[] = [
     squadDamageMult: 1.85,
     squadHpMult: 2.25,
   },
+  {
+    index: 6,
+    legacyId: 'space',
+    name: 'Эпоха 6 · Наше время',
+    shortName: 'Наше время',
+    settlementTitle: 'Современный мегаполис',
+    subStageTitle: 'Укреплённый мегаполис (Этап II)',
+    subStageDescription: 'Крупнейший город на острове: железобетонный периметр, стеклянный штаб, вертолётная площадка и современная техника.',
+    description: 'Современный мир: тактический нож, снайперская винтовка, затемнённые очки, танк и скоростной катер.',
+    subStageResources: { wood: 205, stone: 120, ore: 145 },
+    subStagePaths: [
+      { id: 'lvl', label: 'Опыт (Ур. 15+)', minLevel: 15 },
+      { id: 'pack', label: 'Гарнизон (6+ бойцов)', minSquadCount: 6 },
+      { id: 'phys', label: 'Сила (Телосл. 34+)', minPhysique: 34 },
+      { id: 'leader', label: 'Лидерство (24+)', minLeadership: 24 },
+      { id: 'mind', label: 'Технологии (Интеллект 38+)', minIntellect: 38 },
+    ],
+    requirements: {
+      intellect: 34,
+      level: 13,
+      resources: { wood: 175, stone: 98, ore: 124 },
+    },
+    advancePaths: [
+      { id: 'lvl', label: 'Опыт (Ур. 13+)', minLevel: 13 },
+      { id: 'pack', label: 'Армия (6+ бойцов)', minSquadCount: 6 },
+      { id: 'strength', label: 'Телосложение (31+)', minPhysique: 31 },
+      { id: 'leader', label: 'Лидерство (21+)', minLeadership: 21 },
+      { id: 'mind', label: 'Интеллект (34+)', minIntellect: 34 },
+    ],
+    unlockedMeleeWeaponId: 'melee_tactical_knife',
+    unlockedRangedWeaponId: 'ranged_sniper',
+    visionRangeBonus: 55,
+    nightLightRadius: 96,
+    squadGearLabel: 'Тёмные очки, тактические ножи и снайперки',
+    squadDamageMult: 2.15,
+    squadHpMult: 2.65,
+  },
 ];
 
 export function getEraDefinition(eraIndex: number): EraDefinition {
-  const clamped = Math.max(0, Math.min(5, Math.floor(eraIndex))) as EraIndex;
+  const clamped = Math.max(0, Math.min(6, Math.floor(eraIndex))) as EraIndex;
   return ERAS_CATALOG[clamped];
 }
 
@@ -327,13 +364,13 @@ export function canAdvanceEra(
   const curDef = getEraDefinition(currentEra);
   const subStage: EraSubStage = extra?.subStage ?? 0;
 
-  if (currentEra >= 5 && subStage >= 1) {
+  if (currentEra >= 6 && subStage >= 1) {
     return {
       canAdvance: false,
       actionKind: 'max',
       actionLabel: 'Высший уровень',
       targetTitle: curDef.subStageTitle,
-      targetDescription: 'Столица и Космодром полностью укреплены.',
+      targetDescription: 'Современный мегаполис полностью построен и укреплён.',
       nextEra: null,
       requiredResources: { wood: 0, stone: 0, ore: 0 },
       resourceChecks: [],
@@ -444,10 +481,10 @@ export function getEraTransitionDurationSeconds(
   actionKind: 'substage' | 'next_era' = 'next_era'
 ): number {
   if (actionKind === 'next_era') {
-    const eraNum = Math.max(1, Math.min(5, Math.floor(targetEra)));
+    const eraNum = Math.max(1, Math.min(6, Math.floor(targetEra)));
     return 60 + (eraNum - 1) * 30;
   }
-  const eraNum = Math.max(0, Math.min(5, Math.floor(targetEra)));
+  const eraNum = Math.max(0, Math.min(6, Math.floor(targetEra)));
   return 30 + eraNum * 15;
 }
 

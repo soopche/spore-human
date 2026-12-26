@@ -53,11 +53,13 @@ import {
   SLOT_LABELS,
   WingFlightType,
   getMaxInternalOrgansForEra,
+  getMaxSpecialSlotsForEra,
   getMinEraForPosture,
   isPartEraLocked,
   isPostureUnlockedForEra,
   normalizeBodyPose,
   normalizeOrganPlacements,
+  toggleSpecialPart,
 } from '../core/partsCatalog';
 import { FlightCapability, computeCreatureStats } from '../core/stats';
 import { computeVisionProfile } from '../core/visionSystem';
@@ -172,8 +174,14 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [manualOrganXray, setManualOrganXray] = useState(false);
   const [selectedOrganId, setSelectedOrganId] = useState<InternalOrganId | null>(null);
+  const [selectedSpecialPartId, setSelectedSpecialPartId] = useState<string | null>(null);
   const bodyPose = useMemo(() => normalizeBodyPose(save.bodyPose), [save.bodyPose]);
   const maxOrgansForEra = useMemo(() => getMaxInternalOrgansForEra(save.eraIndex), [save.eraIndex]);
+  const maxSpecialsForEra = useMemo(() => getMaxSpecialSlotsForEra(save.eraIndex), [save.eraIndex]);
+  const equippedSpecials = useMemo(
+    () => save.parts.filter((p) => p.slot === 'special'),
+    [save.parts]
+  );
   const equippedOrgans = useMemo<InternalOrganId[]>(
     () => (save.internalOrgans ?? []).filter((id) => Boolean(INTERNAL_ORGANS_BY_ID[id])),
     [save.internalOrgans]
@@ -238,10 +246,17 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
 
   const activePartSlot: PartSlot | null = activeTab === 'organs' ? null : activeTab;
 
-  const equippedInSlot = useMemo(
-    () => (activePartSlot ? save.parts.find((p) => p.slot === activePartSlot) ?? null : null),
-    [save.parts, activePartSlot]
-  );
+  const equippedInSlot = useMemo(() => {
+    if (!activePartSlot) return null;
+    if (activePartSlot === 'special') {
+      return (
+        equippedSpecials.find((p) => p.partId === selectedSpecialPartId) ??
+        equippedSpecials[0] ??
+        null
+      );
+    }
+    return save.parts.find((p) => p.slot === activePartSlot) ?? null;
+  }, [save.parts, activePartSlot, equippedSpecials, selectedSpecialPartId]);
 
   const equippedDef = equippedInSlot ? PARTS_BY_ID[equippedInSlot.partId] : null;
 
@@ -605,6 +620,37 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
         ? 'upright'
         : undefined;
 
+    if (partDef.slot === 'special') {
+      if (!isUnlocked) {
+        if (save.dnaPoints < partDef.dnaCost) return;
+        soundEngine.play('dna');
+        const nextUnlocked = Array.from(new Set([...save.unlockedParts, partDef.id]));
+        const toggled = toggleSpecialPart(save.parts, partDef, save.eraIndex);
+        if (toggled.action === 'equipped' || toggled.action === 'replaced') {
+          setSelectedSpecialPartId(partDef.id);
+        }
+        commitSave({
+          ...save,
+          dnaPoints: save.dnaPoints - partDef.dnaCost,
+          unlockedParts: nextUnlocked,
+          parts: toggled.parts,
+        });
+        return;
+      }
+
+      const toggled = toggleSpecialPart(save.parts, partDef, save.eraIndex);
+      if (toggled.action === 'at_limit') return;
+      soundEngine.play(toggled.action === 'unequipped' ? 'footstep' : 'pickup');
+      if (toggled.action === 'equipped' || toggled.action === 'replaced') {
+        setSelectedSpecialPartId(partDef.id);
+      } else if (selectedSpecialPartId === partDef.id) {
+        const remaining = toggled.parts.filter((p) => p.slot === 'special');
+        setSelectedSpecialPartId(remaining[0]?.partId ?? null);
+      }
+      commitSave({ ...save, parts: toggled.parts });
+      return;
+    }
+
     if (!isUnlocked) {
       if (save.dnaPoints < partDef.dnaCost) return;
       soundEngine.play('dna');
@@ -678,11 +724,14 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
     });
   };
 
+  const isMatchingEquippedTarget = (p: EquippedPart, target: EquippedPart) =>
+    target.slot === 'special' ? p.slot === 'special' && p.partId === target.partId : p.slot === target.slot;
+
   const handleAttachmentChange = (att: AttachmentPoint) => {
     if (!equippedInSlot) return;
     soundEngine.play('footstep');
     const nextParts = save.parts.map((p) =>
-      p.slot === equippedInSlot.slot ? { ...p, attachment: att } : p
+      isMatchingEquippedTarget(p, equippedInSlot) ? { ...p, attachment: att } : p
     );
     commitSave({ ...save, parts: nextParts });
   };
@@ -690,7 +739,7 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
   const handleScaleChange = (newScale: number) => {
     if (!equippedInSlot) return;
     const nextParts = save.parts.map((p) =>
-      p.slot === equippedInSlot.slot ? { ...p, scale: newScale } : p
+      isMatchingEquippedTarget(p, equippedInSlot) ? { ...p, scale: newScale } : p
     );
     commitSave({ ...save, parts: nextParts });
   };
@@ -701,7 +750,7 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
   ) => {
     if (!equippedInSlot) return;
     const nextParts = save.parts.map((p) =>
-      p.slot === equippedInSlot.slot ? { ...p, [field]: val } : p
+      isMatchingEquippedTarget(p, equippedInSlot) ? { ...p, [field]: val } : p
     );
     commitSave({ ...save, parts: nextParts });
   };
@@ -709,7 +758,7 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
   const handleResetPartMorph = () => {
     if (!equippedInSlot || !equippedDef) return;
     const nextParts = save.parts.map((p) =>
-      p.slot === equippedInSlot.slot
+      isMatchingEquippedTarget(p, equippedInSlot)
         ? { ...p, scale: equippedDef.defaultScale, length: 1, width: 1, posY: 0, posZ: 0 }
         : p
     );
@@ -1264,21 +1313,77 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
             </>
           ) : (
             <>
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <h2 className="font-display text-sm font-bold text-amber-100">
                   {activePartSlot ? SLOT_LABELS[activePartSlot] : ''}
                 </h2>
-                {(activePartSlot === 'special' || activePartSlot === 'wings' || activePartSlot === 'ears') &&
-                  equippedInSlot && (
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveOptionalSlot(activePartSlot)}
-                      className="text-[11px] text-rose-300 hover:text-rose-200 cursor-pointer"
+                <div className="flex items-center gap-2">
+                  {activePartSlot === 'special' && (
+                    <span
+                      data-testid="special-slot-counter"
+                      className="font-mono-num text-[11px] font-bold text-amber-300 bg-amber-500/15 border border-amber-400/35 rounded px-1.5 py-0.5"
                     >
-                      Снять
-                    </button>
+                      {equippedSpecials.length} / {maxSpecialsForEra}
+                    </span>
                   )}
+                  {(activePartSlot === 'special' || activePartSlot === 'wings' || activePartSlot === 'ears') &&
+                    equippedInSlot && (
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveOptionalSlot(activePartSlot)}
+                        className="text-[11px] text-rose-300 hover:text-rose-200 cursor-pointer"
+                      >
+                        {activePartSlot === 'special' && equippedSpecials.length > 1 ? 'Снять всё' : 'Снять'}
+                      </button>
+                    )}
+                </div>
               </div>
+
+              {activePartSlot === 'special' && (
+                <div className="rounded-xl bg-white/5 border border-white/10 p-2 space-y-1.5">
+                  <div className="text-[10.5px] text-stone-300 leading-snug whitespace-nowrap">
+                    Слоты:{' '}
+                    <span className="text-amber-200 font-semibold">Эп. 0–2: 1</span> ·{' '}
+                    <span className="text-amber-200 font-semibold">Эп. 3–4: 2</span> ·{' '}
+                    <span className="text-amber-200 font-semibold">Эп. 5–6: 3</span>
+                  </div>
+                  {equippedSpecials.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {equippedSpecials.map((sp) => {
+                        const spDef = PARTS_BY_ID[sp.partId];
+                        if (!spDef) return null;
+                        const focused = equippedInSlot?.partId === sp.partId;
+                        return (
+                          <div
+                            key={sp.partId}
+                            className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[10.5px] border ${
+                              focused
+                                ? 'bg-teal-900/90 border-amber-400 text-amber-100'
+                                : 'bg-white/10 border-white/15 text-stone-200'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => setSelectedSpecialPartId(sp.partId)}
+                              className="cursor-pointer font-semibold"
+                            >
+                              {spDef.name}
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Снять ${spDef.name}`}
+                              onClick={() => handleSelectPart(spDef)}
+                              className="text-rose-300 hover:text-rose-200 cursor-pointer pl-0.5"
+                            >
+                              ×
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="space-y-2">
                 {slotParts.map((part) => {
@@ -1287,6 +1392,12 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
                   const eraLocked = isPartEraLocked(part, save.eraIndex);
                   const isEquipped = save.parts.some((p) => p.partId === part.id);
                   const canAfford = save.dnaPoints >= part.dnaCost;
+                  const specialSlotsFull =
+                    part.slot === 'special' &&
+                    !isEquipped &&
+                    isUnlocked &&
+                    maxSpecialsForEra >= 2 &&
+                    equippedSpecials.length >= maxSpecialsForEra;
 
                   return (
                     <button
@@ -1294,11 +1405,11 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
                       type="button"
                       data-testid={`part-${part.id}`}
                       onClick={() => handleSelectPart(part)}
-                      disabled={eraLocked || (!isUnlocked && !canAfford)}
+                      disabled={eraLocked || (!isUnlocked && !canAfford) || specialSlotsFull}
                       className={`w-full rounded-xl p-2.5 text-left transition-colors border cursor-pointer ${
                         isEquipped
                           ? 'bg-teal-900/80 border-amber-400 text-white'
-                          : eraLocked
+                          : eraLocked || specialSlotsFull
                             ? 'bg-black/30 border-white/5 text-stone-400 opacity-70 cursor-not-allowed'
                             : isUnlocked
                               ? 'bg-white/5 border-white/10 hover:bg-white/10 text-stone-100'
@@ -1321,7 +1432,15 @@ export const CreatureBuilder: React.FC<CreatureBuilderProps> = ({
                           </span>
                         ) : isEquipped ? (
                           <span className="shrink-0 text-[11px] font-semibold text-amber-300">
-                            Установлено
+                            {part.slot === 'special' ? 'Надето (снять)' : 'Установлено'}
+                          </span>
+                        ) : specialSlotsFull ? (
+                          <span className="shrink-0 text-[10px] text-stone-400">
+                            Лимит {maxSpecialsForEra}/{maxSpecialsForEra}
+                          </span>
+                        ) : part.slot === 'special' ? (
+                          <span className="shrink-0 text-[10px] text-teal-200/85">
+                            Надеть
                           </span>
                         ) : null}
                       </div>

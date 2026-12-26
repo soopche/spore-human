@@ -60,7 +60,6 @@ import {
   getAmmoTypeForWeapon,
 } from '../core/ammoSystem';
 import { BossAiState } from '../core/bossSystem';
-import { ALLY_CARRY_RETURN_THRESHOLD } from '../core/combatSystem';
 import { CreatureSaveData, SquadCommand, SquadMemberRecord } from '../core/dnaContract';
 import {
   CampResources,
@@ -74,6 +73,7 @@ import {
   getEraTransitionDurationSeconds,
 } from '../core/erasCatalog';
 import {
+  ALL_SQUAD_CLASSES,
   BATTERING_RAM_CRAFT_SECONDS,
   BATTERING_RAM_WOOD_COST,
   COMBAT_STANCE_LABELS,
@@ -96,12 +96,15 @@ import {
   TacticalOrderState,
   TacticalPingKind,
   canSummonVassalLevy,
+  computeAllyStats,
   computeTributePayout,
   computeVassalBonusSquadSlots,
   evaluateDiplomacyAccess,
+  getAllyCarryCapacity,
   getAllyLevelUpgradeCost,
   getAllyMaxLevel,
   getAllyVisualTier,
+  getSquadClassProfile,
   getSquadRankTitle,
   getSquadRecruitCost,
   getUnitTrainingDurationSeconds,
@@ -272,11 +275,31 @@ export interface WorldHudSnapshot {
     hp: number;
     maxHp: number;
     state: BossAiState;
+    phase?: 1 | 2;
     telegraphWarning: string | null;
   } | null;
   activeRaid: {
     factionName: string;
     remainingRaiders: number;
+    tacticLabel?: string;
+    tacticColor?: string;
+  } | null;
+  activeWorldEvent?: {
+    id: string;
+    kind: string;
+    title: string;
+    shortLabel: string;
+    objectiveHint: string;
+    description: string;
+    distanceMeters: number;
+    remainingSec: number;
+    progress: number;
+    channelSec: number;
+    inZone: boolean;
+    dnaReward: number;
+    trophyLabel: string;
+    color: string;
+    guardiansAlive: number;
   } | null;
   coopRoom: {
     code: string;
@@ -389,6 +412,7 @@ interface GameHUDProps {
   onDevToggleVisionRing: () => void;
   onDevFinishQueues?: () => void;
   onDevTriggerDeath?: () => void;
+  onDevSpawnWorldEvent?: () => void;
   onJumpFreeCamToBase?: () => void;
   onDevAdvanceEscalation?: () => void;
   onOpenCoopModal: () => void;
@@ -492,6 +516,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onDevToggleVisionRing,
   onDevFinishQueues,
   onDevTriggerDeath,
+  onDevSpawnWorldEvent,
   onJumpFreeCamToBase,
   onDevAdvanceEscalation,
   onOpenCoopModal,
@@ -1043,20 +1068,36 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           data-testid="boss-health-bar"
           className="fixed top-14 left-1/2 -translate-x-1/2 z-20 w-[330px] sm:w-[400px] space-y-1.5"
         >
-          <div className="rounded-xl bg-[#180a0d]/90 border border-rose-500/55 px-3 py-2 shadow-2xl">
+          <div
+            className={`rounded-xl bg-[#180a0d]/92 border px-3 py-2 shadow-2xl ${
+              hud.activeBoss.phase === 2 ? 'border-amber-400/80' : 'border-rose-500/55'
+            }`}
+          >
             <div className="flex items-center justify-between text-[11px] mb-1">
               <span className="inline-flex items-center gap-1.5 font-display font-bold text-amber-200">
                 <Skull className="w-3.5 h-3.5 text-rose-400" />
                 {hud.activeBoss.name}
+                {hud.activeBoss.phase === 2 && (
+                  <span
+                    data-testid="boss-phase-badge"
+                    className="rounded bg-amber-400 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wide text-slate-950"
+                  >
+                    ЯРОСТЬ II
+                  </span>
+                )}
               </span>
-              <span className="font-mono-num text-[10px] text-rose-200">
+              <span className="font-mono-num tabular-nums text-[10px] text-rose-200">
                 {Math.round(hud.activeBoss.hp)} / {hud.activeBoss.maxHp}
               </span>
             </div>
             <div className="h-2 w-full rounded-full bg-black/60 overflow-hidden">
               <div
                 className={`h-full rounded-full transition-all duration-150 ${
-                  hud.activeBoss.state === 'staggered' ? 'bg-amber-400' : 'bg-rose-500'
+                  hud.activeBoss.state === 'staggered'
+                    ? 'bg-amber-400'
+                    : hud.activeBoss.phase === 2
+                      ? 'bg-orange-500'
+                      : 'bg-rose-500'
                 }`}
                 style={{
                   width: `${Math.max(0, Math.min(100, (hud.activeBoss.hp / Math.max(1, hud.activeBoss.maxHp)) * 100))}%`,
@@ -1079,7 +1120,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               className={`rounded-xl border px-3 py-1.5 text-center text-xs font-extrabold shadow-xl ${
                 hud.activeBoss.state === 'staggered'
                   ? 'bg-amber-500/95 border-amber-200 text-slate-950'
-                  : 'bg-rose-600/95 border-amber-300 text-white animate-pulse'
+                  : hud.activeBoss.state === 'telegraph_shockwave'
+                    ? 'bg-purple-600/95 border-fuchsia-200 text-white animate-pulse'
+                    : 'bg-rose-600/95 border-amber-300 text-white animate-pulse'
               }`}
             >
               {hud.activeBoss.telegraphWarning}
@@ -1092,12 +1135,73 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       {hud.activeRaid && gameState === 'playing' && !modalOpen && (
         <div
           data-testid="raid-alert-banner"
-          className="fixed top-28 left-1/2 -translate-x-1/2 z-20 rounded-xl bg-rose-950/92 border border-rose-400/60 px-3.5 py-1.5 text-xs font-bold text-rose-100 shadow-xl flex items-center gap-2"
+          className="fixed top-28 left-1/2 -translate-x-1/2 z-20 rounded-xl bg-rose-950/92 border px-3.5 py-1.5 text-xs font-bold text-rose-100 shadow-xl flex items-center gap-2"
+          style={{ borderColor: hud.activeRaid.tacticColor ?? 'rgba(251, 113, 133, 0.6)' }}
         >
           <Flame className="w-4 h-4 text-amber-400 shrink-0" />
           <span>
-            Набег племени «{hud.activeRaid.factionName}» на ваш лагерь! Врагов: {hud.activeRaid.remainingRaiders}
+            {hud.activeRaid.tacticLabel ?? 'Набег'} «{hud.activeRaid.factionName}» · Врагов:{' '}
+            <span className="font-mono-num tabular-nums">{hud.activeRaid.remainingRaiders}</span>
           </span>
+        </div>
+      )}
+
+      {/* ACTIVE DYNAMIC WORLD EVENT BANNER (with clear description & live capture countdown) */}
+      {hud.activeWorldEvent && !hud.activeBoss && !hud.isRespawning && gameState === 'playing' && !modalOpen && (
+        <div
+          data-testid="world-event-banner"
+          className="fixed top-3 left-1/2 -translate-x-1/2 z-20 w-[330px] sm:w-[400px] rounded-xl bg-[#07181d]/94 border px-3.5 py-2 shadow-xl"
+          style={{ borderColor: `${hud.activeWorldEvent.color}aa` }}
+        >
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 font-display font-bold text-amber-200 truncate">
+              <Sparkles className="w-3.5 h-3.5 shrink-0" style={{ color: hud.activeWorldEvent.color }} />
+              <span className="truncate">{hud.activeWorldEvent.title}</span>
+            </span>
+            <span className="shrink-0 font-mono-num tabular-nums text-[11px] font-bold text-stone-100">
+              {hud.activeWorldEvent.distanceMeters}м · {formatDurationMMSS(hud.activeWorldEvent.remainingSec)}
+            </span>
+          </div>
+          <p
+            data-testid="world-event-description"
+            className="mt-1 text-[10.5px] leading-snug text-stone-200/95"
+          >
+            {hud.activeWorldEvent.description}
+          </p>
+          <div className="mt-1.5 flex items-center justify-between gap-2 text-[10.5px]">
+            <span className={hud.activeWorldEvent.inZone ? 'font-bold text-emerald-300' : 'text-stone-300'}>
+              {hud.activeWorldEvent.channelSec > 0 ? (
+                <>
+                  {hud.activeWorldEvent.inZone ? 'В зоне · ' : ''}
+                  Удержание:{' '}
+                  <span className="font-mono-num tabular-nums font-bold text-white">
+                    {Math.min(
+                      hud.activeWorldEvent.channelSec,
+                      hud.activeWorldEvent.progress * hud.activeWorldEvent.channelSec
+                    ).toFixed(1)}
+                    /{hud.activeWorldEvent.channelSec}с
+                  </span>
+                  {hud.activeWorldEvent.guardiansAlive > 0 ? ` · Охрана: ${hud.activeWorldEvent.guardiansAlive}` : ''}
+                </>
+              ) : (
+                hud.activeWorldEvent.objectiveHint
+              )}
+            </span>
+            <span className="shrink-0 font-mono-num tabular-nums font-bold text-amber-300">
+              +{hud.activeWorldEvent.dnaReward} ДНК
+            </span>
+          </div>
+          {(hud.activeWorldEvent.channelSec > 0 || hud.activeWorldEvent.progress > 0.01) && (
+            <div className="mt-1.5 h-1.5 w-full rounded-full bg-black/60 overflow-hidden">
+              <div
+                className="h-full rounded-full transition-all duration-150"
+                style={{
+                  width: `${Math.min(100, Math.round(hud.activeWorldEvent.progress * 100))}%`,
+                  backgroundColor: hud.activeWorldEvent.inZone ? '#34d399' : hud.activeWorldEvent.color,
+                }}
+              />
+            </div>
+          )}
         </div>
       )}
 
@@ -1975,6 +2079,16 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                       Тест гибели (30с свободная камера)
                     </button>
                   )}
+                  {onDevSpawnWorldEvent && (
+                    <button
+                      type="button"
+                      data-testid="dev-spawn-event-btn"
+                      onClick={onDevSpawnWorldEvent}
+                      className="col-span-2 rounded-lg bg-purple-500/20 hover:bg-purple-500/35 border border-purple-400/40 py-1 text-[10px] font-bold text-purple-200 cursor-pointer"
+                    >
+                      ★ Запустить мировое событие
+                    </button>
+                  )}
                   {onDevAdvanceEscalation && (
                     <button
                       type="button"
@@ -1987,9 +2101,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   )}
                 </div>
                 <div>
-                  <div className="text-[9px] text-stone-400 mb-1">Эпоха (0–5):</div>
-                  <div className="grid grid-cols-6 gap-1">
-                    {([0, 1, 2, 3, 4, 5] as EraIndex[]).map((ei) => (
+                  <div className="text-[9px] text-stone-400 mb-1">Эпоха (0–6):</div>
+                  <div className="grid grid-cols-7 gap-1">
+                    {([0, 1, 2, 3, 4, 5, 6] as EraIndex[]).map((ei) => (
                       <button
                         key={ei}
                         type="button"
@@ -2034,17 +2148,17 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         <div
           data-testid="vehicle-menu-backdrop"
           onClick={() => onSetVehicleMenuOpen(false)}
-          className="pointer-events-auto fixed inset-0 z-40 bg-[#041014]/75 flex items-center justify-center p-4"
+          className="pointer-events-auto fixed inset-0 z-50 bg-[#041014]/75 flex items-center justify-center p-4"
         >
           <div
             data-testid="vehicle-menu"
             role="dialog"
             aria-label="Выбор транспорта"
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[760px] rounded-2xl bg-[#07181e]/96 border border-sky-400/45 shadow-2xl text-stone-100 overflow-hidden"
+            className="w-full max-w-[840px] rounded-2xl bg-[#07181e]/96 border border-sky-400/45 shadow-2xl text-stone-100 overflow-hidden"
           >
             {/* Header */}
-            <div className="px-5 py-4 border-b border-white/10 flex items-start justify-between gap-4">
+            <div className="px-5 py-3.5 border-b border-white/10 flex items-start justify-between gap-4">
               <div className="min-w-0">
                 <div className="flex items-center gap-2.5">
                   <Car className="w-5 h-5 text-sky-300 shrink-0" />
@@ -2083,7 +2197,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
             {/* Active Vehicle Stow Bar */}
             {activeVehicleDef && (
-              <div className="px-5 py-3 bg-sky-500/12 border-b border-sky-400/25 flex flex-wrap items-center justify-between gap-3">
+              <div className="px-5 py-2.5 bg-sky-500/12 border-b border-sky-400/25 flex flex-wrap items-center justify-between gap-3">
                 <div className="text-xs text-sky-100">
                   <span className="text-sky-300 font-bold">Сейчас в транспорте:</span>{' '}
                   <span className="font-semibold text-white">{activeVehicleDef.name}</span>
@@ -2104,7 +2218,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             )}
 
             {/* Vehicle Grid */}
-            <div className="p-5 grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[66vh] overflow-y-auto">
+            <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[72vh] overflow-y-auto">
               {vehicleStatuses.map((vs, idx) => {
                 const active = hud.activeVehicleId === vs.def.id;
                 const isSelected = hud.selectedVehicleId === vs.def.id && !active;
@@ -2135,7 +2249,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   <div
                     key={vs.def.id}
                     data-testid={`vehicle-card-${vs.def.id}`}
-                    className={`rounded-xl border p-3.5 flex flex-col justify-between gap-2.5 transition ${
+                    className={`rounded-xl border p-3 flex flex-col justify-between gap-2 transition ${
                       isLastOddCard ? 'sm:col-span-2' : ''
                     } ${
                       active
@@ -2158,7 +2272,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                       data-testid={`vehicle-select-${vs.def.id}`}
                       disabled={!canClickMain}
                       onClick={() => onSelectVehicle(active ? null : vs.def.id)}
-                      className={`w-full text-left space-y-2 ${canClickMain ? 'cursor-pointer' : 'cursor-not-allowed'}`}
+                      className={`w-full text-left space-y-1.5 ${canClickMain ? 'cursor-pointer' : 'cursor-not-allowed'}`}
                     >
                       <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
@@ -2168,7 +2282,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                             ) : (
                               <Car className="w-3.5 h-3.5 text-amber-300 shrink-0" />
                             )}
-                            <span>{vs.def.name}</span>
+                            <span className="truncate">{vs.def.name}</span>
                           </div>
                           <div className="text-[11px] text-stone-400 mt-0.5 font-mono-num tabular-nums">
                             {domainLabel} · {perf.topSpeed} м/с · {vs.maxHp} HP
@@ -2176,7 +2290,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                         </div>
 
                         <span
-                          className={`text-xs font-bold shrink-0 text-right whitespace-nowrap font-mono-num tabular-nums ${
+                          className={`text-[11px] font-bold shrink-0 text-right whitespace-nowrap font-mono-num tabular-nums ${
                             active
                               ? 'text-sky-200'
                               : vs.building
@@ -2987,19 +3101,29 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                       ore: { icon: 'ore' },
                       fruit: { icon: 'food' },
                     };
+                    const selectedProf = getSquadClassProfile(hireRole);
+                    const willBeCommander = !commander && !hud.recruitQueue?.some((q) => q.isCommander);
+                    const previewStats = computeAllyStats(hireRole, 1, hud.eraIndex, { isCommander: willBeCommander });
                     return (
                       <>
                         {/* Hire Bar */}
                         <div className="rounded-xl bg-white/5 border border-white/10 p-2.5 space-y-2">
                           <div className="flex flex-wrap items-center justify-between gap-1.5">
                             <div className="flex flex-wrap items-center gap-1">
-                              {(['infantry', 'archer', 'gatherer', 'guardian'] as SquadClass[]).map((role) => (
+                              {ALL_SQUAD_CLASSES.map((role) => (
                                 <button
                                   key={role}
                                   type="button"
+                                  data-testid={`hire-role-${role}`}
                                   onClick={() => setHireRole(role)}
-                                  className={`rounded-lg px-2 py-1 text-[10px] font-bold cursor-pointer ${
-                                    hireRole === role ? 'bg-emerald-400 text-slate-950' : 'bg-white/10 text-stone-300 hover:bg-white/15'
+                                  className={`rounded-lg px-2 py-1 text-[10px] font-bold cursor-pointer transition ${
+                                    hireRole === role
+                                      ? role === 'flier'
+                                        ? 'bg-sky-400 text-slate-950'
+                                        : 'bg-emerald-400 text-slate-950'
+                                      : role === 'flier'
+                                        ? 'bg-sky-500/15 text-sky-200 border border-sky-400/30 hover:bg-sky-500/25'
+                                        : 'bg-white/10 text-stone-300 hover:bg-white/15'
                                   }`}
                                 >
                                   {SQUAD_CLASS_LABELS[role]} · {getUnitTrainingDurationSeconds(role)}с
@@ -3022,9 +3146,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                                 <span>Эп.1</span>
                               ) : (
                                 <span className="inline-flex items-center gap-1.5 font-mono-num">
-                                  {!commander && !hud.recruitQueue?.some((q) => q.isCommander) && (
-                                    <HudActionIcon kind="crown" size={11} />
-                                  )}
+                                  {willBeCommander && <HudActionIcon kind="crown" size={11} />}
                                   <span className="inline-flex items-center gap-0.5"><Dna className="w-3 h-3" />{recruitCost.dna}</span>
                                   <span className="inline-flex items-center gap-0.5"><ResourceIcon kind="wood" size={11} />{recruitCost.wood}</span>
                                   {recruitCost.stone > 0 && (
@@ -3036,6 +3158,85 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                                 </span>
                               )}
                             </button>
+                          </div>
+
+                          {/* Selected Warrior Class Description, Size, Backpack & Growth Card */}
+                          <div
+                            data-testid="hire-class-info"
+                            className={`rounded-lg border px-2.5 py-2 space-y-1.5 ${
+                              selectedProf.isFlying
+                                ? 'bg-sky-500/10 border-sky-400/35'
+                                : 'bg-black/25 border-white/10'
+                            }`}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-1.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-xs font-bold text-white">{selectedProf.label}</span>
+                                <span className="text-[10px] text-stone-300">{selectedProf.sizeTag}</span>
+                                <span
+                                  className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                                    selectedProf.isFlying
+                                      ? 'bg-sky-400/20 text-sky-200 border border-sky-400/35'
+                                      : selectedProf.prefersRanged
+                                        ? 'bg-teal-500/20 text-teal-200 border border-teal-400/30'
+                                        : 'bg-white/10 text-stone-200'
+                                  }`}
+                                >
+                                  {selectedProf.isFlying
+                                    ? 'Полёт · Дальний бой'
+                                    : selectedProf.prefersRanged
+                                      ? 'Дальний бой'
+                                      : 'Ближний бой'}
+                                </span>
+                              </div>
+                              <span
+                                data-testid="hire-class-backpack"
+                                className={`rounded px-1.5 py-0.5 text-[9px] font-bold font-mono-num tabular-nums ${
+                                  selectedProf.carryCapacity >= 10
+                                    ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/35'
+                                    : 'bg-white/10 text-stone-300'
+                                }`}
+                              >
+                                Рюкзак: {selectedProf.carryCapacity}
+                              </span>
+                            </div>
+
+                            <p className="text-[11px] leading-snug text-stone-200">
+                              {selectedProf.description}
+                            </p>
+
+                            {willBeCommander && (
+                              <div className="text-[10px] font-semibold text-amber-300">
+                                ★ Первый боец станет Полководцем — самый крупный в отряде (+35% статов, воскресает).
+                              </div>
+                            )}
+
+                            <div className="grid grid-cols-5 gap-1 text-[10px] font-mono-num tabular-nums">
+                              <div className="rounded bg-black/30 px-1.5 py-1 text-center">
+                                <div className="text-[8px] uppercase text-stone-400">Сила</div>
+                                <div className="font-bold text-rose-200">{previewStats.strength}</div>
+                              </div>
+                              <div className="rounded bg-black/30 px-1.5 py-1 text-center">
+                                <div className="text-[8px] uppercase text-stone-400">Ловк.</div>
+                                <div className="font-bold text-sky-200">{previewStats.agility}</div>
+                              </div>
+                              <div className="rounded bg-black/30 px-1.5 py-1 text-center">
+                                <div className="text-[8px] uppercase text-stone-400">Вын.</div>
+                                <div className="font-bold text-emerald-200">{previewStats.endurance}</div>
+                              </div>
+                              <div className="rounded bg-black/30 px-1.5 py-1 text-center">
+                                <div className="text-[8px] uppercase text-stone-400">Броня</div>
+                                <div className="font-bold text-amber-200">{previewStats.armor}</div>
+                              </div>
+                              <div className="rounded bg-black/30 px-1.5 py-1 text-center">
+                                <div className="text-[8px] uppercase text-stone-400">Добыча</div>
+                                <div className="font-bold text-teal-200">{previewStats.gatherPower}</div>
+                              </div>
+                            </div>
+
+                            <div className="text-[10px] text-teal-200/90 font-mono-num">
+                              {selectedProf.growthSummary}
+                            </div>
                           </div>
 
                           {/* Active Training Queue */}
@@ -3138,6 +3339,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                               hud.campResources.stone >= upCost.stone &&
                               hud.campResources.ore >= upCost.ore
                           );
+                          const cmdStats = computeAllyStats(commander.role, commander.level, hud.eraIndex, {
+                            isCommander: true,
+                            upgradeTier: commander.upgradeTier ?? 0,
+                          });
+                          const cmdCarryCap = getAllyCarryCapacity(commander.role);
                           return (
                             <div
                               data-testid="commander-card"
@@ -3156,15 +3362,20 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                                       <span className="text-[10px] text-amber-300">
                                         {'★'.repeat(vTier)}{'☆'.repeat(3 - vTier)}
                                       </span>
+                                      {commander.role === 'flier' && (
+                                        <span className="rounded bg-sky-400/20 px-1 py-0.5 text-[9px] text-sky-200">
+                                          Полёт
+                                        </span>
+                                      )}
                                       {commander.carryingKind && (
                                         <span className="rounded bg-emerald-500/25 px-1 py-0.5 text-[9px] text-emerald-200 inline-flex items-center gap-0.5 font-mono-num">
                                           <ResourceIcon kind={carryLabels[commander.carryingKind].icon} size={10} />
-                                          {commander.carryingCount ?? 1}/{ALLY_CARRY_RETURN_THRESHOLD}
+                                          {commander.carryingCount ?? 1}/{cmdCarryCap}
                                         </span>
                                       )}
                                     </div>
                                     <div className="text-[10px] text-stone-300 font-mono-num">
-                                      {SQUAD_CLASS_LABELS[commander.role]} · Ур.{commander.level}/{cmdMaxLvl} ·{' '}
+                                      {SQUAD_CLASS_LABELS[commander.role]} (крупнейший) · Ур.{commander.level}/{cmdMaxLvl} ·{' '}
                                       {(commander.reviveTimer ?? 0) > 0 ? (
                                         <span className="text-rose-300 font-bold">{commander.reviveTimer}с</span>
                                       ) : (
@@ -3172,6 +3383,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                                           HP {Math.round(commander.hp)}/{Math.round(commander.maxHp)}
                                         </span>
                                       )}
+                                    </div>
+                                    <div className="text-[9px] text-amber-100/80 font-mono-num tabular-nums">
+                                      Сил {cmdStats.strength} · Лов {cmdStats.agility} · Вын {cmdStats.endurance} · Брн {cmdStats.armor} · Рюкз.{cmdCarryCap}
                                     </div>
                                   </div>
                                 </div>
@@ -3239,6 +3453,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                                   hud.campResources.stone >= upCost.stone &&
                                   hud.campResources.ore >= upCost.ore
                               );
+                              const mStats = computeAllyStats(m.role, m.level, hud.eraIndex, {
+                                isCommander: false,
+                                upgradeTier: m.upgradeTier ?? 0,
+                              });
+                              const mCarryCap = getAllyCarryCapacity(m.role);
                               return (
                                 <div
                                   key={m.id}
@@ -3251,11 +3470,22 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                                         {'★'.repeat(vTier)}{'☆'.repeat(3 - vTier)}
                                       </span>
                                     </div>
-                                    <div className="text-teal-300 text-[9px]">
-                                      {SQUAD_CLASS_LABELS[m.role]} · Ур.{m.level}/{regMaxLvl}
+                                    <div className="flex items-center justify-between gap-1 text-[9px]">
+                                      <span className={m.role === 'flier' ? 'text-sky-300 font-semibold' : 'text-teal-300'}>
+                                        {SQUAD_CLASS_LABELS[m.role]}{m.role === 'flier' ? ' · Полёт' : ''} · Ур.{m.level}/{regMaxLvl}
+                                      </span>
+                                      {m.carryingKind && (
+                                        <span className="rounded bg-emerald-500/20 px-1 text-[8px] text-emerald-200 inline-flex items-center gap-0.5 font-mono-num">
+                                          <ResourceIcon kind={carryLabels[m.carryingKind].icon} size={9} />
+                                          {m.carryingCount ?? 1}/{mCarryCap}
+                                        </span>
+                                      )}
                                     </div>
-                                    <div className="text-emerald-300/90 text-[9px] font-mono-num">
-                                      HP {Math.round(m.hp)}/{Math.round(m.maxHp)}
+                                    <div className="text-emerald-300/90 text-[9px] font-mono-num tabular-nums">
+                                      HP {Math.round(m.hp)}/{Math.round(m.maxHp)} · Рюкз.{mCarryCap}
+                                    </div>
+                                    <div className="text-stone-400 text-[8.5px] font-mono-num tabular-nums">
+                                      Сил {mStats.strength} · Лов {mStats.agility} · Вын {mStats.endurance} · Брн {mStats.armor}
                                     </div>
                                   </div>
                                   {upCost ? (

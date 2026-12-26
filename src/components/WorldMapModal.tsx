@@ -10,7 +10,7 @@ import type { MqttSettlementRecord } from '../net/mqttRoom';
 export interface MapMarkerEntity {
   x: number;
   z: number;
-  kind: 'ally' | 'enemy' | 'boss' | 'coop_player';
+  kind: 'ally' | 'enemy' | 'boss' | 'coop_player' | 'event';
   label: string;
   dropLabel?: string;
   color: string;
@@ -366,6 +366,47 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
         ctx.textAlign = 'center';
         ctx.fillStyle = '#e0f2fe';
         ctx.fillText(ent.label, ep.mx, ep.my - 9);
+      } else if (ent.kind === 'event') {
+        ctx.save();
+        // Outer luminous halo so active World Events jump out on the map
+        ctx.beginPath();
+        ctx.arc(ep.mx, ep.my, 13, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(250, 204, 21, 0.25)';
+        ctx.fill();
+        ctx.strokeStyle = ent.color || '#facc15';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+
+        // Crisp 4-point star emblem
+        ctx.beginPath();
+        for (let si = 0; si < 8; si++) {
+          const ang = (si * Math.PI) / 4 - Math.PI / 2;
+          const rad = si % 2 === 0 ? 9 : 3.8;
+          const sx = ep.mx + Math.cos(ang) * rad;
+          const sy = ep.my + Math.sin(ang) * rad;
+          if (si === 0) ctx.moveTo(sx, sy);
+          else ctx.lineTo(sx, sy);
+        }
+        ctx.closePath();
+        ctx.fillStyle = ent.color || '#facc15';
+        ctx.fill();
+        ctx.strokeStyle = '#fef9c3';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+
+        // Concise event label pill above star
+        ctx.font = 'bold 10.5px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        const tag = `★ ${ent.label}`;
+        const tw = ctx.measureText(tag).width;
+        ctx.fillStyle = 'rgba(7, 17, 22, 0.9)';
+        ctx.fillRect(ep.mx - tw / 2 - 5, ep.my - 25, tw + 10, 14);
+        ctx.strokeStyle = ent.color || '#facc15';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(ep.mx - tw / 2 - 5, ep.my - 25, tw + 10, 14);
+        ctx.fillStyle = '#fef08a';
+        ctx.fillText(tag, ep.mx, ep.my - 14.5);
+        ctx.restore();
       } else if (ent.kind === 'ally') {
         ctx.beginPath();
         ctx.arc(ep.mx, ep.my, 3.2, 0, Math.PI * 2);
@@ -460,6 +501,9 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
             </span>
             <span className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rotate-45 bg-red-500 border border-yellow-200 inline-block" /> Боссы
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rotate-45 bg-amber-400 border border-yellow-100 inline-block" /> Событие
             </span>
             <span className="flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-emerald-400 inline-block" /> Стая

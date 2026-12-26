@@ -1,6 +1,8 @@
 import { CampResources, EraIndex, EraSubStage } from './erasCatalog';
 
-export type SquadClass = 'infantry' | 'archer' | 'gatherer' | 'guardian';
+export type SquadClass = 'infantry' | 'archer' | 'gatherer' | 'guardian' | 'flier';
+
+export const ALL_SQUAD_CLASSES: SquadClass[] = ['gatherer', 'archer', 'infantry', 'guardian', 'flier'];
 
 export type SquadFormation = 'wedge' | 'line' | 'circle';
 
@@ -187,6 +189,8 @@ export function getSquadRecruitCost(role: SquadClass, eraIndex: EraIndex): Squad
       return { dna: 30 + eraAdd * 6, wood: 4 + eraAdd, stone: 1 + Math.floor(eraAdd * 0.5), ore: 0 };
     case 'guardian':
       return { dna: 55 + eraAdd * 10, wood: 6 + eraAdd * 2, stone: 3 + eraAdd, ore: 2 + eraAdd };
+    case 'flier':
+      return { dna: 85 + eraAdd * 14, wood: 10 + eraAdd * 3, stone: 4 + eraAdd, ore: 3 + eraAdd };
   }
 }
 
@@ -197,12 +201,14 @@ export const MAX_COMMANDER_LEVEL = 20;
 
 /**
  * Timed unit training durations (apply equally to both player AND AI bot settlements):
- * - Guards (Страж / Страж города): 60 seconds (1 minute)
+ * - Guards (Страж / Страж города): 60 seconds
+ * - Fliers (Летуны): 55 seconds
  * - Archers & Infantry (Стрелки и пехота): 45 seconds
  * - Gatherers (Собиратели): 30 seconds
  */
 export const UNIT_TRAINING_DURATION_SEC: Record<SquadClass, number> = {
   guardian: 60,
+  flier: 55,
   archer: 45,
   infantry: 45,
   gatherer: 30,
@@ -495,16 +501,18 @@ export function computeAllyMaxHp(
     hpBonusMult?: number;
   }
 ): number {
-  const mult = getSquadClassMultipliers(role);
+  const prof = getSquadClassProfile(role);
   const maxLvl = getAllyMaxLevel(Boolean(opts?.isCommander));
   const lvl = Math.max(1, Math.min(maxLvl, Math.floor(level)));
   const tier = Math.max(0, Math.min(3, Math.floor(opts?.upgradeTier ?? 0)));
   const gained = lvl - 1;
-  const roleGrowthFactor = 0.72 + 0.32 * mult.hpMult;
+  // Class endurance growth directly drives HP progression per level
+  const enduranceGrowthRatio = prof.growthPerLevel.endurance / 1.8;
+  const roleGrowthFactor = (0.62 + 0.38 * prof.hpMult) * (0.75 + 0.25 * enduranceGrowthRatio);
   const levelHpGain = (gained * 24 + ((gained * (gained - 1)) / 2) * 6) * roleGrowthFactor;
-  const tierHpGain = (tier * 34 + ((tier * (tier - 1)) / 2) * 14) * (0.8 + 0.2 * mult.hpMult);
+  const tierHpGain = (tier * 34 + ((tier * (tier - 1)) / 2) * 14) * (0.8 + 0.2 * prof.hpMult);
   const eraHpGain = Math.max(0, eraIndex) * 16;
-  const base = 56 * mult.hpMult + levelHpGain + eraHpGain + tierHpGain;
+  const base = 56 * prof.hpMult + levelHpGain + eraHpGain + tierHpGain;
   const cmdMult = opts?.isCommander ? 1.28 : 1.0;
   const mercMult = opts?.isMercenary ? 1.14 : 1.0;
   const extraMult = opts?.hpBonusMult ?? 1.0;
@@ -525,12 +533,22 @@ export function computeCityGuardMaxHp(level: number, eraIndex: EraIndex): number
 export function computeAllyDamageBonusMult(
   level: number,
   upgradeTier = 0,
-  isCommander = false
+  isCommander = false,
+  role?: SquadClass,
+  attackMode: 'melee' | 'ranged' = 'melee'
 ): number {
   const maxLvl = getAllyMaxLevel(isCommander);
   const lvl = Math.max(1, Math.min(maxLvl, Math.floor(level)));
   const tier = Math.max(0, Math.min(3, Math.floor(upgradeTier)));
-  return (1 + (lvl - 1) * 0.08 + tier * 0.14) * (isCommander ? 1.24 : 1.0);
+  let perLvlRate = 0.08;
+  if (role) {
+    const prof = getSquadClassProfile(role);
+    // Melee scales primarily with class Strength growth; Ranged scales primarily with class Agility growth!
+    const primaryGrowth =
+      attackMode === 'ranged' ? prof.growthPerLevel.agility : prof.growthPerLevel.strength;
+    perLvlRate = 0.055 + primaryGrowth * 0.024;
+  }
+  return (1 + (lvl - 1) * perLvlRate + tier * 0.14) * (isCommander ? 1.28 : 1.0);
 }
 
 /** Balanced ally leveling curve achievable up to Lv 10 (warriors/guards) and Lv 20 (Commander). */
@@ -885,19 +903,211 @@ export function applyConquestDecision(
   };
 }
 
+export interface SquadClassStats {
+  strength: number;
+  agility: number;
+  endurance: number;
+  armor: number;
+  gatherPower: number;
+}
+
+export interface SquadClassProfile {
+  role: SquadClass;
+  label: string;
+  sizeTag: string;
+  description: string;
+  growthSummary: string;
+  scale: number;
+  speedMult: number;
+  carryCapacity: number;
+  isFlying: boolean;
+  flightAltitude: number;
+  prefersRanged: boolean;
+  hpMult: number;
+  meleeMult: number;
+  rangedMult: number;
+  gatherMult: number;
+  baseStats: SquadClassStats;
+  growthPerLevel: SquadClassStats;
+}
+
+export const SQUAD_CLASS_PROFILES: Record<SquadClass, SquadClassProfile> = {
+  gatherer: {
+    role: 'gatherer',
+    label: 'Собиратель',
+    sizeTag: 'Малый · Очень быстрый',
+    description: 'Шустрый добытчик ресурсов: меньше и быстрее остальных, носит в рюкзаке до 10 предметов за ходку.',
+    growthSummary: 'Рост: Ловкость +2.0, Добыча +2.2, Выносл. +1.4',
+    scale: 0.78,
+    speedMult: 1.24,
+    carryCapacity: 10,
+    isFlying: false,
+    flightAltitude: 0,
+    prefersRanged: false,
+    hpMult: 0.88,
+    meleeMult: 0.65,
+    rangedMult: 0.62,
+    gatherMult: 1.7,
+    baseStats: { strength: 6, agility: 13, endurance: 10, armor: 3, gatherPower: 14 },
+    growthPerLevel: { strength: 0.6, agility: 2.0, endurance: 1.4, armor: 0.4, gatherPower: 2.2 },
+  },
+  archer: {
+    role: 'archer',
+    label: 'Стрелок',
+    sizeTag: 'Средний · Ловкий',
+    description: 'Дальнобойный боец меньше пехотинца: метко стреляет с дистанции и быстро качает ловкость и выносливость.',
+    growthSummary: 'Рост: Ловкость +2.2, Выносл. +1.8, Сила +0.9',
+    scale: 0.90,
+    speedMult: 1.08,
+    carryCapacity: 5,
+    isFlying: false,
+    flightAltitude: 0,
+    prefersRanged: true,
+    hpMult: 0.94,
+    meleeMult: 0.58,
+    rangedMult: 1.22,
+    gatherMult: 0.9,
+    baseStats: { strength: 8, agility: 14, endurance: 12, armor: 4, gatherPower: 7 },
+    growthPerLevel: { strength: 0.9, agility: 2.2, endurance: 1.8, armor: 0.5, gatherPower: 0.6 },
+  },
+  infantry: {
+    role: 'infantry',
+    label: 'Пехотинец',
+    sizeTag: 'Крупный · Медленнее',
+    description: 'Тяжёлый боец ближнего боя со щитом: крупнее стрелка, идёт медленнее, но наносит сильные удары и держит удар.',
+    growthSummary: 'Рост: Сила +2.2, Выносл. +1.8, Броня +1.2',
+    scale: 1.12,
+    speedMult: 0.88,
+    carryCapacity: 5,
+    isFlying: false,
+    flightAltitude: 0,
+    prefersRanged: false,
+    hpMult: 1.25,
+    meleeMult: 1.15,
+    rangedMult: 0.58,
+    gatherMult: 0.85,
+    baseStats: { strength: 14, agility: 7, endurance: 13, armor: 8, gatherPower: 6 },
+    growthPerLevel: { strength: 2.2, agility: 0.6, endurance: 1.8, armor: 1.2, gatherPower: 0.5 },
+  },
+  guardian: {
+    role: 'guardian',
+    label: 'Страж',
+    sizeTag: 'Массивный · Тяжёлый',
+    description: 'Бронированный защитник первой линии: максимальная стойкость, толстая броня и прикрытие вожака.',
+    growthSummary: 'Рост: Выносл. +2.6, Броня +2.0, Сила +1.5',
+    scale: 1.20,
+    speedMult: 0.82,
+    carryCapacity: 5,
+    isFlying: false,
+    flightAltitude: 0,
+    prefersRanged: false,
+    hpMult: 1.56,
+    meleeMult: 1.18,
+    rangedMult: 0.72,
+    gatherMult: 0.8,
+    baseStats: { strength: 12, agility: 6, endurance: 16, armor: 13, gatherPower: 5 },
+    growthPerLevel: { strength: 1.5, agility: 0.5, endurance: 2.6, armor: 2.0, gatherPower: 0.4 },
+  },
+  flier: {
+    role: 'flier',
+    label: 'Летун',
+    sizeTag: 'Крылатый · Полёт',
+    description: 'Элитный летающий воин: постоянно парит в воздухе, бьёт дальним боем и свободно собирает ресурсы поверх стен.',
+    growthSummary: 'Рост: Ловкость +2.5, Выносл. +1.5, Добыча +1.4',
+    scale: 0.92,
+    speedMult: 1.22,
+    carryCapacity: 5,
+    isFlying: true,
+    flightAltitude: 3.1,
+    prefersRanged: true,
+    hpMult: 0.98,
+    meleeMult: 0.72,
+    rangedMult: 1.26,
+    gatherMult: 1.35,
+    baseStats: { strength: 10, agility: 16, endurance: 11, armor: 5, gatherPower: 11 },
+    growthPerLevel: { strength: 1.2, agility: 2.5, endurance: 1.5, armor: 0.6, gatherPower: 1.4 },
+  },
+};
+
 export const SQUAD_CLASS_LABELS: Record<SquadClass, string> = {
-  infantry: 'Пехотинец',
-  archer: 'Стрелок',
-  gatherer: 'Собиратель',
-  guardian: 'Страж',
+  infantry: SQUAD_CLASS_PROFILES.infantry.label,
+  archer: SQUAD_CLASS_PROFILES.archer.label,
+  gatherer: SQUAD_CLASS_PROFILES.gatherer.label,
+  guardian: SQUAD_CLASS_PROFILES.guardian.label,
+  flier: SQUAD_CLASS_PROFILES.flier.label,
 };
 
 export const SQUAD_CLASS_ROLES_DESC: Record<SquadClass, string> = {
-  infantry: 'Щитоносец переднего края: высокий HP и прочный блок.',
-  archer: 'Дальнобойный боец: ведёт огонь из лука/оружия вашей эпохи.',
-  gatherer: 'Добытчик: быстрее собирает дерево, камень, руду и плоды.',
-  guardian: 'Элитный защитник: прочная броня и оборона вожака.',
+  infantry: SQUAD_CLASS_PROFILES.infantry.description,
+  archer: SQUAD_CLASS_PROFILES.archer.description,
+  gatherer: SQUAD_CLASS_PROFILES.gatherer.description,
+  guardian: SQUAD_CLASS_PROFILES.guardian.description,
+  flier: SQUAD_CLASS_PROFILES.flier.description,
 };
+
+export function getSquadClassProfile(role: SquadClass): SquadClassProfile {
+  return SQUAD_CLASS_PROFILES[role] ?? SQUAD_CLASS_PROFILES.infantry;
+}
+
+/**
+ * Returns the 3D visual scale for a squad warrior:
+ * Gatherer (0.78) < Archer (0.90) < Flier (0.92) < Infantry (1.12) < Guardian (1.20) < Commander (1.38+ largest of all!).
+ */
+export function getSquadClassScale(role: SquadClass, isCommander = false): number {
+  const base = getSquadClassProfile(role).scale;
+  return isCommander ? Math.max(1.38, Math.round(base * 1.24 * 100) / 100) : base;
+}
+
+/**
+ * Backpack carry capacity before returning home:
+ * Gatherers carry 10 items; all other warrior classes carry 5 items.
+ */
+export function getAllyCarryCapacity(role: SquadClass): number {
+  return getSquadClassProfile(role).carryCapacity;
+}
+
+/**
+ * Computes real level-scaled warrior stats using class-specific base stats & per-level growth rates.
+ */
+export function computeAllyStats(
+  role: SquadClass,
+  level: number,
+  eraIndex: EraIndex,
+  opts?: { isCommander?: boolean; upgradeTier?: number }
+): SquadClassStats {
+  const prof = getSquadClassProfile(role);
+  const maxLvl = getAllyMaxLevel(Boolean(opts?.isCommander));
+  const lvl = Math.max(1, Math.min(maxLvl, Math.floor(level)));
+  const gained = lvl - 1;
+  const tier = Math.max(0, Math.min(3, Math.floor(opts?.upgradeTier ?? 0)));
+  const eraBonus = Math.max(0, eraIndex) * 1.2;
+  const cmdMult = opts?.isCommander ? 1.35 : 1.0;
+  const tierMult = 1 + tier * 0.1;
+  const calc = (base: number, growth: number) =>
+    Math.round((base + gained * growth + eraBonus) * cmdMult * tierMult);
+  return {
+    strength: calc(prof.baseStats.strength, prof.growthPerLevel.strength),
+    agility: calc(prof.baseStats.agility, prof.growthPerLevel.agility),
+    endurance: calc(prof.baseStats.endurance, prof.growthPerLevel.endurance),
+    armor: calc(prof.baseStats.armor, prof.growthPerLevel.armor),
+    gatherPower: calc(prof.baseStats.gatherPower, prof.growthPerLevel.gatherPower),
+  };
+}
+
+/** Damage multiplier after ally armor mitigation (higher armor classes take noticeably less damage). */
+export function computeAllyArmorMitigation(armor: number): number {
+  return 100 / (100 + Math.max(0, armor) * 3.2);
+}
+
+/** Attack cooldown multiplier from ally agility (agile archers & fliers attack faster as they level). */
+export function computeAllyAttackCooldownMult(
+  role: SquadClass,
+  level: number,
+  isCommander = false
+): number {
+  const stats = computeAllyStats(role, level, 0, { isCommander });
+  return Math.max(0.58, Math.min(1.18, 1.16 - stats.agility * 0.012));
+}
 
 export const FORMATION_LABELS: Record<SquadFormation, string> = {
   wedge: 'Клин',
@@ -925,17 +1135,24 @@ export function getSquadClassMultipliers(role: SquadClass): {
   gatherMult: number;
   speedMult: number;
   prefersRanged: boolean;
+  scale: number;
+  carryCapacity: number;
+  isFlying: boolean;
+  flightAltitude: number;
 } {
-  switch (role) {
-    case 'infantry':
-      return { hpMult: 1.25, meleeMult: 0.95, rangedMult: 0.55, gatherMult: 0.85, speedMult: 1.0, prefersRanged: false };
-    case 'archer':
-      return { hpMult: 0.9, meleeMult: 0.55, rangedMult: 1.12, gatherMult: 0.9, speedMult: 1.04, prefersRanged: true };
-    case 'gatherer':
-      return { hpMult: 0.98, meleeMult: 0.65, rangedMult: 0.6, gatherMult: 1.65, speedMult: 1.06, prefersRanged: false };
-    case 'guardian':
-      return { hpMult: 1.55, meleeMult: 1.15, rangedMult: 0.78, gatherMult: 0.8, speedMult: 0.94, prefersRanged: false };
-  }
+  const p = getSquadClassProfile(role);
+  return {
+    hpMult: p.hpMult,
+    meleeMult: p.meleeMult,
+    rangedMult: p.rangedMult,
+    gatherMult: p.gatherMult,
+    speedMult: p.speedMult,
+    prefersRanged: p.prefersRanged,
+    scale: p.scale,
+    carryCapacity: p.carryCapacity,
+    isFlying: p.isFlying,
+    flightAltitude: p.flightAltitude,
+  };
 }
 
 export function computeFormationOffset(
@@ -1096,6 +1313,35 @@ export interface FactionSimulationEvent {
   expiredKind?: 'tributary' | 'vassal';
 }
 
+export interface RaidCadenceSpec {
+  cooldownSec: number;
+  playerTargetChance: number;
+  maxRaiders: number;
+}
+
+/**
+ * Era-scaled raid activity:
+ * - Eras 0–3: unhurried classic cadence (145s cooldown, up to 4 raiders).
+ * - Eras 4–6: noticeably more active siege attempts targeting the player's city & gates
+ *   (100s -> 82s -> 68s cooldown, 5–6 raiders), never nonstop so the player still has clear breathing room!
+ */
+export function computeRaidCadenceForEra(
+  playerEraIndex: EraIndex,
+  factionEraIndex: EraIndex
+): RaidCadenceSpec {
+  const effectiveEra = Math.max(playerEraIndex, factionEraIndex);
+  if (effectiveEra >= 6) {
+    return { cooldownSec: 68, playerTargetChance: 0.88, maxRaiders: 6 };
+  }
+  if (effectiveEra === 5) {
+    return { cooldownSec: 82, playerTargetChance: 0.84, maxRaiders: 5 };
+  }
+  if (effectiveEra === 4) {
+    return { cooldownSec: 100, playerTargetChance: 0.78, maxRaiders: 5 };
+  }
+  return { cooldownSec: 145, playerTargetChance: 0.65, maxRaiders: 4 };
+}
+
 /**
  * Pure simulation tick for living AI factions:
  * - Destroyed settlements remain permanently ruined (no growth/raids/tribute).
@@ -1225,7 +1471,7 @@ export function tickFactionsAI(
           garrisonSize,
           eraIndex,
         });
-      } else if (eraIndex < Math.min(5, playerEraIndex + 2)) {
+      } else if (eraIndex < Math.min(6, playerEraIndex + 2)) {
         eraIndex = (eraIndex + 1) as EraIndex;
         eraSubStage = 0;
         events.push({
@@ -1245,6 +1491,7 @@ export function tickFactionsAI(
     }
 
     // Hostile tribes launch periodic raids (never while under city defense or vassal/tributary peace!)
+    // From Era 4–6 onward, hostile tribes raid the player city more actively to test gates & defenses (never nonstop).
     if (
       !raidTriggeredThisTick &&
       relation === 'hostile' &&
@@ -1253,10 +1500,11 @@ export function tickFactionsAI(
       garrisonSize >= 2 &&
       raidCooldown <= 0
     ) {
+      const cadence = computeRaidCadenceForEra(playerEraIndex, eraIndex);
       isRaiding = true;
       raidTriggeredThisTick = true;
-      raidCooldown = 145;
-      const raidersCount = Math.min(4, Math.max(2, garrisonSize - 1));
+      raidCooldown = cadence.cooldownSec;
+      const raidersCount = Math.min(cadence.maxRaiders, Math.max(2, garrisonSize - 1 + (playerEraIndex >= 4 ? 1 : 0)));
 
       const otherTribes = factions.filter(
         (other) => other.id !== f.id && other.relation !== 'destroyed' && !humanClaimed.has(other.id)
@@ -1264,8 +1512,9 @@ export function tickFactionsAI(
       const roll = opts?.raidTargetRoll ?? Math.random();
       let targetId: 'player' | FactionId = 'player';
       let targetName = 'Ваш лагерь';
-      if (otherTribes.length > 0 && roll < 0.35) {
-        const pick = otherTribes[Math.floor((roll / 0.35) * otherTribes.length) % otherTribes.length];
+      const otherTribeCutoff = Math.max(0.05, 1 - cadence.playerTargetChance);
+      if (otherTribes.length > 0 && roll < otherTribeCutoff) {
+        const pick = otherTribes[Math.floor((roll / otherTribeCutoff) * otherTribes.length) % otherTribes.length];
         targetId = pick.id;
         targetName = pick.name;
       }

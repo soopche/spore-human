@@ -556,7 +556,7 @@ export function buildMqttPlayerMeta(
     appearance,
     posture: save.posture ?? 'aquatic',
     bodyPose: normalizeBodyPose(save.bodyPose),
-    parts: save.parts.slice(0, 12).map((p) => ({ ...p })),
+    parts: save.parts.slice(0, 14).map((p) => ({ ...p })),
     internalOrgans,
     meleeWeaponId: save.skills?.melee?.equippedWeaponId ?? 'melee_claws',
     rangedWeaponId: save.skills?.ranged?.equippedWeaponId ?? 'ranged_stone',
@@ -972,7 +972,7 @@ function isSafeHex(val: unknown, fb: string): string {
 function sanitizeIncomingParts(raw: unknown): EquippedPart[] {
   if (!Array.isArray(raw)) return [];
   const out: EquippedPart[] = [];
-  for (const item of raw.slice(0, 12)) {
+  for (const item of raw.slice(0, 14)) {
     if (!item || typeof item !== 'object') continue;
     const r = item as Record<string, unknown>;
     const partId = typeof r.partId === 'string' ? r.partId : '';
@@ -1053,10 +1053,10 @@ export function sanitizeIncomingMeta(raw: unknown): MqttPlayerMeta | null {
 
   const eraNum =
     typeof r.eraIndex === 'number' && Number.isFinite(r.eraIndex)
-      ? (Math.max(0, Math.min(5, Math.floor(r.eraIndex))) as EraIndex)
+      ? (Math.max(0, Math.min(6, Math.floor(r.eraIndex))) as EraIndex)
       : 0;
 
-  const validRoles: SquadClass[] = ['infantry', 'archer', 'gatherer', 'guardian'];
+  const validRoles: SquadClass[] = ['infantry', 'archer', 'gatherer', 'guardian', 'flier'];
   let commander: MqttCommanderMeta | null = null;
   if (r.commander && typeof r.commander === 'object' && !Array.isArray(r.commander)) {
     const cr = r.commander as Record<string, unknown>;
@@ -1128,7 +1128,7 @@ export function sanitizeIncomingState(raw: unknown): MqttPlayerState | null {
     };
   }
 
-  const validRoles: SquadClass[] = ['guardian', 'infantry', 'archer', 'gatherer'];
+  const validRoles: SquadClass[] = ['guardian', 'infantry', 'archer', 'gatherer', 'flier'];
   let squad: MqttSquadUnitState[] | undefined;
   if (Array.isArray(r.squad)) {
     squad = r.squad
@@ -1167,7 +1167,7 @@ export function sanitizeIncomingState(raw: unknown): MqttPlayerState | null {
     maxHp,
     mode: validModes.includes(r.mode as MqttMoveMode) ? (r.mode as MqttMoveMode) : 'walk',
     anim: validAnims.includes(r.anim as MqttAnimMode) ? (r.anim as MqttAnimMode) : 'idle',
-    era: Math.max(0, Math.min(5, Math.floor(num(r.era, 0, 0, 5)))) as EraIndex,
+    era: Math.max(0, Math.min(6, Math.floor(num(r.era, 0, 0, 6)))) as EraIndex,
     eraSubStage: r.eraSubStage === 1 ? 1 : 0,
     settlementId: isValidSettlementId(r.settlementId) ? r.settlementId : undefined,
     vehicleId: typeof r.vehicleId === 'string' && r.vehicleId.length <= 32 ? r.vehicleId : null,
@@ -1186,7 +1186,7 @@ export function sanitizeWorldSnapshotPayload(raw: unknown): MqttWorldSnapshot | 
   const num = (v: unknown, fb: number, min: number, max: number) =>
     typeof v === 'number' && Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fb;
 
-  const validRoles: SquadClass[] = ['guardian', 'infantry', 'archer', 'gatherer'];
+  const validRoles: SquadClass[] = ['guardian', 'infantry', 'archer', 'gatherer', 'flier'];
   const validBossStates = new Set([
     'passive_roam',
     'patrol',
@@ -1194,6 +1194,8 @@ export function sanitizeWorldSnapshotPayload(raw: unknown): MqttWorldSnapshot | 
     'melee_windup',
     'telegraph_boulder',
     'telegraph_charge',
+    'telegraph_shockwave',
+    'telegraph_barrage',
     'charging',
     'staggered',
     'recover',
@@ -1206,7 +1208,7 @@ export function sanitizeWorldSnapshotPayload(raw: unknown): MqttWorldSnapshot | 
         .slice(0, 8)
         .map((f) => ({
           id: typeof f.id === 'string' ? f.id.slice(0, 32) : '',
-          eraIndex: Math.floor(num(f.eraIndex, 0, 0, 5)) as EraIndex,
+          eraIndex: Math.floor(num(f.eraIndex, 0, 0, 6)) as EraIndex,
           eraSubStage: (f.eraSubStage === 1 ? 1 : 0) as EraSubStage,
           relation: typeof f.relation === 'string' ? f.relation.slice(0, 24) : 'neutral',
           lootCount: Math.floor(num(f.lootCount, 0, 0, 10)),
@@ -1309,7 +1311,7 @@ export function sanitizeWorldSnapshotPayload(raw: unknown): MqttWorldSnapshot | 
       typeof r.worldEscalationSec === 'number' ? num(r.worldEscalationSec, 0, 0, 999999) : undefined,
     worldEscalationTier:
       typeof r.worldEscalationTier === 'number' ? Math.floor(num(r.worldEscalationTier, 0, 0, 99)) : undefined,
-    eraIndex: Math.floor(num(r.eraIndex, 0, 0, 5)) as EraIndex,
+    eraIndex: Math.floor(num(r.eraIndex, 0, 0, 6)) as EraIndex,
     eraSubStage: r.eraSubStage === 1 ? 1 : 0,
     factions,
     factionWarriors,
@@ -1950,7 +1952,7 @@ export class MqttRoomClient {
                   ...s,
                   ownerId: ev.fromId,
                   ownerName: sanitizePlayerName(ev.byName),
-                  eraIndex: Math.max(0, Math.min(5, Math.round(ev.eraIndex))) as EraIndex,
+                  eraIndex: Math.max(0, Math.min(6, Math.round(ev.eraIndex))) as EraIndex,
                   eraSubStage: ev.eraSubStage === 1 ? 1 : 0,
                   primaryColor: isSafeHex(ev.primaryColor, s.primaryColor),
                   secondaryColor: isSafeHex(ev.secondaryColor, s.secondaryColor),
@@ -2002,7 +2004,7 @@ export class MqttRoomClient {
       // Ignore snapshot slots claiming local player if local player moved elsewhere
       if (inc.ownerId === this.playerId) return cur;
       const incOwnerId = typeof inc.ownerId === 'string' ? inc.ownerId : null;
-      const incEra = Math.max(0, Math.min(5, Math.round(Number(inc.eraIndex) || 0))) as EraIndex;
+      const incEra = Math.max(0, Math.min(6, Math.round(Number(inc.eraIndex) || 0))) as EraIndex;
       const incSub: EraSubStage = inc.eraSubStage === 1 ? 1 : 0;
       const sameActiveOwner =
         incOwnerId !== null && incOwnerId === cur.ownerId && this.peers.has(incOwnerId);

@@ -31,6 +31,8 @@ export interface CreatureAnimState {
   comboStep?: 1 | 2 | 3;
   isAimingRanged?: boolean;
   rangedRecoil?: number; // 0..1 right after shooting
+  isGuarding?: boolean;
+  turnBank?: number; // -1..1 turning roll
   hitFlash: number; // 0..1 white hit flash
   squashY: number; // 1 = neutral
   time: number;
@@ -204,6 +206,34 @@ function buildMeleeWeaponMeshes(
   energy.add(eBeam);
   map['melee_energy_blade'] = energy;
 
+  // 6. Modern Tactical Combat Knife (Era 6 — matte carbon steel blade, serrated spine, double guard & ribbed grip)
+  const knife = new THREE.Group();
+  const tacticalBlackMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.42, metalness: 0.65 });
+  const rubberGripMat = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.88, metalness: 0.1 });
+  const bladeEdgeMat = new THREE.MeshStandardMaterial({ color: '#94a3b8', roughness: 0.25, metalness: 0.85 });
+  disposableMats.push(tacticalBlackMat, rubberGripMat, bladeEdgeMat);
+
+  const kGrip = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.048, 0.36, 8), rubberGripMat);
+  kGrip.rotation.x = Math.PI / 2 - 0.25;
+  kGrip.position.set(0, 0.05, 0.12);
+  const kPommel = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.085, 0.06), tacticalBlackMat);
+  kPommel.position.set(0, 0.01, -0.05);
+  const kGuard = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.04, 0.065), tacticalBlackMat);
+  kGuard.position.set(0, 0.11, 0.31);
+  const kBlade = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.105, 0.86), tacticalBlackMat);
+  kBlade.rotation.x = -0.25;
+  kBlade.position.set(0, 0.24, 0.74);
+  kBlade.castShadow = true;
+  const kEdge = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.028, 0.82), bladeEdgeMat);
+  kEdge.rotation.x = -0.25;
+  kEdge.position.set(0, 0.19, 0.75);
+  const kTip = new THREE.Mesh(new THREE.ConeGeometry(0.052, 0.28, 4), bladeEdgeMat);
+  kTip.rotation.x = Math.PI / 2 - 0.25;
+  kTip.scale.set(0.45, 1.0, 1.0);
+  kTip.position.set(0, 0.35, 1.24);
+  knife.add(kGrip, kPommel, kGuard, kBlade, kEdge, kTip);
+  map['melee_tactical_knife'] = knife;
+
   return map;
 }
 
@@ -363,6 +393,49 @@ function buildRangedWeaponMeshes(
   scope.position.set(0, 0.22, 0.45);
   plasma.add(chassis, core, scope);
   map['ranged_plasma'] = plasma;
+
+  // 6. Modern Sniper Rifle (Era 6 — matte tactical polymer chassis, long barrel + suppressor, bipod, magazine & optic scope)
+  const sniper = new THREE.Group();
+  const gunmetalMat = new THREE.MeshStandardMaterial({ color: '#1f2937', roughness: 0.38, metalness: 0.72 });
+  const oliveStockMat = new THREE.MeshStandardMaterial({ color: '#3f4a3c', roughness: 0.76, metalness: 0.12 });
+  const opticLensMat = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.08, metalness: 0.9 });
+  disposableMats.push(gunmetalMat, oliveStockMat, opticLensMat);
+
+  const sButt = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.17, 0.42), oliveStockMat);
+  sButt.position.set(0, 0.0, 0.06);
+  const sCheek = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.06, 0.22), gunmetalMat);
+  sCheek.position.set(0, 0.105, 0.08);
+  const sReceiver = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.15, 0.56), gunmetalMat);
+  sReceiver.position.set(0, 0.06, 0.52);
+  const sForend = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.11, 0.52), oliveStockMat);
+  sForend.position.set(0, 0.055, 0.98);
+  const sMag = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.22, 0.15), gunmetalMat);
+  sMag.rotation.x = 0.14;
+  sMag.position.set(0, -0.09, 0.56);
+  const sBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.034, 1.38, 10), gunmetalMat);
+  sBarrel.rotation.x = Math.PI / 2;
+  sBarrel.position.set(0, 0.105, 1.24);
+  const sSuppressor = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.044, 0.36, 10), gunmetalMat);
+  sSuppressor.rotation.x = Math.PI / 2;
+  sSuppressor.position.set(0, 0.105, 1.92);
+  // High-mount telescopic optic scope
+  const sScopeTube = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.036, 0.52, 10), gunmetalMat);
+  sScopeTube.rotation.x = Math.PI / 2;
+  sScopeTube.position.set(0, 0.23, 0.56);
+  const sScopeBell = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.042, 0.14, 10), gunmetalMat);
+  sScopeBell.rotation.x = Math.PI / 2;
+  sScopeBell.position.set(0, 0.23, 0.84);
+  const sScopeLens = new THREE.Mesh(new THREE.CircleGeometry(0.05, 10), opticLensMat);
+  sScopeLens.position.set(0, 0.23, 0.915);
+  // Folded forward bipod legs
+  for (const side of [-1, 1]) {
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.34, 6), gunmetalMat);
+    leg.position.set(side * 0.09, -0.08, 1.22);
+    leg.rotation.z = side * 0.42;
+    sniper.add(leg);
+  }
+  sniper.add(sButt, sCheek, sReceiver, sForend, sMag, sBarrel, sSuppressor, sScopeTube, sScopeBell, sScopeLens);
+  map['ranged_sniper'] = sniper;
 
   return map;
 }
@@ -1121,6 +1194,56 @@ export function buildCreatureRig(
       disposableGeos.push(browGeo);
       const brow = new THREE.Mesh(browGeo, accentMat);
       eyeMount.add(brow);
+    } else if (style === 'eyes_sunglasses') {
+      // Era 6 Modern Tinted Sunglasses: sleek dark reflective aviator/tactical lenses over sculpted eyes!
+      eyeMount.position.set(side * 0.21 * bodyScale, 0.17 * bodyScale, 0.35 * bodyScale);
+      eyeMount.rotation.y = side * 0.1;
+
+      const r = 0.125 * eScale;
+      const lensMat = new THREE.MeshStandardMaterial({
+        color: '#0b0f19',
+        roughness: 0.08,
+        metalness: 0.88,
+      });
+      const frameMat = new THREE.MeshStandardMaterial({
+        color: '#27272a',
+        roughness: 0.32,
+        metalness: 0.78,
+      });
+      disposableMats.push(lensMat, frameMat);
+
+      // Subtle eye backing so side profile looks natural
+      const eyeBall = new THREE.Mesh(new THREE.SphereGeometry(r * 0.86, 10, 8), scleraMat);
+      eyeBall.scale.set(1.05, 0.78, 0.65);
+      eyeBall.position.set(0, 0, -0.02 * eScale);
+      eyeMount.add(eyeBall);
+
+      // Sleek outer rim & dark tinted lens
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(r * 2.38, r * 1.48, r * 0.34), frameMat);
+      frame.position.set(0, 0, r * 0.56);
+      eyeMount.add(frame);
+
+      const lens = new THREE.Mesh(new THREE.BoxGeometry(r * 2.1, r * 1.22, r * 0.38), lensMat);
+      lens.position.set(0, -r * 0.03, r * 0.59);
+      eyeMount.add(lens);
+
+      // Subtle glossy diagonal reflection bar on the dark tinted glass
+      const glintBar = new THREE.Mesh(new THREE.BoxGeometry(r * 0.35, r * 0.95, r * 0.05), specMat);
+      glintBar.position.set(-r * 0.42, r * 0.04, r * 0.81);
+      glintBar.rotation.z = -0.35;
+      eyeMount.add(glintBar);
+
+      // Side temple arm reaching back along the head
+      const temple = new THREE.Mesh(new THREE.BoxGeometry(r * 0.16, r * 0.22, r * 2.65), frameMat);
+      temple.position.set(side * r * 1.15, r * 0.28, -r * 0.65);
+      eyeMount.add(temple);
+
+      // Nose bridge added once (from left side)
+      if (side === -1) {
+        const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.18 * bodyScale, r * 0.24, r * 0.24), frameMat);
+        bridge.position.set(0.21 * bodyScale, r * 0.32, r * 0.62);
+        eyeMount.add(bridge);
+      }
     } else {
       // eyes_wide or eyes_hawk
       const isHawk = style === 'eyes_hawk';
@@ -1980,26 +2103,27 @@ export function buildCreatureRig(
     legGroup.add(foot);
   }
 
-  // 5. WINGS (5 DISTINCT FLIGHT TYPES FROM 'wings' SLOT)
+  // 5. WINGS (5 DISTINCT FLIGHT TYPES FROM 'wings' SLOT, OR AUTO-WINGS FOR FLIER SQUAD WARRIORS)
   const wingsPart = bySlot.get('wings');
   const wingsDef = wingsPart ? PARTS_BY_ID[wingsPart.partId] : undefined;
   let wingsGroup: THREE.Group | null = null;
-  const wingType: WingFlightType = wingsDef?.wingType ?? 'none';
+  const forceFlierWings = opts?.squadRole === 'flier' && (!wingsDef || wingsDef.wingType === 'none');
+  const wingType: WingFlightType = forceFlierWings ? 'eagle' : (wingsDef?.wingType ?? 'none');
 
-  if (wingsDef && wingsPart && wingType !== 'none') {
-    const wScale = wingsPart.scale * bodyScale;
-    const wLen = wingsPart.length ?? 1.0;
-    const wWid = wingsPart.width ?? 1.0;
+  if ((wingsDef && wingsPart && wingType !== 'none') || forceFlierWings) {
+    const wScale = (wingsPart?.scale ?? 1.05) * bodyScale;
+    const wLen = wingsPart?.length ?? 1.05;
+    const wWid = wingsPart?.width ?? 1.0;
     wingsGroup = new THREE.Group();
     const wingAnchor = spinePoint(0.62);
     const wy =
       wingAnchor.y +
-      (wingsPart.attachment === 'top' ? bodyHeight * 0.75 * cosP : bodyHeight * 0.35 * cosP) +
-      (wingsPart.posY ?? 0) * bodyScale;
+      ((wingsPart?.attachment ?? 'top') === 'top' ? bodyHeight * 0.75 * cosP : bodyHeight * 0.35 * cosP) +
+      (wingsPart?.posY ?? 0) * bodyScale;
     wingsGroup.position.set(
       0,
       wy,
-      wingAnchor.z - bodyHeight * 0.45 * sinP + (wingsPart.posZ ?? 0) * bodyScale
+      wingAnchor.z - bodyHeight * 0.45 * sinP + (wingsPart?.posZ ?? 0) * bodyScale
     );
     bodyGroup.add(wingsGroup);
 
@@ -2088,11 +2212,14 @@ export function buildCreatureRig(
   tailGroup.scale.set(tWid, 0.78 + tWid * 0.22, tLen);
   bodyGroup.add(tailGroup);
 
+  const isNoTail = tailDef?.visualStyle === 'tail_none';
   const isWhip = tailDef?.visualStyle === 'tail_whip';
   const isFluffyPlume = tailDef?.visualStyle === 'tail_fluffy_plume';
   const isScorpion = tailDef?.visualStyle === 'tail_scorpion_stinger';
 
-  if (isScorpion) {
+  if (isNoTail) {
+    // Tailless silhouette ("Без хвоста"): clean pelvis with zero tail geometry!
+  } else if (isScorpion) {
     // Segmented armored chitinous scorpion tail curving up & forward with glowing venomous stinger!
     const scorpPts: THREE.Vector3[] = [
       new THREE.Vector3(0, 0, 0),
@@ -2279,11 +2406,15 @@ export function buildCreatureRig(
     }
   }
 
-  // 7. SPECIAL ARMOR / JETPACK / GILLS / HORNS / BRAIN CREST
-  const specialPart = bySlot.get('special');
-  const specialDef = specialPart ? PARTS_BY_ID[specialPart.partId] : undefined;
+  // 7. SPECIAL ARMOR / JETPACK / GILLS / HORNS / BRAIN CREST (Multi-slot: renders ALL 1–3 equipped Armor+ pieces!)
+  const specialParts = parts.filter((p) => p.slot === 'special');
+  const hasJetpackSpecial = specialParts.some(
+    (p) => PARTS_BY_ID[p.partId]?.visualStyle === 'special_jetpack'
+  );
   const jetpackFlames: THREE.Mesh[] = [];
-  if (specialDef && specialPart) {
+  for (const specialPart of specialParts) {
+    const specialDef = PARTS_BY_ID[specialPart.partId];
+    if (!specialDef) continue;
     const spScale = specialPart.scale * bodyScale;
     if (specialDef.visualStyle === 'special_gills') {
       for (const side of [-1, 1]) {
@@ -2413,6 +2544,154 @@ export function buildCreatureRig(
       }
 
       bodyGroup.add(jpGroup);
+    } else if (specialDef.visualStyle === 'special_knight_plate') {
+      // Era 4: Forged Steel Plate Cuirass + Heavy Pauldrons + Brass Trim + Dorsal Ridge!
+      const plateGroup = new THREE.Group();
+      const plateAnchor = spinePoint(0.62);
+      plateGroup.position.set(0, plateAnchor.y, plateAnchor.z);
+      plateGroup.rotation.x = THREE.MathUtils.lerp(0.18, 0.0, uprightFactor);
+
+      const steelMat = new THREE.MeshStandardMaterial({
+        color: '#cbd5e1',
+        roughness: 0.24,
+        metalness: 0.84,
+      });
+      const darkSteelMat = new THREE.MeshStandardMaterial({
+        color: '#475569',
+        roughness: 0.36,
+        metalness: 0.76,
+      });
+      const brassTrimMat = new THREE.MeshStandardMaterial({
+        color: '#d97706',
+        roughness: 0.28,
+        metalness: 0.82,
+      });
+      disposableMats.push(steelMat, darkSteelMat, brassTrimMat);
+
+      // Sculpted chest & back cuirass wrapping torso
+      const cuirassGeo = new THREE.CylinderGeometry(
+        bodyWidth * 0.62 * specialPart.scale,
+        bodyWidth * 0.56 * specialPart.scale,
+        bodyHeight * 1.12 * specialPart.scale,
+        14
+      );
+      const beltGeo = new THREE.TorusGeometry(bodyWidth * 0.59 * specialPart.scale, 0.055 * spScale, 8, 18);
+      const pauldronGeo = new THREE.SphereGeometry(0.32 * spScale, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.6);
+      const crestGeo = new THREE.BoxGeometry(0.14 * spScale, 0.52 * spScale, 0.22 * spScale);
+      disposableGeos.push(cuirassGeo, beltGeo, pauldronGeo, crestGeo);
+
+      const cuirass = new THREE.Mesh(cuirassGeo, steelMat);
+      cuirass.scale.set(1.06, 1.0, 0.96);
+      cuirass.rotation.x = THREE.MathUtils.lerp(Math.PI / 2, 0, uprightFactor);
+      cuirass.castShadow = !xrayMode;
+      plateGroup.add(cuirass);
+
+      const trimBelt = new THREE.Mesh(beltGeo, brassTrimMat);
+      trimBelt.rotation.x = THREE.MathUtils.lerp(0, Math.PI / 2, uprightFactor);
+      trimBelt.position.set(0, -0.14 * spScale, 0);
+      plateGroup.add(trimBelt);
+
+      // Heavy layered shoulder pauldrons with brass edge
+      for (const side of [-1, 1]) {
+        const pauldron = new THREE.Mesh(pauldronGeo, steelMat);
+        pauldron.position.set(
+          side * (bodyWidth * 0.68 + 0.08 * spScale),
+          THREE.MathUtils.lerp(0.18, 0.28, uprightFactor) * spScale,
+          THREE.MathUtils.lerp(0.16, 0.02, uprightFactor) * spScale
+        );
+        pauldron.rotation.z = -side * 0.42;
+        pauldron.castShadow = !xrayMode;
+        plateGroup.add(pauldron);
+
+        const trimRing = new THREE.Mesh(
+          new THREE.TorusGeometry(0.28 * spScale, 0.032 * spScale, 6, 12),
+          brassTrimMat
+        );
+        trimRing.rotation.x = Math.PI / 2;
+        trimRing.position.copy(pauldron.position);
+        trimRing.position.y -= 0.04 * spScale;
+        plateGroup.add(trimRing);
+      }
+
+      // Gorget / armored spine ridge
+      const dorsalRidge = new THREE.Mesh(crestGeo, darkSteelMat);
+      dorsalRidge.position.set(0, bodyHeight * 0.42, -bodyWidth * 0.46);
+      plateGroup.add(dorsalRidge);
+
+      bodyGroup.add(plateGroup);
+    } else if (specialDef.visualStyle === 'special_tactical_vest') {
+      // Era 6: Modern Kevlar Ballistic Plate Carrier + MOLLE Pouches + Shoulder Straps (Present-Day Modern!)
+      const vestGroup = new THREE.Group();
+      const vestAnchor = spinePoint(0.6);
+      vestGroup.position.set(0, vestAnchor.y, vestAnchor.z);
+      vestGroup.rotation.x = THREE.MathUtils.lerp(0.22, 0.0, uprightFactor);
+
+      const kevlarMat = new THREE.MeshStandardMaterial({
+        color: '#272c33',
+        roughness: 0.84,
+        metalness: 0.14,
+      });
+      const plateMat = new THREE.MeshStandardMaterial({
+        color: '#3f4739',
+        roughness: 0.78,
+        metalness: 0.18,
+      });
+      const buckleMat = new THREE.MeshStandardMaterial({
+        color: '#64748b',
+        roughness: 0.42,
+        metalness: 0.65,
+      });
+      disposableMats.push(kevlarMat, plateMat, buckleMat);
+
+      const frontPlateGeo = new THREE.BoxGeometry(bodyWidth * 0.96 * specialPart.scale, 0.66 * spScale, 0.16 * spScale);
+      const pouchGeo = new THREE.BoxGeometry(0.16 * spScale, 0.22 * spScale, 0.11 * spScale);
+      const strapGeo = new THREE.BoxGeometry(0.14 * spScale, 0.28 * spScale, bodyWidth * 0.86 * specialPart.scale);
+      const collarGeo = new THREE.TorusGeometry(bodyWidth * 0.44 * specialPart.scale, 0.065 * spScale, 8, 14);
+      disposableGeos.push(frontPlateGeo, pouchGeo, strapGeo, collarGeo);
+
+      // Front & rear SAPI ballistic plates
+      const frontPlate = new THREE.Mesh(frontPlateGeo, kevlarMat);
+      frontPlate.position.set(0, 0.02 * spScale, bodyWidth * 0.52 * specialPart.scale);
+      frontPlate.castShadow = !xrayMode;
+      vestGroup.add(frontPlate);
+
+      const backPlate = new THREE.Mesh(frontPlateGeo, kevlarMat);
+      backPlate.position.set(0, 0.02 * spScale, -bodyWidth * 0.52 * specialPart.scale);
+      backPlate.castShadow = !xrayMode;
+      vestGroup.add(backPlate);
+
+      // Side cummerbund straps connecting front & back
+      for (const side of [-1, 1]) {
+        const cummerbund = new THREE.Mesh(
+          new THREE.BoxGeometry(0.12 * spScale, 0.34 * spScale, bodyWidth * 0.96 * specialPart.scale),
+          plateMat
+        );
+        cummerbund.position.set(side * bodyWidth * 0.54 * specialPart.scale, -0.06 * spScale, 0);
+        vestGroup.add(cummerbund);
+
+        const strap = new THREE.Mesh(strapGeo, plateMat);
+        strap.position.set(side * bodyWidth * 0.32 * specialPart.scale, 0.32 * spScale, 0);
+        vestGroup.add(strap);
+
+        const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.14 * spScale, 0.09 * spScale, 0.14 * spScale), buckleMat);
+        buckle.position.set(side * bodyWidth * 0.32 * specialPart.scale, 0.24 * spScale, bodyWidth * 0.56 * specialPart.scale);
+        vestGroup.add(buckle);
+      }
+
+      // 3 front tactical mag pouches across chest
+      for (let pIdx = -1; pIdx <= 1; pIdx++) {
+        const pouch = new THREE.Mesh(pouchGeo, plateMat);
+        pouch.position.set(pIdx * 0.21 * spScale, -0.14 * spScale, bodyWidth * 0.62 * specialPart.scale);
+        vestGroup.add(pouch);
+      }
+
+      // Protective Kevlar neck collar
+      const collar = new THREE.Mesh(collarGeo, kevlarMat);
+      collar.rotation.x = Math.PI / 2;
+      collar.position.set(0, 0.34 * spScale, 0);
+      vestGroup.add(collar);
+
+      bodyGroup.add(vestGroup);
     }
   }
 
@@ -2618,8 +2897,8 @@ export function buildCreatureRig(
       leftArm.add(boss);
     }
 
-    // Bow / Ranged sling on Archer (properly oriented upright, shooting +Z)
-    if (opts?.squadRole === 'archer') {
+    // Bow / Ranged sling on Archer & Flier (properly oriented upright, shooting +Z)
+    if (opts?.squadRole === 'archer' || opts?.squadRole === 'flier') {
       const aCurve = new THREE.CatmullRomCurve3([
         new THREE.Vector3(0, -0.44 * bodyScale, -0.18 * bodyScale),
         new THREE.Vector3(0, 0, 0.08 * bodyScale),
@@ -2637,15 +2916,19 @@ export function buildCreatureRig(
       leftArm.add(aBowGrp);
     }
 
-    // Backpack basket on Gatherer
+    // Roomy 10-slot backpack basket on Gatherer
     if (opts?.squadRole === 'gatherer') {
-      const pack = new THREE.Mesh(new THREE.CylinderGeometry(0.24 * bodyScale, 0.2 * bodyScale, 0.42 * bodyScale, 8), shieldMat);
-      pack.position.set(0, bodyHeight * 0.95, -0.18 * bodyScale);
+      const pack = new THREE.Mesh(new THREE.CylinderGeometry(0.3 * bodyScale, 0.24 * bodyScale, 0.52 * bodyScale, 8), shieldMat);
+      pack.position.set(0, bodyHeight * 0.96, -0.22 * bodyScale);
       bodyGroup.add(pack);
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.28 * bodyScale, 0.04 * bodyScale, 6, 10), gearBandMat);
+      rim.rotation.x = Math.PI / 2;
+      rim.position.set(0, bodyHeight * 0.96 + 0.24 * bodyScale, -0.22 * bodyScale);
+      bodyGroup.add(rim);
     }
 
-    // Capital Visor (Era 5)
-    if (eraGear >= 5) {
+    // Era 5 Capital Sci-Fi Visor vs Era 6 Modern Dark Tinted Sunglasses
+    if (eraGear === 5) {
       const visorMat = new THREE.MeshStandardMaterial({
         color: '#38bdf8',
         emissive: '#0284c7',
@@ -2656,6 +2939,32 @@ export function buildCreatureRig(
       const visor = new THREE.Mesh(new THREE.BoxGeometry(0.68 * bodyScale, 0.14 * bodyScale, 0.18 * bodyScale), visorMat);
       visor.position.set(0, 0.2 * bodyScale, 0.44 * bodyScale);
       headGroup.add(visor);
+    } else if (eraGear >= 6) {
+      const shadeLensMat = new THREE.MeshStandardMaterial({
+        color: '#090d16',
+        roughness: 0.08,
+        metalness: 0.88,
+      });
+      const shadeFrameMat = new THREE.MeshStandardMaterial({
+        color: '#27272a',
+        roughness: 0.3,
+        metalness: 0.78,
+      });
+      disposableMats.push(shadeLensMat, shadeFrameMat);
+      for (const s of [-1, 1]) {
+        const lens = new THREE.Mesh(
+          new THREE.BoxGeometry(0.24 * bodyScale, 0.14 * bodyScale, 0.08 * bodyScale),
+          shadeLensMat
+        );
+        lens.position.set(s * 0.18 * bodyScale, 0.18 * bodyScale, 0.44 * bodyScale);
+        headGroup.add(lens);
+      }
+      const bridge = new THREE.Mesh(
+        new THREE.BoxGeometry(0.68 * bodyScale, 0.04 * bodyScale, 0.09 * bodyScale),
+        shadeFrameMat
+      );
+      bridge.position.set(0, 0.23 * bodyScale, 0.43 * bodyScale);
+      headGroup.add(bridge);
     }
   }
 
@@ -2703,17 +3012,28 @@ export function buildCreatureRig(
     }
 
     const sy = s.squashY || 1;
-    const sxz = 1 / Math.sqrt(Math.max(0.5, sy));
-    bodyGroup.scale.set(sxz, sy, sxz);
+    const breathWave = Math.sin(t * 2.55);
+    const breathScaleY = 1 + breathWave * (0.016 + (1 - speedRatio) * 0.012);
+    const breathScaleXZ = 1 - breathWave * 0.008;
+    const sxz = (1 / Math.sqrt(Math.max(0.5, sy))) * breathScaleXZ;
+    bodyGroup.scale.set(sxz, sy * breathScaleY, sxz);
 
+    const turnBank = THREE.MathUtils.clamp(s.turnBank ?? 0, -1, 1);
     const airborneFlight = Boolean(s.isFlying || s.isGliding || s.isHovering);
+
+    // Reset additive arm/head/weapon flourish axes cleanly each frame
+    leftArm.rotation.z = 0;
+    rightArm.rotation.z = 0;
+    headGroup.rotation.x = 0;
+    headGroup.rotation.y = 0;
+    headGroup.rotation.z = 0;
 
     if (s.isSwimming) {
       bodyGroup.position.y = hipHeight + Math.sin(t * 4.2) * 0.07;
       bodyGroup.rotation.x = THREE.MathUtils.lerp(bodyGroup.rotation.x, isUpright ? 0.65 : 0.22, 0.15);
-      bodyGroup.rotation.z = Math.sin(t * 5.2) * 0.08 * (0.4 + speedRatio);
+      bodyGroup.rotation.z = Math.sin(t * 5.2) * 0.08 * (0.4 + speedRatio) - turnBank * 0.18;
 
-      tailGroup.rotation.y = Math.sin(t * (5.5 + speedRatio * 5.5)) * (0.35 + speedRatio * 0.28);
+      tailGroup.rotation.y = Math.sin(t * (5.5 + speedRatio * 5.5)) * (0.35 + speedRatio * 0.28) + turnBank * 0.32;
       leftLeg.rotation.x = 0.85 + Math.sin(t * 6.5) * 0.38;
       rightLeg.rotation.x = 0.85 + Math.cos(t * 6.5) * 0.38;
       leftArm.rotation.x = 0.45 + Math.cos(t * 6.5) * 0.42;
@@ -2721,67 +3041,122 @@ export function buildCreatureRig(
       contactShadow.visible = false;
     } else if (airborneFlight && !s.isGrounded) {
       bodyGroup.position.y = hipHeight + Math.sin(t * 6.0) * 0.06;
-      bodyGroup.rotation.x = THREE.MathUtils.lerp(bodyGroup.rotation.x, s.isHovering ? -0.12 : 0.22, 0.18);
-      bodyGroup.rotation.z = Math.sin(t * 3.5) * 0.06;
-      leftLeg.rotation.x = 0.65;
-      rightLeg.rotation.x = 0.65;
+      bodyGroup.rotation.x = THREE.MathUtils.lerp(bodyGroup.rotation.x, s.isHovering ? -0.12 : 0.26, 0.18);
+      bodyGroup.rotation.z = Math.sin(t * 3.5) * 0.06 - turnBank * 0.32;
+      leftLeg.rotation.x = 0.65 + Math.sin(t * 4.5) * 0.08;
+      rightLeg.rotation.x = 0.65 + Math.cos(t * 4.5) * 0.08;
       leftArm.rotation.x = -0.25;
       rightArm.rotation.x = -0.25;
-      tailGroup.rotation.y = Math.sin(t * 4.5) * 0.15;
+      tailGroup.rotation.y = Math.sin(t * 4.5) * 0.15 + turnBank * 0.28;
       contactShadow.visible = false;
     } else {
       const phase = s.walkPhase;
-      const bob = Math.abs(Math.sin(phase)) * 0.1 * speedRatio + Math.sin(t * 2.4) * 0.022;
+      const sprintBoost = Math.max(0, speedRatio - 0.65) * 0.35;
+      const bob = Math.abs(Math.sin(phase)) * (0.1 + sprintBoost * 0.06) * speedRatio + Math.sin(t * 2.4) * 0.022;
       bodyGroup.position.y = hipHeight + bob;
-      bodyGroup.rotation.x = THREE.MathUtils.lerp(bodyGroup.rotation.x, (isUpright ? 0.06 : -0.06) * speedRatio, 0.18);
-      bodyGroup.rotation.z = Math.cos(phase) * 0.06 * speedRatio;
+      const targetPitch = (isUpright ? 0.08 + sprintBoost * 0.26 : -0.05 + sprintBoost * 0.14) * speedRatio;
+      bodyGroup.rotation.x = THREE.MathUtils.lerp(bodyGroup.rotation.x, targetPitch, 0.18);
+      bodyGroup.rotation.z = Math.cos(phase) * 0.06 * speedRatio - turnBank * 0.14;
 
-      leftLeg.rotation.x = Math.sin(phase) * 0.58 * speedRatio;
-      rightLeg.rotation.x = -Math.sin(phase) * 0.58 * speedRatio;
-      leftArm.rotation.x = -Math.sin(phase) * 0.38 * speedRatio;
-      rightArm.rotation.x = Math.sin(phase) * 0.38 * speedRatio;
-      tailGroup.rotation.y = Math.sin(t * 2.6 + phase * 0.5) * (0.14 + speedRatio * 0.22);
+      leftLeg.rotation.x = Math.sin(phase) * (0.58 + sprintBoost * 0.28) * speedRatio;
+      rightLeg.rotation.x = -Math.sin(phase) * (0.58 + sprintBoost * 0.28) * speedRatio;
+      leftArm.rotation.x = -Math.sin(phase) * (0.4 + sprintBoost * 0.24) * speedRatio;
+      rightArm.rotation.x = Math.sin(phase) * (0.4 + sprintBoost * 0.24) * speedRatio;
+      tailGroup.rotation.y = Math.sin(t * 2.6 + phase * 0.5) * (0.14 + speedRatio * 0.24) + turnBank * 0.28;
+      // Subtle alive curiosity glance when idling peacefully
+      if (speedRatio < 0.08 && s.attackProgress <= 0 && !s.isAimingRanged && !s.isGuarding) {
+        headGroup.rotation.y = Math.sin(t * 0.85) * 0.16 + Math.sin(t * 1.9) * 0.05;
+        headGroup.rotation.x = Math.sin(t * 1.3 + 0.7) * 0.05;
+        headGroup.rotation.z = Math.sin(t * 0.65) * 0.04;
+      } else if (speedRatio >= 0.08) {
+        headGroup.rotation.y = -turnBank * 0.18;
+      }
       contactShadow.visible = opts?.includeContactShadow !== false && s.isGrounded;
     }
 
-    // 3-Hit Melee Combo distinct body & arm choreography
+    // 3-Hit Melee Combo distinct body, arm & weapon flourish choreography
     bodyGroup.rotation.y = 0;
     leftArm.rotation.y = 0;
     rightArm.rotation.y = 0;
+    const activeMeleeMesh = s.equippedMeleeWeapon ? weaponMeshes[s.equippedMeleeWeapon] : undefined;
+    if (activeMeleeMesh) {
+      activeMeleeMesh.rotation.set(0, 0, 0);
+    }
+
     if (s.attackProgress > 0) {
       const p = s.attackProgress;
       const step = s.comboStep ?? 1;
-      const swing = p < 0.26 ? -p * 2.4 : p < 0.6 ? (p - 0.26) * 5.2 - 0.62 : (1 - p) * 2.1;
+      const swing = p < 0.24 ? -p * 2.75 : p < 0.58 ? (p - 0.24) * 5.6 - 0.66 : (1 - p) * 2.25;
+      const snap = p > 0.22 && p < 0.66 ? Math.sin(((p - 0.22) / 0.44) * Math.PI) : 0;
 
       if (step === 1) {
-        headGroup.position.z = headRestZ + Math.max(0, swing) * 0.24;
-        rightArm.rotation.x -= swing * 1.3;
-        rightArm.rotation.y = -swing * 0.65;
-        bodyGroup.rotation.y = -swing * 0.22;
+        // Quick diagonal right-to-left slash
+        headGroup.position.z = headRestZ + Math.max(0, swing) * 0.25;
+        headGroup.rotation.y = -swing * 0.16;
+        rightArm.rotation.x -= swing * 1.38;
+        rightArm.rotation.y = -swing * 0.72;
+        rightArm.rotation.z = -snap * 0.42;
+        bodyGroup.rotation.y = -swing * 0.26;
+        if (activeMeleeMesh) activeMeleeMesh.rotation.x = snap * 0.55;
       } else if (step === 2) {
-        headGroup.position.z = headRestZ + Math.max(0, swing) * 0.28;
-        leftArm.rotation.x -= swing * 1.25;
-        rightArm.rotation.x -= swing * 0.9;
-        rightArm.rotation.y = swing * 0.85;
-        bodyGroup.rotation.y = swing * 0.28;
+        // Backhand cross-cleave with torso counter-twist
+        headGroup.position.z = headRestZ + Math.max(0, swing) * 0.3;
+        headGroup.rotation.y = swing * 0.18;
+        leftArm.rotation.x -= swing * 1.28;
+        leftArm.rotation.z = snap * 0.32;
+        rightArm.rotation.x -= swing * 0.98;
+        rightArm.rotation.y = swing * 0.92;
+        rightArm.rotation.z = snap * 0.52;
+        bodyGroup.rotation.y = swing * 0.32;
+        if (activeMeleeMesh) activeMeleeMesh.rotation.z = -snap * 0.48;
       } else {
-        headGroup.position.z = headRestZ + Math.max(0, swing) * 0.36;
-        rightArm.rotation.x -= swing * 1.65;
-        leftArm.rotation.x -= swing * 1.45;
-        bodyGroup.rotation.x += swing * 0.28;
+        // Heavy overhead finisher with windup rise and slam follow-through
+        const slamDip = p > 0.45 ? Math.sin(((p - 0.45) / 0.55) * Math.PI) * 0.12 : 0;
+        bodyGroup.position.y -= slamDip;
+        headGroup.position.z = headRestZ + Math.max(0, swing) * 0.38;
+        headGroup.rotation.x = swing * 0.18;
+        rightArm.rotation.x -= swing * 1.78;
+        leftArm.rotation.x -= swing * 1.52;
+        rightArm.rotation.z = -snap * 0.24;
+        leftArm.rotation.z = snap * 0.24;
+        bodyGroup.rotation.x += swing * 0.32;
+        if (activeMeleeMesh) activeMeleeMesh.rotation.x = snap * 0.72;
       }
     } else {
       headGroup.position.z = headRestZ;
+      // Subtle ready weapon idle sway when carrying a melee weapon
+      if (activeMeleeMesh && !s.isGuarding && !s.isAimingRanged) {
+        activeMeleeMesh.rotation.x = Math.sin(t * 2.2) * 0.045;
+      }
+    }
+
+    // Active Guard [X] braced defensive stance
+    if (s.isGuarding && s.attackProgress <= 0) {
+      bodyGroup.position.y -= 0.07;
+      bodyGroup.rotation.x = THREE.MathUtils.lerp(bodyGroup.rotation.x, 0.14, 0.35);
+      leftArm.rotation.x = -0.95;
+      leftArm.rotation.y = 0.55;
+      leftArm.rotation.z = -0.35;
+      rightArm.rotation.x = -0.92;
+      rightArm.rotation.y = -0.58;
+      rightArm.rotation.z = 0.38;
+      headGroup.rotation.x = -0.1;
+      if (activeMeleeMesh) activeMeleeMesh.rotation.z = 0.55;
     }
 
     // Visible Ranged Aiming / Drawing Bow / Firing Recoil pose (bow stays vertical & aimed forward!)
+    const activeRangedMesh = s.equippedRangedWeapon ? rangedWeaponMeshes[s.equippedRangedWeapon] : undefined;
+    if (activeRangedMesh) activeRangedMesh.rotation.set(0, 0, 0);
     if (s.isAimingRanged || (s.rangedRecoil && s.rangedRecoil > 0.01)) {
       const recoil = s.rangedRecoil ?? 0;
-      leftArm.rotation.x = -0.26 - recoil * 0.2;
+      const aimSway = Math.sin(t * 3.1) * 0.025;
+      leftArm.rotation.x = -0.26 - recoil * 0.24 + aimSway;
       leftArm.rotation.y = 0.14;
-      rightArm.rotation.x = -0.52 + recoil * 0.38;
+      rightArm.rotation.x = -0.52 + recoil * 0.44 - aimSway;
       rightArm.rotation.y = -0.42;
       bodyGroup.rotation.y += 0.22;
+      bodyGroup.rotation.x -= recoil * 0.12;
+      if (activeRangedMesh) activeRangedMesh.rotation.x = -recoil * 0.34;
     }
 
     // Wing animations: folded on ground, active flap/soar/buzz in air
@@ -2854,7 +3229,7 @@ export function buildCreatureRig(
     rightLeg,
     tailGroup,
     wingsGroup,
-    wingType: specialDef?.visualStyle === 'special_jetpack' ? 'jetpack' : wingType,
+    wingType: hasJetpackSpecial ? 'jetpack' : wingType,
     eyelids,
     weaponMeshes,
     rangedWeaponMeshes,
