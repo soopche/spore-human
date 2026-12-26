@@ -74,6 +74,7 @@ import {
   saveCreatureToStorage,
   syncPaletteWithAppearance,
 } from '../core/dnaContract';
+import { launchToStage3 } from '../core/spaceBridge';
 import {
   EraIndex,
   EraResearchState,
@@ -313,6 +314,7 @@ interface WorldSceneProps {
   onBackToMenu: (currentSave: CreatureSaveData) => void;
   onOpenCoopModal: () => void;
   onLeaveCoop: () => void;
+  onDevTestAdventure?: (currentSave: CreatureSaveData) => void;
 }
 
 interface WildActor {
@@ -605,8 +607,10 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
   onBackToMenu,
   onOpenCoopModal,
   onLeaveCoop,
+  onDevTestAdventure,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
+  const launchSpaceRef = useRef<() => void>(() => {});
   const saveRef = useRef<CreatureSaveData>(save);
   saveRef.current = save;
   const coopSessionRef = useRef<CoopSessionConfig | null>(coopSession);
@@ -6436,6 +6440,17 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           }
           spawnParticles(node.position, 10, '#f472b6', 3.4, 0.95);
           soundEngine.play('eat');
+          return;
+        }
+      }
+
+      // 4.5. Era 6 Spaceport Launch Pad -> Launch to Stage 3 ("Космос")!
+      if (state.eraIndex === 6) {
+        const spWallR = getSettlementRingSpec(6, state.eraSubStage).wallRadius;
+        const spWorldX = homeCampPos.x - 1.5;
+        const spWorldZ = homeCampPos.z - (spWallR + 5.6);
+        if (Math.hypot(playerPos.x - spWorldX, playerPos.z - spWorldZ) < 11.5) {
+          launchSpaceRef.current();
           return;
         }
       }
@@ -12801,6 +12816,13 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         // Context prompt ONLY when right next to interactable!
         let contextHint: string | null = null;
         const nearNest = Math.hypot(playerPos.x - homeCampPos.x, playerPos.z - homeCampPos.z) < 15.5;
+        let nearSpaceport = false;
+        if (state.eraIndex === 6) {
+          const spWallR = getSettlementRingSpec(6, state.eraSubStage).wallRadius;
+          const spWorldX = homeCampPos.x - 1.5;
+          const spWorldZ = homeCampPos.z - (spWallR + 5.6);
+          nearSpaceport = Math.hypot(playerPos.x - spWorldX, playerPos.z - spWorldZ) < 11.5;
+        }
         let nearFactionId: FactionId | null = null;
         for (const f of state.factions) {
           if (humanClaimedMap.has(f.id)) continue;
@@ -12888,6 +12910,8 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           contextHint = `E — Подобрать трофей: ${nearbyDrop.partLabel}`;
         } else if (downedTeammateNearbyName) {
           contextHint = `E — Поднять напарника (${downedTeammateNearbyName})`;
+        } else if (nearSpaceport) {
+          contextHint = 'E — Взлететь в космос (Этап 3)';
         } else if (nearFactionId) {
           const f = state.factions.find((x) => x.id === nearFactionId);
           contextHint = `E — ${f?.name}`;
@@ -12964,6 +12988,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           pointerLocked: state.pointerLocked,
           cursorFree: state.cursorFree,
           nearNest,
+          nearSpaceport,
           nearFactionId,
           lookedTarget: bestLooked,
           contextHint,
@@ -13224,6 +13249,31 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
     onBackToMenu(snap);
   }, [onBackToMenu, onSyncSave]);
 
+  const handleLaunchToStage3 = useCallback(() => {
+    const snap = actionsRef.current.flushSave();
+    onSyncSave(snap);
+    const activeCoop = mqttClient
+      ? {
+          room: mqttClient.roomCode,
+          isHost: Boolean(mqttStatusRef.current?.isHost ?? mqttClient.isHost()),
+          playerName: mqttClient.playerName,
+        }
+      : coopSessionRef.current
+        ? {
+            room: coopSessionRef.current.roomCode,
+            isHost: Boolean(coopSessionRef.current.isHost),
+            playerName: coopSessionRef.current.playerName,
+          }
+        : undefined;
+    launchToStage3(snap, activeCoop);
+  }, [mqttClient, onSyncSave]);
+  launchSpaceRef.current = handleLaunchToStage3;
+
+  const handleDevTestAdventure = useCallback(() => {
+    const snap = actionsRef.current.flushSave();
+    onDevTestAdventure?.(snap);
+  }, [onDevTestAdventure]);
+
   const handleExportJson = useCallback(() => {
     const snap = actionsRef.current.flushSave();
     const json = exportSaveAsJson(snap);
@@ -13335,6 +13385,8 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         onDevSpawnWorldEvent={() => actionsRef.current.devSpawnWorldEvent()}
         onJumpFreeCamToBase={() => actionsRef.current.jumpFreeCamToBase()}
         onDevAdvanceEscalation={() => actionsRef.current.devAdvanceEscalation()}
+        onLaunchToStage3={handleLaunchToStage3}
+        onDevTestAdventure={onDevTestAdventure ? handleDevTestAdventure : undefined}
         onOpenCoopModal={onOpenCoopModal}
         onLeaveCoop={onLeaveCoop}
         onSendCoopChat={(txt) => actionsRef.current.sendCoopChat(txt)}

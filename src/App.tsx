@@ -35,7 +35,20 @@ import {
 } from './net/mqttRoom';
 import { StartScreen } from './components/StartScreen';
 import type { CoopReconnectRestoreTarget } from './components/WorldScene';
+import {
+  SpaceToAdventureMission,
+  buildCleanUrlAfterMissionHandoff,
+  clearAdventureSession,
+  extractMissionFromUrl,
+  loadAdventureSession,
+  parseSpaceMissionPayload,
+  saveAdventureSession,
+} from './core/spaceBridge';
+import { buildAdventureTempSave, createRandomTestMission } from './core/adventureMode';
 
+const AdventureScene = lazy(() =>
+  import('./components/AdventureScene').then((m) => ({ default: m.AdventureScene }))
+);
 const CoopLobbyModal = lazy(() =>
   import('./components/CoopLobbyModal').then((m) => ({ default: m.CoopLobbyModal }))
 );
@@ -58,10 +71,57 @@ function ScreenLoadingFallback({ label }: { label: string }) {
   );
 }
 
-type AppScreen = 'title' | 'editor' | 'world';
+type AppScreen = 'title' | 'editor' | 'world' | 'adventure';
 
 export default function App() {
   const boot = useMemo(() => {
+    // 0) CRITICAL: Check Stage 3 -> Stage 2 Adventure Mission (#mission= / ?mission= or sessionStorage)
+    // BEFORE loading regular campaign save or showing StartScreen, and NEVER touch localStorage!
+    const rawUrlMission = extractMissionFromUrl(window.location.search, window.location.hash);
+    const parsedUrlMission = rawUrlMission ? parseSpaceMissionPayload(rawUrlMission) : null;
+    if (parsedUrlMission) {
+      saveAdventureSession(parsedUrlMission);
+    }
+    const activeAdventureMission: SpaceToAdventureMission | null =
+      parsedUrlMission ?? loadAdventureSession();
+
+    if (activeAdventureMission) {
+      const adventureTempSave = buildAdventureTempSave(activeAdventureMission);
+      const advRoom = isValidMqttRoomCode(activeAdventureMission.room)
+        ? normalizeMqttRoomCode(activeAdventureMission.room)
+        : null;
+      const initialMqttCoop: MqttCoopSessionConfig | null = advRoom
+        ? {
+            roomCode: advRoom,
+            playerName:
+              activeAdventureMission.playerName ??
+              activeAdventureMission.hero.species ??
+              'Вожак',
+            preferHost: Boolean(activeAdventureMission.isHost),
+          }
+        : null;
+
+      return {
+        autostart: false,
+        handoff: { dnaRaw: null, room: null, name: null, fromUrl: null, isHost: false },
+        importedFromUrl: null as CreatureSaveData | null,
+        initialTransferBanner: null as Stage1TransferSummary | null,
+        urlImportErrorRaw: null as string | null,
+        initialMqttCoop,
+        bootReconnectCp: null as CoopReconnectCheckpoint | null,
+        hadExplicitMqttUrl: Boolean(advRoom),
+        restoredMqtt: false,
+        directUrlRoomCode: null as string | null,
+        urlRoomCode: null as string | null,
+        stage1BackUrl: null as string | null,
+        preferredPlayerName:
+          activeAdventureMission.playerName ?? activeAdventureMission.hero.species,
+        adventureMission: activeAdventureMission,
+        adventureFromUrl: Boolean(parsedUrlMission),
+        adventureTempSave,
+      };
+    }
+
     const params = new URLSearchParams(window.location.search);
     const autostart = params.get('autostart') === '1';
     const handoff = extractStage1HandoffFromUrl(window.location.search, window.location.hash);
@@ -171,11 +231,30 @@ export default function App() {
       urlRoomCode,
       stage1BackUrl,
       preferredPlayerName,
+      adventureMission: null as SpaceToAdventureMission | null,
+      adventureFromUrl: false,
+      adventureTempSave: null as CreatureSaveData | null,
     };
   }, []);
 
-  // Clean long #dna=... / ?dna=... from the address bar while keeping clean ?room=XX if in MQTT co-op
+  // Clean long #mission= / #dna= / ?dna= from the address bar via replaceState
   useEffect(() => {
+    if (boot.adventureFromUrl) {
+      const cleanUrl = buildCleanUrlAfterMissionHandoff(
+        window.location.pathname,
+        window.location.search,
+        window.location.hash
+      );
+      const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      if (cleanUrl !== currentUrl) {
+        try {
+          window.history.replaceState(null, '', cleanUrl);
+        } catch {
+          // Ignore sandboxed history errors
+        }
+      }
+      return;
+    }
     if (boot.importedFromUrl || boot.handoff.fromUrl) {
       const cleanUrl = buildCleanUrlAfterHandoff(
         window.location.pathname,
@@ -277,11 +356,16 @@ export default function App() {
     return cleanup;
   }, []);
 
+  const [adventureMission, setAdventureMission] = useState<SpaceToAdventureMission | null>(
+    () => boot.adventureMission
+  );
+
   const [existingSave, setExistingSave] = useState<CreatureSaveData | null>(() =>
     loadCreatureFromStorage()
   );
 
   const [activeSave, setActiveSave] = useState<CreatureSaveData>(() => {
+    if (boot.adventureTempSave) return boot.adventureTempSave;
     if (boot.importedFromUrl) return boot.importedFromUrl;
     if (boot.bootReconnectCp) return boot.bootReconnectCp.save;
     const stored = loadCreatureFromStorage();
@@ -297,6 +381,7 @@ export default function App() {
   );
 
   const [screen, setScreen] = useState<AppScreen>(() => {
+    if (boot.adventureMission) return 'adventure';
     if (boot.autostart) return 'world';
     if (boot.importedFromUrl) return 'editor';
     if (boot.initialMqttCoop) return 'world';
@@ -305,6 +390,31 @@ export default function App() {
 
   const screenRef = useRef<AppScreen>(screen);
   screenRef.current = screen;
+
+  // Also handle live same-tab #mission= hash navigation from Stage 3 without touching localStorage
+  useEffect(() => {
+    const onHashChange = () => {
+      const rawUrlMission = extractMissionFromUrl(window.location.search, window.location.hash);
+      if (!rawUrlMission) return;
+      const parsed = parseSpaceMissionPayload(rawUrlMission);
+      if (!parsed) return;
+      saveAdventureSession(parsed);
+      setAdventureMission(parsed);
+      setScreen('adventure');
+      const cleanUrl = buildCleanUrlAfterMissionHandoff(
+        window.location.pathname,
+        window.location.search,
+        window.location.hash
+      );
+      try {
+        window.history.replaceState(null, '', cleanUrl);
+      } catch {
+        // Ignore sandboxed history errors
+      }
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
 
   // Lazy MQTT Co-op Room Session (only active when player is in a 2-digit MQTT room!)
   const [mqttCoopConfig, setMqttCoopConfig] = useState<MqttCoopSessionConfig | null>(
@@ -331,7 +441,12 @@ export default function App() {
     () => loadCoopReconnectCheckpoint()
   );
   const [settlementPickerOpen, setSettlementPickerOpen] = useState<boolean>(() =>
-    Boolean(boot.initialMqttCoop && !boot.importedFromUrl && !boot.bootReconnectCp)
+    Boolean(
+      !boot.adventureMission &&
+        boot.initialMqttCoop &&
+        !boot.importedFromUrl &&
+        !boot.bootReconnectCp
+    )
   );
   const [roomSettlements, setRoomSettlements] = useState<MqttSettlementRecord[]>(() =>
     createDefaultMqttSettlements()
@@ -753,8 +868,37 @@ export default function App() {
     setCoopSession(null);
   }, [mqttClient]);
 
+  // Dev Panel: launch a random planetary adventure mission without overwriting home-island localStorage
+  const handleDevTestAdventure = useCallback((currentSave: CreatureSaveData) => {
+    const testMission = createRandomTestMission(currentSave);
+    saveAdventureSession(testMission);
+    setAdventureMission(testMission);
+    setScreen('adventure');
+  }, []);
+
+  const handleExitLocalDevTest = useCallback(() => {
+    clearAdventureSession();
+    setAdventureMission(null);
+    const stored = loadCreatureFromStorage();
+    if (stored) {
+      setActiveSave(stored);
+    }
+    setScreen('world');
+  }, []);
+
   return (
     <div className="w-screen h-dvh overflow-hidden bg-[#0e2629]">
+      {screen === 'adventure' && adventureMission && (
+        <Suspense fallback={<ScreenLoadingFallback label="Высадка на планету…" />}>
+          <AdventureScene
+            mission={adventureMission}
+            mqttClient={mqttClient}
+            mqttStatus={mqttStatus}
+            onExitLocalDevTest={handleExitLocalDevTest}
+          />
+        </Suspense>
+      )}
+
       {screen === 'title' && (
         <StartScreen
           urlDnaRaw={boot.urlImportErrorRaw}
@@ -806,6 +950,7 @@ export default function App() {
             onBackToMenu={handleBackToMenu}
             onOpenCoopModal={() => setCoopModalOpen(true)}
             onLeaveCoop={handleLeaveCoop}
+            onDevTestAdventure={handleDevTestAdventure}
           />
         </Suspense>
       )}

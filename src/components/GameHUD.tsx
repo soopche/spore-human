@@ -23,6 +23,7 @@ import {
   Pause,
   Play,
   Plus,
+  Rocket,
   RotateCcw,
   Send,
   Settings,
@@ -214,6 +215,7 @@ export interface WorldHudSnapshot {
   pointerLocked: boolean;
   cursorFree: boolean;
   nearNest: boolean;
+  nearSpaceport?: boolean;
   nearFactionId: FactionId | null;
   lookedTarget: LookedTargetInfo | null;
   contextHint: string | null;
@@ -415,6 +417,8 @@ interface GameHUDProps {
   onDevSpawnWorldEvent?: () => void;
   onJumpFreeCamToBase?: () => void;
   onDevAdvanceEscalation?: () => void;
+  onLaunchToStage3?: () => void;
+  onDevTestAdventure?: () => void;
   onOpenCoopModal: () => void;
   onLeaveCoop: () => void;
   onSendCoopChat: (text: string) => void;
@@ -519,6 +523,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onDevSpawnWorldEvent,
   onJumpFreeCamToBase,
   onDevAdvanceEscalation,
+  onLaunchToStage3,
+  onDevTestAdventure,
   onOpenCoopModal,
   onLeaveCoop,
   onSendCoopChat,
@@ -2099,6 +2105,27 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                       +10 мин (усил. мобов/боссов: {hud.worldEscalationTier ?? 0}/8)
                     </button>
                   )}
+                  {onLaunchToStage3 && (
+                    <button
+                      type="button"
+                      data-testid="dev-launch-space-btn"
+                      onClick={onLaunchToStage3}
+                      className="col-span-2 rounded-lg bg-sky-500/25 hover:bg-sky-500/40 border border-sky-400/50 py-1.5 text-[10px] font-extrabold text-sky-100 cursor-pointer inline-flex items-center justify-center gap-1.5"
+                    >
+                      <Rocket className="w-3 h-3 text-sky-300" />
+                      <span>Взлететь в космос (Этап 3)</span>
+                    </button>
+                  )}
+                  {onDevTestAdventure && (
+                    <button
+                      type="button"
+                      data-testid="dev-test-adventure-btn"
+                      onClick={onDevTestAdventure}
+                      className="col-span-2 rounded-lg bg-emerald-500/25 hover:bg-emerald-500/40 border border-emerald-400/50 py-1.5 text-[10px] font-extrabold text-emerald-100 cursor-pointer"
+                    >
+                      Тест высадки (случайный квест)
+                    </button>
+                  )}
                 </div>
                 <div>
                   <div className="text-[9px] text-stone-400 mb-1">Эпоха (0–6):</div>
@@ -2131,6 +2158,18 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         <div className="fixed bottom-[216px] sm:bottom-24 left-1/2 -translate-x-1/2 z-50 max-w-[92vw] sm:max-w-none text-center rounded-xl bg-[#0a1f25]/95 border border-teal-300/40 px-3 sm:px-3.5 py-1.5 text-[10px] sm:text-xs font-semibold text-teal-100 shadow-xl transition-all pointer-events-none">
           {hud.toast}
         </div>
+      )}
+
+      {hud.nearSpaceport && hud.eraIndex === 6 && !modalOpen && onLaunchToStage3 && (
+        <button
+          type="button"
+          data-testid="spaceport-launch-btn"
+          onClick={onLaunchToStage3}
+          className="pointer-events-auto fixed bottom-[126px] left-1/2 -translate-x-1/2 rounded-xl bg-sky-400 hover:bg-sky-300 px-4 py-2 text-xs font-extrabold text-slate-950 shadow-2xl cursor-pointer inline-flex items-center gap-2 border border-white/40"
+        >
+          <Rocket className="w-4 h-4" />
+          <span>Взлететь в космос (Этап 3)</span>
+        </button>
       )}
 
       {hud.contextHint && !modalOpen && (
@@ -2930,6 +2969,29 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   ) : (
                     <div className="rounded-xl bg-teal-500/15 border border-teal-400/35 px-3 py-2 text-xs text-teal-200 font-bold">
                       Максимальная эпоха достигнута ★
+                    </div>
+                  )}
+
+                  {hud.eraIndex === 6 && onLaunchToStage3 && (
+                    <div className="rounded-xl bg-sky-950/80 border border-sky-400/55 p-3 flex flex-wrap items-center justify-between gap-2.5">
+                      <div className="min-w-0">
+                        <div className="text-xs font-extrabold text-sky-200 flex items-center gap-1.5">
+                          <Rocket className="w-4 h-4 text-sky-300 shrink-0" />
+                          <span>Космодром готов к запуску</span>
+                        </div>
+                        <div className="text-[11px] text-slate-300 mt-0.5">
+                          Перенесите ваш вид, характеристики и отряд на орбиту в Этап 3 «Космос».
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="camp-launch-space-btn"
+                        onClick={onLaunchToStage3}
+                        className="rounded-xl bg-sky-400 hover:bg-sky-300 px-3.5 py-2 text-xs font-extrabold text-slate-950 shadow-lg cursor-pointer inline-flex items-center gap-1.5 shrink-0"
+                      >
+                        <Rocket className="w-3.5 h-3.5" />
+                        <span>Взлететь в космос (Этап 3)</span>
+                      </button>
                     </div>
                   )}
 
