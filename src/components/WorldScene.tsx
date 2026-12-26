@@ -560,7 +560,8 @@ function factionWeaponForStyle(
   weaponStyle: FactionCampState['weaponStyle'],
   eraIndex: EraIndex
 ): string {
-  if (eraIndex >= 6) return 'melee_tactical_knife';
+  if (eraIndex >= 6) return 'melee_energy_blade';
+  if (eraIndex >= 5) return 'melee_tactical_knife';
   if (weaponStyle === 'heavy_axe') return eraIndex >= 3 ? 'melee_sword' : 'melee_stick';
   if (weaponStyle === 'musket_saber') return eraIndex >= 4 ? 'melee_saber' : 'melee_sword';
   if (weaponStyle === 'forest_bow') return eraIndex >= 2 ? 'melee_spear' : 'melee_stick';
@@ -578,9 +579,9 @@ function factionRangedForStyle(
   weaponStyle: FactionCampState['weaponStyle'],
   eraIndex: EraIndex
 ): string {
-  if (eraIndex >= 6) return 'ranged_sniper';
+  if (eraIndex >= 6) return 'ranged_plasma';
+  if (eraIndex >= 5) return 'ranged_sniper';
   if (weaponStyle === 'musket_saber' && eraIndex >= 4) return 'ranged_musket';
-  if (eraIndex >= 5) return 'ranged_plasma';
   if (eraIndex >= 3) return 'ranged_crossbow';
   if (eraIndex >= 2 || weaponStyle === 'forest_bow') return 'ranged_bow';
   return 'ranged_javelin';

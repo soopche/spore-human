@@ -464,7 +464,8 @@ test('erasCatalog enforces two-step Sub-Stage fortification and Next Era (always
   );
   assert.equal(readyStrengthEra3.canAdvance, true);
   assert.equal(readyStrengthEra3.nextEra?.index, 3);
-  assert.equal(getEraDefinition(5).unlockedMeleeWeaponId, 'melee_energy_blade');
+  assert.equal(getEraDefinition(5).unlockedMeleeWeaponId, 'melee_tactical_knife');
+  assert.equal(getEraDefinition(6).unlockedMeleeWeaponId, 'melee_energy_blade');
 });
 
 test('Spore per-part morphing and posture dynamically control mass, wing lift, and flight capability', () => {
@@ -3322,7 +3323,8 @@ test('ranged projectiles are +20% faster across all 6 eras and manual ballistic 
     ['ranged_bow', 27.6],
     ['ranged_crossbow', 34.8],
     ['ranged_musket', 46.8],
-    ['ranged_plasma', 60.0],
+    ['ranged_sniper', 74.0],
+    ['ranged_plasma', 78.0],
   ];
   for (const [id, speed] of expectedSpeeds) {
     const w = WEAPONS_BY_ID[id];
@@ -4009,11 +4011,11 @@ test('wings have zero free/Era-0 options and boss drops still respect eraRequire
   }
 });
 
-test('Era 5 special_jetpack grants jetpack flight + hover with longer endurance than regular wings', () => {
+test('Era 6 special_jetpack grants jetpack flight + hover with longer endurance than regular wings', () => {
   const jetpack = PARTS_BY_ID['special_jetpack'];
   assert.ok(jetpack);
   assert.equal(jetpack.slot, 'special');
-  assert.equal(jetpack.eraRequired, 5);
+  assert.equal(jetpack.eraRequired, 6);
   assert.equal(jetpack.wingType, 'jetpack');
 
   const base = createPresetSave('amphibian');
@@ -4664,11 +4666,14 @@ test('warrior classes have unique base stats & per-level growth, and Flier is an
   }
 });
 
-test('Era 6 (Наше время) adds 6th stage + 6th substage, sniper rifle, tactical knife, tinted sunglasses, modern tank & speedboat', () => {
+test('Era 5 (Наше время) & Era 6 (Будущее) swap visuals/gear cleanly while keeping 6th stage + 6th substage progression', () => {
   assert.equal(ERAS_CATALOG.length, 7);
+  const era5 = getEraDefinition(5);
   const era6 = getEraDefinition(6);
+  assert.equal(era5.index, 5);
   assert.equal(era6.index, 6);
-  assert.ok(era6.name.includes('Наше время'), `Expected Era 6 name to include Наше время, got ${era6.name}`);
+  assert.ok(era5.name.includes('Наше время'), `Expected Era 5 name to include Наше время, got ${era5.name}`);
+  assert.ok(era6.name.includes('Будущее'), `Expected Era 6 name to include Будущее, got ${era6.name}`);
 
   // Progression continues past 5★ -> 6 -> 6★ -> max
   const from5Star = canAdvanceEra(5, 99, 99, { wood: 999, stone: 999, ore: 999 }, 5000, {
@@ -4706,28 +4711,34 @@ test('Era 6 (Наше время) adds 6th stage + 6th substage, sniper rifle, t
   assert.equal(getEraTransitionDurationSeconds(6, 'next_era'), 210);
   assert.equal(getMaxInternalOrgansForEra(6), 5);
 
-  // Era 6 weapons: Tactical Knife (melee) & Sniper Rifle (ranged bullets, ultra-flat arc)
+  // Era 5 (Наше время) weapons & Era 6 (Будущее) weapons
   const knife = WEAPONS_BY_ID['melee_tactical_knife'];
   const sniper = WEAPONS_BY_ID['ranged_sniper'];
-  assert.ok(knife && knife.category === 'melee' && knife.eraRequired === 6);
-  assert.ok(sniper && sniper.category === 'ranged' && sniper.eraRequired === 6);
-  assert.ok(knife.damage > WEAPONS_BY_ID['melee_energy_blade'].damage);
-  assert.ok(sniper.damage > WEAPONS_BY_ID['ranged_plasma'].damage);
+  const blade = WEAPONS_BY_ID['melee_energy_blade'];
+  const plasma = WEAPONS_BY_ID['ranged_plasma'];
+  assert.ok(knife && knife.category === 'melee' && knife.eraRequired === 5);
+  assert.ok(sniper && sniper.category === 'ranged' && sniper.eraRequired === 5);
+  assert.ok(blade && blade.category === 'melee' && blade.eraRequired === 6);
+  assert.ok(plasma && plasma.category === 'ranged' && plasma.eraRequired === 6);
+  assert.ok(blade.damage > knife.damage);
+  assert.ok(plasma.damage > sniper.damage);
   assert.ok(sniper.range >= 32);
   assert.equal(getAmmoTypeForWeapon('ranged_sniper'), 'bullets');
   assert.ok(getProjectileGravityForWeapon('ranged_sniper') <= 0.15);
 
-  // Tinted Sunglasses part gated to Era 6
+  // Tinted Sunglasses part gated to Era 5 (Наше время)
   const shades = PARTS_BY_ID['eyes_sunglasses'];
-  assert.ok(shades && shades.slot === 'eyes' && shades.eraRequired === 6);
-  assert.equal(isPartEraLocked(shades, 5), true);
-  assert.equal(isPartEraLocked(shades, 6), false);
+  assert.ok(shades && shades.slot === 'eyes' && shades.eraRequired === 5);
+  assert.equal(isPartEraLocked(shades, 4), true);
+  assert.equal(isPartEraLocked(shades, 5), false);
 
-  // Modern Tank & Modern Speedboat vehicles
+  // Modern Tank & Modern Speedboat in Era 5, Hover Glider in Era 6 (Future)
   const tank = VEHICLES_BY_ID['modern_tank'];
   const boat = VEHICLES_BY_ID['modern_boat'];
-  assert.ok(tank && tank.requiredEra === 6 && tank.domain === 'land');
-  assert.ok(boat && boat.requiredEra === 6 && boat.domain === 'water');
+  const hover = VEHICLES_BY_ID['hover_glider'];
+  assert.ok(tank && tank.requiredEra === 5 && tank.domain === 'land');
+  assert.ok(boat && boat.requiredEra === 5 && boat.domain === 'water');
+  assert.ok(hover && hover.requiredEra === 6 && hover.domain === 'hover');
   assert.ok(tank.maxHp >= 700 && tank.armorBonus >= 20);
   assert.ok(boat.baseSpeed >= 15 && boat.maxHp >= 350);
 
@@ -4858,7 +4869,7 @@ test('Multi-slot Armor+ scales 1/2/3 by Era, persists all 3 armors in DNA, and i
   const knight = PARTS_BY_ID['special_knight_plate'];
   const vest = PARTS_BY_ID['special_tactical_vest'];
   assert.ok(knight && knight.slot === 'special' && knight.eraRequired === 4);
-  assert.ok(vest && vest.slot === 'special' && vest.eraRequired === 6);
+  assert.ok(vest && vest.slot === 'special' && vest.eraRequired === 5);
   assert.ok((knight.modifiers.armor ?? 0) >= 24 && (knight.modifiers.blockBonus ?? 0) >= 0.3);
   assert.ok((vest.modifiers.armor ?? 0) >= 28 && (vest.modifiers.rangedBase ?? 0) >= 10);
 
