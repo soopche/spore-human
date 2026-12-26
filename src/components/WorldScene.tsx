@@ -74,7 +74,25 @@ import {
   saveCreatureToStorage,
   syncPaletteWithAppearance,
 } from '../core/dnaContract';
-import { launchToStage3 } from '../core/spaceBridge';
+import {
+  AdventureResultStatus,
+  AdventureToSpaceResult,
+  SpaceToAdventureMission,
+  Stage2SquadExportItem,
+  buildAdventureResultUrl,
+  clearAdventureSession,
+  launchToStage3,
+  navigateToSpaceUrl,
+} from '../core/spaceBridge';
+import {
+  AdventurePlanetDefinition,
+  getAdventurePlanetGroundHeightAt,
+} from '../adventures/planetTypes';
+import {
+  AdventureHudSnapshot,
+  AdventureWorldLayer,
+  createAdventureWorldLayer,
+} from '../three/adventureWorldLayer';
 import {
   EraIndex,
   EraResearchState,
@@ -315,6 +333,11 @@ interface WorldSceneProps {
   onOpenCoopModal: () => void;
   onLeaveCoop: () => void;
   onDevTestAdventure?: (currentSave: CreatureSaveData) => void;
+  adventureMission?: SpaceToAdventureMission | null;
+  adventurePlanet?: AdventurePlanetDefinition | null;
+  homeVisitMission?: SpaceToAdventureMission | null;
+  onExitLocalDevTest?: () => void;
+  onReturnFromHomeVisit?: (currentSave: CreatureSaveData) => void;
 }
 
 interface WildActor {
@@ -608,9 +631,22 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
   onOpenCoopModal,
   onLeaveCoop,
   onDevTestAdventure,
+  adventureMission = null,
+  adventurePlanet = null,
+  homeVisitMission = null,
+  onExitLocalDevTest,
+  onReturnFromHomeVisit,
 }) => {
+  const isAdventure = Boolean(adventureMission && adventurePlanet);
+  const isHomeVisit = Boolean(homeVisitMission && !isAdventure);
   const mountRef = useRef<HTMLDivElement | null>(null);
   const launchSpaceRef = useRef<() => void>(() => {});
+  const returnFromHomeVisitRef = useRef<() => void>(() => {});
+  const evacuateAdventureRef = useRef<(forcedStatus?: AdventureResultStatus) => void>(() => {});
+  const [adventureHud, setAdventureHud] = useState<AdventureHudSnapshot | null>(null);
+  const [adventureOutcome, setAdventureOutcome] = useState<AdventureToSpaceResult | null>(null);
+  const adventureOutcomeRef = useRef<AdventureToSpaceResult | null>(null);
+  adventureOutcomeRef.current = adventureOutcome;
   const saveRef = useRef<CreatureSaveData>(save);
   saveRef.current = save;
   const coopSessionRef = useRef<CoopSessionConfig | null>(coopSession);
@@ -995,6 +1031,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
 
   useEffect(() => {
     document.body.dataset.state = gameState;
+    document.body.dataset.mode = isAdventure ? 'adventure' : isHomeVisit ? 'home_visit' : 'campaign';
     if (
       (gameState !== 'playing' ||
         campModalOpen ||
@@ -1006,7 +1043,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
     ) {
       document.exitPointerLock?.();
     }
-  }, [gameState, campModalOpen, diplomacyFactionId, conquestFaction, mapOpen, vehicleMenuOpen]);
+  }, [gameState, isAdventure, isHomeVisit, campModalOpen, diplomacyFactionId, conquestFaction, mapOpen, vehicleMenuOpen]);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -1047,15 +1084,22 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
     scene.add(sunLight);
     scene.add(sunLight.target);
 
-    // 4-Biome Expanded Island + Water + InstancedMesh World Props
+    // 4-Biome Expanded Island + Water + InstancedMesh World Props (replaced by alien planet in Adventure mode!)
+    const sampleGroundY = (x: number, z: number, refY?: number) =>
+      isAdventure && adventurePlanet
+        ? getAdventurePlanetGroundHeightAt(adventurePlanet, x, z, refY)
+        : groundHeightAt(x, z);
+    const activeWaterLevel = isAdventure ? -999 : WATER_LEVEL;
+    let adventureLayer: AdventureWorldLayer | null = null;
+
     const terrain = buildTerrainMesh();
-    scene.add(terrain);
-
     const water = buildWaterMesh(isSoftwareGl);
-    scene.add(water.mesh);
-
     const worldProps = buildWorldProps({ compact: false, includeStaticNest: false });
-    scene.add(worldProps.group);
+    if (!isAdventure) {
+      scene.add(terrain);
+      scene.add(water.mesh);
+      scene.add(worldProps.group);
+    }
 
     const applyLiveGraphics = (gfx: GraphicsSettings) => {
       if (!isSoftwareGl) {
@@ -1296,7 +1340,9 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       scene.add(playerSettlement.group);
       refreshWallCache();
     };
-    rebuildPlayerSettlement(state.eraIndex, state.eraSubStage);
+    if (!isAdventure) {
+      rebuildPlayerSettlement(state.eraIndex, state.eraSubStage);
+    }
 
     const rebuildFactionSettlement = (
       faction: FactionCampState,
@@ -1356,8 +1402,10 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       });
     };
 
-    for (const f of state.factions) {
-      rebuildFactionSettlement(f);
+    if (!isAdventure) {
+      for (const f of state.factions) {
+        rebuildFactionSettlement(f);
+      }
     }
 
     // Visual Vision Radius Debug Ring (toggled in Dev panel)
@@ -1404,14 +1452,22 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       mqttSettlementIdRef.current ?? activeCoop?.settlementId ?? 'player';
     let homeSlot = getSettlementSlot(homeSettlementId);
     const homeCampPos = new THREE.Vector3(
-      homeSettlementId === 'player' ? NEST_POS.x : homeSlot.posX,
-      0,
-      homeSettlementId === 'player' ? NEST_POS.z : homeSlot.posZ
+      isAdventure && adventurePlanet
+        ? adventurePlanet.dropshipPos.x
+        : homeSettlementId === 'player'
+          ? NEST_POS.x
+          : homeSlot.posX,
+      isAdventure && adventurePlanet ? (adventurePlanet.dropshipPos.y ?? 0) : 0,
+      isAdventure && adventurePlanet
+        ? adventurePlanet.dropshipPos.z
+        : homeSettlementId === 'player'
+          ? NEST_POS.z
+          : homeSlot.posZ
     );
-    homeCampPos.y = groundHeightAt(homeCampPos.x, homeCampPos.z);
+    homeCampPos.y = sampleGroundY(homeCampPos.x, homeCampPos.z, homeCampPos.y);
 
     // If playing as one of the 4 biome settlements in Co-op, make that tribe allied/owned by this player!
-    if (homeSettlementId !== 'player') {
+    if (!isAdventure && homeSettlementId !== 'player') {
       const ownFac = state.factions.find((f) => f.id === homeSettlementId);
       if (ownFac) {
         ownFac.relation = 'allied';
@@ -1445,12 +1501,23 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       playerRig.root.rotation.y = playerYaw;
       scene.add(playerRig.root);
     };
-    const spawnX = homeSettlementId !== 'player' ? homeSlot.posX - 11 : PLAYER_SPAWN_POS.x;
-    const spawnZ = homeSettlementId !== 'player' ? homeSlot.posZ + 11 : PLAYER_SPAWN_POS.z;
-    const playerPos = new THREE.Vector3(spawnX, groundHeightAt(spawnX, spawnZ), spawnZ);
+    const spawnX =
+      isAdventure && adventurePlanet
+        ? adventurePlanet.playerSpawn.x
+        : homeSettlementId !== 'player'
+          ? homeSlot.posX - 11
+          : PLAYER_SPAWN_POS.x;
+    const spawnZ =
+      isAdventure && adventurePlanet
+        ? adventurePlanet.playerSpawn.z
+        : homeSettlementId !== 'player'
+          ? homeSlot.posZ + 11
+          : PLAYER_SPAWN_POS.z;
+    const spawnRefY = isAdventure && adventurePlanet ? (adventurePlanet.playerSpawn.y ?? 0) : undefined;
+    const playerPos = new THREE.Vector3(spawnX, sampleGroundY(spawnX, spawnZ, spawnRefY), spawnZ);
     const playerVel = new THREE.Vector3();
-    let camYaw = -1.12;
-    let playerYaw = camYaw + Math.PI;
+    let playerYaw = isAdventure && adventurePlanet ? adventurePlanet.playerSpawn.yaw : -1.12 + Math.PI;
+    let camYaw = isAdventure && adventurePlanet ? playerYaw - Math.PI : -1.12;
     let prevPlayerYawForBank = playerYaw;
     let playerTurnBank = 0;
     let playerWalkPhase = 0;
@@ -1584,7 +1651,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
     const poiShrines: PoiShrineVisual[] = [];
     const bossLootDrops: BossLootDrop[] = [];
 
-    const bossEntries: BossEntry[] = BOSS_DEFINITIONS.map((def) => {
+    const bossEntries: BossEntry[] = isAdventure ? [] : BOSS_DEFINITIONS.map((def) => {
       const bState = createInitialBossState(def);
       const rig = buildBossRig(def);
       scene.add(rig.root);
@@ -1715,7 +1782,9 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           ...saveRef.current,
           unlockedParts: [...state.unlockedParts],
         };
-        saveCreatureToStorage(buildCurrentSave());
+        if (!isAdventure) {
+          saveCreatureToStorage(buildCurrentSave());
+        }
         soundEngine.play('dna');
         soundEngine.play('horn');
         spawnParticles(drop.pos.clone().add(new THREE.Vector3(0, 1.0, 0)), 34, '#fde047', 6.8, 1.5);
@@ -1979,13 +2048,18 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         bodyPose: playerBodyPose,
       });
       const angle = (idx / 6) * Math.PI * 2 + 0.5;
-      const offset = new THREE.Vector3(Math.cos(angle) * 4.5, 0, Math.sin(angle) * 4.5);
-      const ax = homeCampPos.x + offset.x;
-      const az = homeCampPos.z + offset.z;
+      const offset = new THREE.Vector3(
+        Math.cos(angle) * (isAdventure ? 2.8 : 4.5),
+        0,
+        Math.sin(angle) * (isAdventure ? 2.8 : 4.5)
+      );
+      const ax = (isAdventure ? playerPos.x : homeCampPos.x) + offset.x;
+      const az = (isAdventure ? playerPos.z : homeCampPos.z) + offset.z;
       const classMult = getSquadClassMultipliers(m.role);
+      const allyStartFloor = sampleGroundY(ax, az, playerPos.y);
       const startY = classMult.isFlying
-        ? Math.max(groundHeightAt(ax, az), WATER_LEVEL) + classMult.flightAltitude
-        : groundHeightAt(ax, az);
+        ? Math.max(allyStartFloor, activeWaterLevel) + classMult.flightAltitude
+        : allyStartFloor;
       const pos = new THREE.Vector3(ax, startY, az);
       rig.root.position.copy(pos);
       scene.add(rig.root);
@@ -2132,7 +2206,9 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         eraBuilt: state.eraIndex,
       };
     };
-    syncCityGuard();
+    if (!isAdventure) {
+      syncCityGuard();
+    }
 
     let droppedRamProp: THREE.Group | null = null;
     const clearDroppedRamProp = () => {
@@ -2539,18 +2615,20 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       return fw;
     };
 
-    for (const f of state.factions) {
-      const roles: SquadClass[] =
-        f.weaponStyle === 'forest_bow'
-          ? ['archer', 'archer', 'infantry']
-          : f.weaponStyle === 'heavy_axe'
-            ? ['guardian', 'guardian', 'infantry']
-            : f.weaponStyle === 'musket_saber'
-              ? ['guardian', 'archer', 'infantry']
-              : ['infantry', 'archer'];
-      roles.forEach((role, wi) => {
-        spawnFactionWarrior(f, role, wi, roles.length, false, undefined, false, wi === 0);
-      });
+    if (!isAdventure) {
+      for (const f of state.factions) {
+        const roles: SquadClass[] =
+          f.weaponStyle === 'forest_bow'
+            ? ['archer', 'archer', 'infantry']
+            : f.weaponStyle === 'heavy_axe'
+              ? ['guardian', 'guardian', 'infantry']
+              : f.weaponStyle === 'musket_saber'
+                ? ['guardian', 'archer', 'infantry']
+                : ['infantry', 'archer'];
+        roles.forEach((role, wi) => {
+          spawnFactionWarrior(f, role, wi, roles.length, false, undefined, false, wi === 0);
+        });
+      }
     }
 
     // Lightweight read-only diagnostic handle for automated testing (invisible to users)
@@ -2709,7 +2787,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       { archetype: 'colossus_predator', name: 'Багровый Бегемот', x: 108, z: 142, scale: 2.52, hp: 290, armor: 12, dmg: 28, dna: 84, xp: 90, primary: '#7f1d1d', secondary: '#fde047', limbs: '#450a0a', pattern: 'stripes' },
     ];
 
-    const wildActors: WildActor[] = wildSpawns.map((sp, i) => {
+    const wildActors: WildActor[] = isAdventure ? [] : wildSpawns.map((sp, i) => {
       const built = buildWildCreatureMesh(sp.archetype, {
         primary: sp.primary,
         secondary: sp.secondary,
@@ -3459,7 +3537,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
     };
 
     const persistCoopCheckpoint = () => {
-      if (!activeMqtt || !mqttSettlementIdRef.current) return;
+      if (isAdventure || !activeMqtt || !mqttSettlementIdRef.current) return;
       const snap = buildCurrentSave();
       saveCoopReconnectCheckpoint({
         roomCode: activeMqtt.roomCode,
@@ -4244,6 +4322,10 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
     };
 
     const beginPlayerRespawn = (durationSec = PLAYER_RESPAWN_DURATION_SEC) => {
+      if (isAdventure) {
+        evacuateAdventureRef.current('defeat');
+        return;
+      }
       if (state.respawn.active) return;
       const mNow = metricsRef.current;
       if (state.activeVehicleId) mountOrDismountVehicle(null);
@@ -5754,6 +5836,11 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           }
         }
 
+        if (adventureLayer) {
+          const advTarget = adventureLayer.getAimTargetPoint(camOrigin, _v1, maxRange);
+          if (advTarget) return advTarget;
+        }
+
         if (bestTarget) return bestTarget;
       }
 
@@ -5762,9 +5849,9 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         const px = camOrigin.x + _v1.x * d;
         const py = camOrigin.y + _v1.y * d;
         const pz = camOrigin.z + _v1.z * d;
-        const gy = groundHeightAt(px, pz);
+        const gy = sampleGroundY(px, pz, py);
         if (py <= gy + 0.12) return new THREE.Vector3(px, gy + 0.15, pz);
-        if (py <= gy + 7.2) {
+        if (!isAdventure && py <= gy + 7.2) {
           const hitWall = findClosestWallAtPoint(px, pz, 0.95, cachedWalls, homeSettlementId);
           if (hitWall && !hitWall.destroyed && py <= gy + (hitWall.wallHeight ?? 4.5) + 0.4) {
             return new THREE.Vector3(px, py, pz);
@@ -5773,7 +5860,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       }
       const ex = camOrigin.x + _v1.x * maxRange;
       const ez = camOrigin.z + _v1.z * maxRange;
-      return new THREE.Vector3(ex, Math.max(groundHeightAt(ex, ez) + 0.3, camOrigin.y + _v1.y * maxRange), ez);
+      return new THREE.Vector3(ex, Math.max(sampleGroundY(ex, ez, playerPos.y) + 0.3, camOrigin.y + _v1.y * maxRange), ez);
     };
 
     const resolveAimOrderTarget = (): {
@@ -6094,11 +6181,17 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         }
       }
 
-      // Melee strikes can also smash hostile settlement walls & gates!
-      const swingX = playerPos.x + Math.sin(playerYaw) * (hitCalc.range * 0.72);
-      const swingZ = playerPos.z + Math.cos(playerYaw) * (hitCalc.range * 0.72);
-      if (damageWallNearPoint(swingX, swingZ, 2.8, Math.round(hitCalc.damage * 1.25))) {
-        hitAny = true;
+      if (adventureLayer) {
+        if (adventureLayer.applyPlayerMeleeHit(playerPos, playerYaw, hitCalc.range, hitCalc.coneDeg, hitCalc.damage)) {
+          hitAny = true;
+        }
+      } else {
+        // Melee strikes can also smash hostile settlement walls & gates!
+        const swingX = playerPos.x + Math.sin(playerYaw) * (hitCalc.range * 0.72);
+        const swingZ = playerPos.z + Math.cos(playerYaw) * (hitCalc.range * 0.72);
+        if (damageWallNearPoint(swingX, swingZ, 2.8, Math.round(hitCalc.damage * 1.25))) {
+          hitAny = true;
+        }
       }
 
       comboStep = comboStep === 1 ? 2 : comboStep === 2 ? 3 : 1;
@@ -6242,6 +6335,14 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
 
     const performInteract = () => {
       if (gameStateRef.current !== 'playing' || state.respawn.active || state.sleepTimer > 0) return;
+      if (adventureLayer) {
+        const advRes = adventureLayer.tryInteract(playerPos);
+        if (advRes.evacuateStatus) {
+          evacuateAdventureRef.current(advRes.evacuateStatus);
+          return;
+        }
+        if (advRes.handled) return;
+      }
       const cargoMult = getCargoMultiplier();
 
       // 0. Revive a downed Co-op teammate within reach!
@@ -6444,13 +6545,17 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         }
       }
 
-      // 4.5. Era 6 Spaceport Launch Pad -> Launch to Stage 3 ("Космос")!
+      // 4.5. Era 6 Spaceport Launch Pad -> Launch to Stage 3 ("Космос") OR Return to Orbit during Home Visit!
       if (state.eraIndex === 6) {
         const spWallR = getSettlementRingSpec(6, state.eraSubStage).wallRadius;
         const spWorldX = homeCampPos.x - 1.5;
         const spWorldZ = homeCampPos.z - (spWallR + 5.6);
         if (Math.hypot(playerPos.x - spWorldX, playerPos.z - spWorldZ) < 11.5) {
-          launchSpaceRef.current();
+          if (isHomeVisit) {
+            returnFromHomeVisitRef.current();
+          } else {
+            launchSpaceRef.current();
+          }
           return;
         }
       }
@@ -6683,6 +6788,63 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       syncHudQuick();
       return true;
     };
+
+    // Mount alien planet geometry & quest controller when running in Adventure mode
+    if (isAdventure && adventurePlanet && adventureMission) {
+      adventureLayer = createAdventureWorldLayer(
+        scene,
+        adventurePlanet,
+        adventureMission,
+        saveRef.current.palette.primary,
+        isSoftwareGl,
+        {
+          showToast,
+          spawnParticles,
+          spawnFloatingDamage: (pos, text, color = '#fbbf24') => spawnFloatingDamage(pos, text, color),
+          damagePlayer: (damage, attackKind = 'melee') => {
+            applyPlayerOrVehicleDamage(damage, { trauma: 0.34, attackKind });
+          },
+          damageAlly: (allyId, damage) => {
+            const target = allies.find((a) => a.id === allyId && a.recruited && a.reviveTimer <= 0);
+            if (target) damageAlly(target, damage);
+          },
+          fireEnemyProjectile: (origin, vel, damage) => {
+            fireProjectile(origin, vel, damage, 'enemy', state.eraIndex, 0);
+          },
+          onHitConfirm: () => {
+            state.hitmarkerTimer = 0.22;
+          },
+        }
+      );
+
+      evacuateAdventureRef.current = (forcedStatus?: AdventureResultStatus) => {
+        if (!adventureLayer || adventureOutcomeRef.current) return;
+        const resolvedStatus: AdventureResultStatus =
+          forcedStatus ?? (adventureLayer.isObjectiveCompleted() ? 'victory' : 'evacuated');
+        const survivingSquad: Stage2SquadExportItem[] = allies
+          .filter((a) => a.recruited && a.hp > 0 && a.reviveTimer <= 0)
+          .map((a) => ({
+            id: a.id,
+            name: a.name,
+            role: a.role,
+            level: a.level,
+            maxHp: a.maxHp,
+            isCommander: Boolean(a.isCommander),
+            customColor: a.customColor,
+            upgradeTier: a.upgradeTier,
+          }));
+        const payload = adventureLayer.buildResultPayload(resolvedStatus, survivingSquad);
+        adventureOutcomeRef.current = payload;
+        setAdventureOutcome(payload);
+        if (document.pointerLockElement) {
+          document.exitPointerLock?.();
+        }
+        state.cursorFree = true;
+        soundEngine.play(resolvedStatus === 'victory' ? 'horn' : 'hit');
+      };
+    } else {
+      evacuateAdventureRef.current = () => {};
+    }
 
     // Wire imperative HUD & Dev Panel actions
     actionsRef.current = {
@@ -7877,11 +8039,11 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         setGameState((g) => (g === 'playing' ? 'paused' : g === 'paused' ? 'playing' : g));
         return;
       }
-      if (code === 'KeyM' && gameStateRef.current === 'playing') {
+      if (!isAdventure && code === 'KeyM' && gameStateRef.current === 'playing') {
         setMapOpen((prev) => !prev);
         return;
       }
-      if (code === 'KeyV' && gameStateRef.current === 'playing' && !e.repeat) {
+      if (!isAdventure && code === 'KeyV' && gameStateRef.current === 'playing' && !e.repeat) {
         const otherModalOpen =
           settlementPickerOpenRef.current ||
           campModalRef.current ||
@@ -7949,7 +8111,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       if (!state.respawn.active) {
         if (code === 'Space' && isNewPress) jumpBuffer = 0.14;
         if (code === 'KeyE' && isNewPress) performInteract();
-        if (code === 'KeyT' && isNewPress && !e.repeat) {
+        if (!isAdventure && code === 'KeyT' && isNewPress && !e.repeat) {
           clearInputs();
           if (document.pointerLockElement) {
             document.exitPointerLock?.();
@@ -8627,8 +8789,19 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         curSky.copy(nightSky).lerp(duskSky, THREE.MathUtils.clamp(sunFactor / 0.38, 0, 1));
       }
 
-      const isUnderwater = playerPos.y < WATER_LEVEL - 0.55;
-      if (isUnderwater) {
+      const isUnderwater = !isAdventure && playerPos.y < WATER_LEVEL - 0.55;
+      if (isAdventure && adventurePlanet) {
+        sunLight.position.set(playerPos.x + 36, 62, playerPos.z + 28);
+        sunLight.target.position.copy(playerPos);
+        sunLight.color.set(adventurePlanet.sunHex);
+        sunLight.intensity = 1.65;
+        hemiLight.color.set(adventurePlanet.hemiSkyHex);
+        hemiLight.groundColor.set(adventurePlanet.hemiGroundHex);
+        hemiLight.intensity = 1.05;
+        curSky.set(adventurePlanet.skyColor);
+        scene.background = curSky;
+        fog.color.set(adventurePlanet.fogColor);
+      } else if (isUnderwater) {
         scene.background = underwaterColor;
         fog.color.copy(underwaterColor);
       } else {
@@ -8638,9 +8811,9 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       const activeGfx = graphicsSettingsRef.current;
       const drawCaps = computeDrawDistanceCaps(activeGfx.drawDistance, activeGfx.simplifiedAnimations);
       const gfxFrameTick = Math.floor(elapsed * 60);
-      const effFogFar = Math.min(vision.fogFar, drawCaps.maxFogFar);
-      const effCameraFar = Math.min(vision.cameraFar, drawCaps.maxCameraFar);
-      fog.near = Math.min(vision.fogNear, effFogFar * 0.45);
+      const effFogFar = isAdventure ? Math.min(230, Math.max(150, drawCaps.maxFogFar)) : Math.min(vision.fogFar, drawCaps.maxFogFar);
+      const effCameraFar = isAdventure ? Math.max(300, drawCaps.maxCameraFar) : Math.min(vision.cameraFar, drawCaps.maxCameraFar);
+      fog.near = isAdventure ? 42 : Math.min(vision.fogNear, effFogFar * 0.45);
       fog.far = effFogFar;
       if (Math.abs(camera.far - effCameraFar) > 2.5) {
         camera.far = effCameraFar;
@@ -8731,10 +8904,10 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       }
 
       // 1. PLAYER & VEHICLE MOVEMENT + SOLID WALL COLLISIONS
-      const groundY = groundHeightAt(playerPos.x, playerPos.z);
-      const activeVehDef = state.activeVehicleId ? VEHICLES_BY_ID[state.activeVehicleId] : null;
-      const inWater = !activeVehDef && (playerPos.y < WATER_LEVEL - 0.18 || groundY < WATER_LEVEL - 0.45);
-      const isSwimming = !activeVehDef && inWater && playerPos.y <= WATER_LEVEL - 0.08;
+      const groundY = sampleGroundY(playerPos.x, playerPos.z, playerPos.y);
+      const activeVehDef = !isAdventure && state.activeVehicleId ? VEHICLES_BY_ID[state.activeVehicleId] : null;
+      const inWater = !isAdventure && !activeVehDef && (playerPos.y < WATER_LEVEL - 0.18 || groundY < WATER_LEVEL - 0.45);
+      const isSwimming = !isAdventure && !activeVehDef && inWater && playerPos.y <= WATER_LEVEL - 0.08;
 
       // 0B. LIVE-WORLD 30-SECOND RESPAWN COUNTDOWN (World, era research, training & squad stay alive!)
       if (state.respawn.active) {
@@ -8956,7 +9129,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         isGrounded = true;
       } else {
         // On-foot / Swimming / 5-Type Wing Flight Movement
-        const aheadY = groundHeightAt(playerPos.x + _v1.x * 0.85, playerPos.z + _v1.z * 0.85);
+        const aheadY = sampleGroundY(playerPos.x + _v1.x * 0.85, playerPos.z + _v1.z * 0.85, playerPos.y);
         const slopeRise = Math.max(0, aheadY - groundY);
         const slopeMult =
           isGrounded && slopeRise > 0.25
@@ -9009,8 +9182,15 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           }
           if (jumpBuffer > 0) jumpBuffer = Math.max(0, jumpBuffer - dt);
 
+          const gravMult =
+            isAdventure && adventurePlanet
+              ? Math.max(0.55, Math.min(1.35, adventurePlanet.defaultGravity))
+              : 1.0;
+          const jumpScale = isAdventure ? 1 / Math.pow(gravMult, 0.35) : 1.0;
+          const liftScale = isAdventure ? 1 / Math.pow(gravMult, 0.72) : 1.0;
+
           if (jumpBuffer > 0 && coyoteTimer > 0 && state.needs.stamina >= 8) {
-            playerVel.y = m.derived.jumpForce;
+            playerVel.y = m.derived.jumpForce * jumpScale;
             isGrounded = false;
             coyoteTimer = 0;
             jumpBuffer = 0;
@@ -9024,7 +9204,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
             doubleJumpAvailable &&
             state.needs.stamina > FLIGHT_FALL_STAMINA_THRESHOLD + 4
           ) {
-            playerVel.y = m.derived.jumpForce * 0.92;
+            playerVel.y = m.derived.jumpForce * 0.92 * jumpScale;
             doubleJumpAvailable = false;
             jumpBuffer = 0;
             state.needs.stamina = Math.max(0, state.needs.stamina - 14);
@@ -9052,21 +9232,24 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
             if (flightAir.canGlide && playerVel.y < 0) {
               // Expensive glide: slows descent while draining glideStaminaPerSec
               isGlidingActive = true;
-              playerVel.y = Math.max(playerVel.y - 4.6 * dt, -2.9);
+              playerVel.y = Math.max(playerVel.y - 4.6 * gravMult * dt, -2.9 * Math.sqrt(gravMult));
             } else if ((cap === 'flight' || cap === 'heavy_flight') && flightAir.canFly) {
               isFlyingActive = true;
               const liftPower =
                 (cap === 'heavy_flight' ? 27.5 : 25.2) *
-                Math.min(1.26, Math.max(0.76, m.derived.flightLiftRatio));
-              playerVel.y = Math.min(7.0, playerVel.y + (liftPower - 21.5) * dt);
-              if (playerPos.y > groundY + 22) playerVel.y = Math.min(0, playerVel.y);
+                Math.min(1.26, Math.max(0.76, m.derived.flightLiftRatio)) *
+                liftScale;
+              playerVel.y = Math.min(7.5 * liftScale, playerVel.y + (liftPower - 21.5 * gravMult) * dt);
+              const ceilBase = isAdventure && adventurePlanet?.isSkyWorld ? 0 : groundY;
+              if (playerPos.y > ceilBase + 26) playerVel.y = Math.min(0, playerVel.y);
             } else if (cap === 'jetpack' && flightAir.canFly) {
-              // Era 5 Jetpack Backpack: longer, smoother flight + hover + plasma burst!
+              // Era 5/6 Jetpack Backpack: longer, smoother flight + hover + plasma burst!
               isFlyingActive = true;
               isHoveringActive = !wantDive;
-              const jetTargetVy = wantDive ? -3.6 : wantSprint ? 6.2 : 4.1;
+              const jetTargetVy = wantDive ? -3.6 * gravMult : (wantSprint ? 6.2 : 4.1) * liftScale;
               playerVel.y = THREE.MathUtils.lerp(playerVel.y, jetTargetVy, 1 - Math.exp(-6.5 * dt));
-              if (playerPos.y > groundY + 28) playerVel.y = Math.min(0, playerVel.y);
+              const ceilBase = isAdventure && adventurePlanet?.isSkyWorld ? 0 : groundY;
+              if (playerPos.y > ceilBase + 32) playerVel.y = Math.min(0, playerVel.y);
               if (Math.random() < (activeGfx.effectsDetail === 'minimal' ? 0.16 : 0.45)) {
                 spawnParticles(
                   playerPos.clone().add(new THREE.Vector3(0, 0.35, 0)),
@@ -9087,9 +9270,10 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
             } else if (cap === 'hover' && flightAir.canFly) {
               isHoveringActive = true;
               isFlyingActive = true;
-              const hoverTargetVy = wantDive ? -3.4 : 1.1;
+              const hoverTargetVy = wantDive ? -3.4 * gravMult : 1.1 * liftScale;
               playerVel.y = THREE.MathUtils.lerp(playerVel.y, hoverTargetVy, 1 - Math.exp(-8 * dt));
-              if (playerPos.y > groundY + 18) playerVel.y = Math.min(0, playerVel.y);
+              const ceilBase = isAdventure && adventurePlanet?.isSkyWorld ? 0 : groundY;
+              if (playerPos.y > ceilBase + 22) playerVel.y = Math.min(0, playerVel.y);
               if (wantSprint && airDashCd <= 0 && hasMoveInput && state.needs.stamina >= 22) {
                 airDashCd = 1.4;
                 playerVel.x = _v1.x * (m.derived.sprintSpeed * 1.6);
@@ -9099,100 +9283,134 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
                 soundEngine.play('jump');
               }
             } else {
-              playerVel.y -= 22.0 * dt;
+              playerVel.y -= 22.0 * gravMult * dt;
             }
           } else {
             // Immediate hard gravity drop when exhausted or not actively flapping!
-            playerVel.y -= (flightExhausted ? 26.5 : 22.0) * dt;
+            playerVel.y -= (flightExhausted ? 26.5 : 22.0) * gravMult * dt;
           }
         }
 
         playerPos.addScaledVector(playerVel, dt);
-        const distFromOrigin = Math.hypot(playerPos.x, playerPos.z);
-        if (distFromOrigin > WORLD_PLAY_RADIUS + 20) {
-          const pull = (WORLD_PLAY_RADIUS + 20) / distFromOrigin;
-          playerPos.x *= pull;
-          playerPos.z *= pull;
-        }
+        if (isAdventure && adventurePlanet && adventureLayer) {
+          const wRes = adventureLayer.resolveWallCollision(playerPos.x, playerPos.z, playerPos.y, 0.82);
+          playerPos.x = wRes.x;
+          playerPos.z = wRes.z;
+          const newGroundY = sampleGroundY(playerPos.x, playerPos.z, playerPos.y);
+          const wasGrounded = isGrounded;
+          if (playerPos.y <= newGroundY) {
+            playerPos.y = newGroundY;
+            if (!wasGrounded && playerVel.y < -4.5) {
+              playerSquashY = 0.78;
+              soundEngine.play('footstep');
+            }
+            playerVel.y = Math.max(0, playerVel.y);
+            isGrounded = true;
+            flightExhausted = false;
+          } else {
+            isGrounded = false;
+          }
+          state.onRampart = false;
 
-        // Solid Settlement Wall, Gate, Interior Stair & Walkable Era 2+ Rampart Physics!
-        const newGroundPre = groundHeightAt(playerPos.x, playerPos.z);
-        const surfPre = getWalkableSurfaceHeightAt(playerPos.x, playerPos.z, newGroundPre, playerPos.y, cachedWalls, 1.22);
-        const playerAltitude = Math.max(0, Math.max(playerPos.y, surfPre.surfaceY) - newGroundPre);
-        if (playerAltitude < 6.8) {
-          const wRes = resolveWallsCollision(
+          // Sky-Islands void updraft safety: returns player cleanly onto Dropship Island instead of infinite fall
+          if (adventurePlanet.isSkyWorld && playerPos.y < (adventurePlanet.voidFloorY ?? -14) + 3.0) {
+            playerPos.set(
+              adventurePlanet.playerSpawn.x,
+              (adventurePlanet.playerSpawn.y ?? 0) + 1.4,
+              adventurePlanet.playerSpawn.z
+            );
+            playerVel.set(0, 0, 0);
+            isGrounded = false;
+            flightExhausted = false;
+            showToast('Воздушный поток вернул вас на остров корабля!', 2.6);
+          }
+        } else {
+          const distFromOrigin = Math.hypot(playerPos.x, playerPos.z);
+          if (distFromOrigin > WORLD_PLAY_RADIUS + 20) {
+            const pull = (WORLD_PLAY_RADIUS + 20) / distFromOrigin;
+            playerPos.x *= pull;
+            playerPos.z *= pull;
+          }
+
+          // Solid Settlement Wall, Gate, Interior Stair & Walkable Era 2+ Rampart Physics!
+          const newGroundPre = groundHeightAt(playerPos.x, playerPos.z);
+          const surfPre = getWalkableSurfaceHeightAt(playerPos.x, playerPos.z, newGroundPre, playerPos.y, cachedWalls, 1.22);
+          const playerAltitude = Math.max(0, Math.max(playerPos.y, surfPre.surfaceY) - newGroundPre);
+          if (playerAltitude < 6.8) {
+            const wRes = resolveWallsCollision(
+              playerPos.x,
+              playerPos.z,
+              0.82,
+              cachedWalls,
+              canPlayerPassGate,
+              playerAltitude
+            );
+            if (wRes.collided) {
+              playerPos.x = wRes.x;
+              playerPos.z = wRes.z;
+            }
+          }
+          // Strict fortress perimeter guard: blocks ground entry into ANY intact foreign city even if enemy gate lifts for bots!
+          const perimRes = enforceUnbreachedSettlementPerimeter(
             playerPos.x,
             playerPos.z,
             0.82,
+            playerAltitude,
+            getSettlementPerimeterZones(),
             cachedWalls,
             canPlayerPassGate,
-            playerAltitude
+            prevPlayerX,
+            prevPlayerZ
           );
-          if (wRes.collided) {
-            playerPos.x = wRes.x;
-            playerPos.z = wRes.z;
+          if (perimRes.blocked) {
+            playerPos.x = perimRes.x;
+            playerPos.z = perimRes.z;
+            if (gateBlockedToastCd <= 0) {
+              gateBlockedToastCd = 2.8;
+              showToast('В город не пройти, пока не сломаны ворота или стена!', 2.6);
+            }
           }
-        }
-        // Strict fortress perimeter guard: blocks ground entry into ANY intact foreign city even if enemy gate lifts for bots!
-        const perimRes = enforceUnbreachedSettlementPerimeter(
-          playerPos.x,
-          playerPos.z,
-          0.82,
-          playerAltitude,
-          getSettlementPerimeterZones(),
-          cachedWalls,
-          canPlayerPassGate,
-          prevPlayerX,
-          prevPlayerZ
-        );
-        if (perimRes.blocked) {
-          playerPos.x = perimRes.x;
-          playerPos.z = perimRes.z;
-          if (gateBlockedToastCd <= 0) {
-            gateBlockedToastCd = 2.8;
-            showToast('В город не пройти, пока не сломаны ворота или стена!', 2.6);
-          }
-        }
 
-        const rawGroundAfter = groundHeightAt(playerPos.x, playerPos.z);
-        const surfAfter = getWalkableSurfaceHeightAt(playerPos.x, playerPos.z, rawGroundAfter, playerPos.y, cachedWalls, 1.22);
-        const newGroundY = surfAfter.surfaceY;
-        const wasGrounded = isGrounded;
-        if (playerPos.y <= newGroundY) {
-          playerPos.y = newGroundY;
-          if (!wasGrounded && playerVel.y < -4.5) {
-            playerSquashY = 0.78;
-            soundEngine.play(newGroundY < WATER_LEVEL ? 'splash' : 'footstep');
+          const rawGroundAfter = groundHeightAt(playerPos.x, playerPos.z);
+          const surfAfter = getWalkableSurfaceHeightAt(playerPos.x, playerPos.z, rawGroundAfter, playerPos.y, cachedWalls, 1.22);
+          const newGroundY = surfAfter.surfaceY;
+          const wasGrounded = isGrounded;
+          if (playerPos.y <= newGroundY) {
+            playerPos.y = newGroundY;
+            if (!wasGrounded && playerVel.y < -4.5) {
+              playerSquashY = 0.78;
+              soundEngine.play(newGroundY < WATER_LEVEL ? 'splash' : 'footstep');
+            }
+            playerVel.y = Math.max(0, playerVel.y);
+            isGrounded = !isSwimming;
+            if (isGrounded) flightExhausted = false;
+          } else if (
+            wasGrounded &&
+            surfAfter.onRampart &&
+            playerVel.y <= 0.25 &&
+            playerPos.y - newGroundY > 0 &&
+            playerPos.y - newGroundY < 1.15
+          ) {
+            // Smoothly hug steps when walking down interior stairs
+            playerPos.y = newGroundY;
+            playerVel.y = 0;
+            isGrounded = true;
+            flightExhausted = false;
+          } else {
+            isGrounded = false;
           }
-          playerVel.y = Math.max(0, playerVel.y);
-          isGrounded = !isSwimming;
-          if (isGrounded) flightExhausted = false;
-        } else if (
-          wasGrounded &&
-          surfAfter.onRampart &&
-          playerVel.y <= 0.25 &&
-          playerPos.y - newGroundY > 0 &&
-          playerPos.y - newGroundY < 1.15
-        ) {
-          // Smoothly hug steps when walking down interior stairs
-          playerPos.y = newGroundY;
-          playerVel.y = 0;
-          isGrounded = true;
-          flightExhausted = false;
-        } else {
-          isGrounded = false;
-        }
-        state.onRampart = surfAfter.onRampart && playerPos.y <= newGroundY + 0.35;
+          state.onRampart = surfAfter.onRampart && playerPos.y <= newGroundY + 0.35;
 
-        if (isSwimming && playerPos.y > WATER_LEVEL - 0.05 && playerVel.y > 0 && !wantRise) {
-          playerPos.y = WATER_LEVEL - 0.05;
+          if (isSwimming && playerPos.y > WATER_LEVEL - 0.05 && playerVel.y > 0 && !wantRise) {
+            playerPos.y = WATER_LEVEL - 0.05;
+          }
         }
 
         playerRig.root.position.copy(playerPos);
         playerRig.root.rotation.y = playerYaw;
       }
 
-      const newGroundY = groundHeightAt(playerPos.x, playerPos.z);
+      const newGroundY = sampleGroundY(playerPos.x, playerPos.z, playerPos.y);
 
       // Update 3D Active Guard Shield Aura & Boss POI Shrines / Relic Drops
       guardShieldGroup.visible = state.isGuarding;
@@ -9224,18 +9442,20 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         }
       }
 
-      // Auto-pickup ground stones when walking/driving right over them
-      for (const s of worldProps.stoneNodes) {
-        if (!s.collected && s.position.distanceTo(playerPos) < 2.35) {
-          worldProps.markStoneCollected(s);
-          const picked = addWorldStoneAmmo(state.ammo, 3);
-          state.ammo = picked.nextAmmo;
-          state.inventory.stones = state.ammo.stones;
-          const autoStone = Math.max(2, Math.round(2 * getCargoMultiplier()));
-          state.campResources.stone += autoStone;
-          state.dnaPoints += 1;
-          soundEngine.play('pickup');
-          showToast(`Камень +${autoStone} (+${picked.added} снар.)`);
+      // Auto-pickup ground stones when walking/driving right over them (home island only)
+      if (!isAdventure) {
+        for (const s of worldProps.stoneNodes) {
+          if (!s.collected && s.position.distanceTo(playerPos) < 2.35) {
+            worldProps.markStoneCollected(s);
+            const picked = addWorldStoneAmmo(state.ammo, 3);
+            state.ammo = picked.nextAmmo;
+            state.inventory.stones = state.ammo.stones;
+            const autoStone = Math.max(2, Math.round(2 * getCargoMultiplier()));
+            state.campResources.stone += autoStone;
+            state.dnaPoints += 1;
+            soundEngine.play('pickup');
+            showToast(`Камень +${autoStone} (+${picked.added} снар.)`);
+          }
         }
       }
 
@@ -9269,7 +9489,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           vel,
           projGravity,
           !autoAimEnabledRef.current ? Math.max(0.88, vision.trajectoryRatio) : vision.trajectoryRatio,
-          groundHeightAt,
+          (ax, az) => sampleGroundY(ax, az, playerPos.y),
           MAX_ARC_PTS - 1,
           0.06
         );
@@ -9632,53 +9852,59 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         let hit = false;
         if (p.owner === 'remote_ally') {
           // Visual-only teammate projectile (friendly fire OFF; damage confirmed via enemy_hit!)
-          if (p.pos.y < groundHeightAt(p.pos.x, p.pos.z) + 0.1) {
+          if (p.pos.y < sampleGroundY(p.pos.x, p.pos.z, p.pos.y) + 0.1) {
             hit = true;
           }
         } else if (p.owner === 'player' || p.owner === 'ally') {
-          for (const w of wildActors) {
-            if (w.state === 'ko') continue;
-            if (
-              hitTestWildBody(w.pos, w.baseScale, p.pos.x, p.pos.y, p.pos.z, {
-                isFlying: w.isFlying,
-                isAquatic: w.isAquatic,
-                extraRadius: 0.45,
-              })
-            ) {
-              _v1.copy(p.vel).setY(0).normalize();
-              damageWild(w, p.damage, _v1, 5.5, p.owner === 'player' ? 'ranged' : 'ally');
+          if (adventureLayer) {
+            if (adventureLayer.testProjectileHit(p.pos, p.damage, true)) {
               hit = true;
-              break;
             }
-          }
-          if (!hit) {
-            for (const fw of factionWarriors) {
-              if (!fw.alive) continue;
-              const fwCenterY = fw.pos.y + 0.95 * fw.baseScale;
-              const hitDist = Math.hypot(p.pos.x - fw.pos.x, p.pos.y - fwCenterY, p.pos.z - fw.pos.z);
-              if (hitDist < 1.55 * Math.max(0.9, fw.baseScale)) {
+          } else {
+            for (const w of wildActors) {
+              if (w.state === 'ko') continue;
+              if (
+                hitTestWildBody(w.pos, w.baseScale, p.pos.x, p.pos.y, p.pos.z, {
+                  isFlying: w.isFlying,
+                  isAquatic: w.isAquatic,
+                  extraRadius: 0.45,
+                })
+              ) {
                 _v1.copy(p.vel).setY(0).normalize();
-                damageFactionWarrior(fw, p.damage, _v1, 5.5, p.owner === 'player' ? 'ranged' : 'ally');
+                damageWild(w, p.damage, _v1, 5.5, p.owner === 'player' ? 'ranged' : 'ally');
                 hit = true;
                 break;
               }
             }
-          }
-          if (!hit) {
-            for (const b of bossEntries) {
-              if (b.state.state === 'dead') continue;
-              const by = getBossWorldBaseY(b.state.def, groundHeightAt(b.state.x, b.state.z), WATER_LEVEL, b.state.sizeMult || 1);
-              // Full-body multi-zone boss hitbox: hits head, chest, shoulders, flanks, back, tail & legs!
-              if (hitTestBossBody(b.state, by, p.pos.x, p.pos.y, p.pos.z, 0.95)) {
-                damageBoss(b, p.damage, p.owner === 'player' ? 'ranged' : 'ally');
-                hit = true;
-                break;
+            if (!hit) {
+              for (const fw of factionWarriors) {
+                if (!fw.alive) continue;
+                const fwCenterY = fw.pos.y + 0.95 * fw.baseScale;
+                const hitDist = Math.hypot(p.pos.x - fw.pos.x, p.pos.y - fwCenterY, p.pos.z - fw.pos.z);
+                if (hitDist < 1.55 * Math.max(0.9, fw.baseScale)) {
+                  _v1.copy(p.vel).setY(0).normalize();
+                  damageFactionWarrior(fw, p.damage, _v1, 5.5, p.owner === 'player' ? 'ranged' : 'ally');
+                  hit = true;
+                  break;
+                }
               }
             }
-          }
-          if (!hit && p.pos.y < groundHeightAt(p.pos.x, p.pos.z) + 7.2) {
-            if (damageWallNearPoint(p.pos.x, p.pos.z, 1.35, Math.round(p.damage * 1.15))) {
-              hit = true;
+            if (!hit) {
+              for (const b of bossEntries) {
+                if (b.state.state === 'dead') continue;
+                const by = getBossWorldBaseY(b.state.def, groundHeightAt(b.state.x, b.state.z), WATER_LEVEL, b.state.sizeMult || 1);
+                // Full-body multi-zone boss hitbox: hits head, chest, shoulders, flanks, back, tail & legs!
+                if (hitTestBossBody(b.state, by, p.pos.x, p.pos.y, p.pos.z, 0.95)) {
+                  damageBoss(b, p.damage, p.owner === 'player' ? 'ranged' : 'ally');
+                  hit = true;
+                  break;
+                }
+              }
+            }
+            if (!hit && p.pos.y < groundHeightAt(p.pos.x, p.pos.z) + 7.2) {
+              if (damageWallNearPoint(p.pos.x, p.pos.z, 1.35, Math.round(p.damage * 1.15))) {
+                hit = true;
+              }
             }
           }
         } else {
@@ -9709,8 +9935,9 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           }
         }
 
-        if (hit || p.life <= 0 || p.pos.y <= groundHeightAt(p.pos.x, p.pos.z)) {
-          if (!hit && p.pos.y <= groundHeightAt(p.pos.x, p.pos.z)) {
+        const projGroundY = sampleGroundY(p.pos.x, p.pos.z, p.pos.y);
+        if (hit || p.life <= 0 || p.pos.y <= projGroundY) {
+          if (!hit && p.pos.y <= projGroundY) {
             spawnParticles(p.pos, 6, '#e2e8f0', 2.8, 0.7);
           }
           p.active = false;
@@ -10240,12 +10467,27 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         goalX = allyGateRoute.x;
         goalZ = allyGateRoute.z;
 
+        const advTarget =
+          adventureLayer && (state.squadCommand === 'attack' || state.squadCommand === 'follow')
+            ? adventureLayer.findNearestHostile(
+                ally.pos.x,
+                ally.pos.z,
+                state.squadCommand === 'attack' ? 38 : 22
+              )
+            : null;
+        if (advTarget) {
+          goalX = advTarget.x;
+          goalZ = advTarget.z;
+        }
+
         const dx = goalX - ally.pos.x;
         const dz = goalZ - ally.pos.z;
         const dist = Math.hypot(dx, dz);
-        const combatTargetPos = chaseBoss
-          ? new THREE.Vector3(chaseBoss.state.x, groundHeightAt(chaseBoss.state.x, chaseBoss.state.z), chaseBoss.state.z)
-          : chaseFactionW?.pos ?? chaseWild?.pos ?? null;
+        const combatTargetPos = advTarget
+          ? new THREE.Vector3(advTarget.x, advTarget.y, advTarget.z)
+          : chaseBoss
+            ? new THREE.Vector3(chaseBoss.state.x, groundHeightAt(chaseBoss.state.x, chaseBoss.state.z), chaseBoss.state.z)
+            : chaseFactionW?.pos ?? chaseWild?.pos ?? null;
         const stopDist = allyGateRoute.routing
           ? 0.45
           : combatTargetPos
@@ -10288,8 +10530,13 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           ally.pos.x += ally.vel.x * dt;
           ally.pos.z += ally.vel.z * dt;
           if (!isFlier) {
-            const aWall = resolveWallsCollision(ally.pos.x, ally.pos.z, 0.72, cachedWalls, canPlayerPassGate);
-            if (aWall.collided) {
+            if (adventureLayer) {
+              const advW = adventureLayer.resolveWallCollision(ally.pos.x, ally.pos.z, ally.pos.y, 0.72);
+              ally.pos.x = advW.x;
+              ally.pos.z = advW.z;
+            } else {
+              const aWall = resolveWallsCollision(ally.pos.x, ally.pos.z, 0.72, cachedWalls, canPlayerPassGate);
+              if (aWall.collided) {
               const pushX = aWall.x - ally.pos.x;
               const pushZ = aWall.z - ally.pos.z;
               ally.pos.x = aWall.x;
@@ -10334,22 +10581,25 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
                 ally.pos.z = slideWall.z;
               }
             }
+            }
           }
           // Strictly keep player allies outside intact foreign settlements until a wall or gate is destroyed!
-          const allyPerim = enforceUnbreachedSettlementPerimeter(
-            ally.pos.x,
-            ally.pos.z,
-            0.72,
-            isFlier ? mult.flightAltitude : 0,
-            getSettlementPerimeterZones(),
-            cachedWalls,
-            canPlayerPassGate,
-            prevX,
-            prevZ
-          );
-          if (allyPerim.blocked) {
-            ally.pos.x = allyPerim.x;
-            ally.pos.z = allyPerim.z;
+          if (!isAdventure) {
+            const allyPerim = enforceUnbreachedSettlementPerimeter(
+              ally.pos.x,
+              ally.pos.z,
+              0.72,
+              isFlier ? mult.flightAltitude : 0,
+              getSettlementPerimeterZones(),
+              cachedWalls,
+              canPlayerPassGate,
+              prevX,
+              prevZ
+            );
+            if (allyPerim.blocked) {
+              ally.pos.x = allyPerim.x;
+              ally.pos.z = allyPerim.z;
+            }
           }
           // Detect prolonged immobility while trying to move & flip slide direction to unstick cleanly
           const moved = Math.hypot(ally.pos.x - prevX, ally.pos.z - prevZ);
@@ -10427,7 +10677,9 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
               // Commander holding Battering Ram deals 2x normal Commander attack damage!
               const dmg = computeCommanderAttackDamage(baseMeleeDmg, Boolean(ally.isCommander && ally.hasBatteringRam));
               _v1.subVectors(combatTargetPos, ally.pos).setY(0).normalize();
-              if (chaseBoss) {
+              if (advTarget && adventureLayer) {
+                adventureLayer.damageHostileById(advTarget.id, dmg);
+              } else if (chaseBoss) {
                 damageBoss(chaseBoss, dmg, 'ally', { sourceAlly: ally });
               } else if (chaseFactionW) {
                 damageFactionWarrior(chaseFactionW, dmg, _v1, 4.0, 'ally', { sourceAlly: ally });
@@ -10438,17 +10690,18 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           }
         }
 
-        const allyGround = groundHeightAt(ally.pos.x, ally.pos.z);
-        const allySwim = !isFlier && allyGround < WATER_LEVEL - 0.3;
+        const allyGround = sampleGroundY(ally.pos.x, ally.pos.z, ally.pos.y);
+        const allySwim = !isAdventure && !isFlier && allyGround < WATER_LEVEL - 0.3;
         if (isFlier) {
           const swoopingToGather =
+            !isAdventure &&
             state.squadCommand === 'gather' &&
             !isAllyCarrySatchelFull(ally.carrying, allyCarryCap) &&
             dist < 4.4;
           const hoverOffset = swoopingToGather
             ? 1.15
             : mult.flightAltitude + Math.sin(elapsed * 2.8 + idx * 1.35) * 0.28;
-          const targetAirY = Math.max(allyGround, WATER_LEVEL) + hoverOffset;
+          const targetAirY = Math.max(allyGround, activeWaterLevel) + hoverOffset;
           ally.pos.y = THREE.MathUtils.lerp(ally.pos.y, targetAirY, 1 - Math.exp(-5.5 * dt));
         } else {
           ally.pos.y = allySwim ? WATER_LEVEL - 0.3 : allyGround;
@@ -10609,7 +10862,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
 
       // 5. LIVING AI FACTIONS (Host-authoritative in MQTT co-op so all players share identical raids, eras & bots!)
       const isMqttNonHost = Boolean(activeMqtt && !activeMqtt.isHost());
-      if (!isMqttNonHost) {
+      if (!isAdventure && !isMqttNonHost) {
         const factionTick = tickFactionsAI(state.factions, dt, state.eraIndex, {
           playerControlledFactionId: homeSettlementId,
           playerControlledFactionIds: getAllHumanClaimedSettlementIds(),
@@ -11832,8 +12085,13 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         b.rig.update(b.state, elapsed, dt);
       }
 
+      // 5.4 PLANETARY ADVENTURE LAYER UPDATE (handcrafted alien quests, traps, puzzles, turrets, safari & super-boss)
+      if (isAdventure && adventureLayer && gameStateRef.current === 'playing' && !adventureOutcomeRef.current) {
+        adventureLayer.update(dt, elapsed, playerPos, allies, vision.effectiveRangeMeters);
+      }
+
       // 5.5 DYNAMIC RANDOM WORLD EVENTS (Sky Beacon + Capture / Alpha Hunt + Rare Trophy & DNA)
-      if (!isMqttNonHost && gameStateRef.current === 'playing') {
+      if (!isAdventure && !isMqttNonHost && gameStateRef.current === 'playing') {
         if (!activeWorldEvent) {
           worldEventTimer -= dt;
           if (worldEventTimer <= 0) {
@@ -12241,11 +12499,13 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           : activeGfx.effectsDetail === 'low'
             ? (gfxFrameTick % 2) === 0
             : true;
-      if (shouldUpdateWater) {
-        water.update(elapsed, sunFactor);
+      if (!isAdventure) {
+        if (shouldUpdateWater) {
+          water.update(elapsed, sunFactor);
+        }
+        worldProps.updateFish(dt, elapsed, playerPos, Math.min(vision.effectiveRangeMeters, drawCaps.entityCullDist));
+        worldProps.updateFlora(dt);
       }
-      worldProps.updateFish(dt, elapsed, playerPos, Math.min(vision.effectiveRangeMeters, drawCaps.entityCullDist));
-      worldProps.updateFlora(dt);
 
       let anyParticleUpdated = false;
       for (let i = 0; i < PARTICLE_COUNT; i++) {
@@ -12343,7 +12603,11 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
 
         const thirdCamX = playerPos.x + Math.sin(camYaw) * horizDist;
         const thirdCamZ = playerPos.z + Math.cos(camYaw) * horizDist;
-        const thirdCamY = Math.max(groundHeightAt(thirdCamX, thirdCamZ) + 1.0, playerPos.y + vertDist);
+        const camFloorThird =
+          isAdventure && adventurePlanet?.isSkyWorld
+            ? -80
+            : sampleGroundY(thirdCamX, thirdCamZ, playerPos.y);
+        const thirdCamY = Math.max(camFloorThird + 1.0, playerPos.y + vertDist);
 
         // Near-first-person eye-level aim camera positioned right ahead/above head with zero body obstruction
         const fwdX = -Math.sin(camYaw);
@@ -12352,7 +12616,11 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         const camRightZ = -Math.sin(camYaw);
         const fpsCamX = playerPos.x + fwdX * 0.48 + camRightX * 0.16;
         const fpsCamZ = playerPos.z + fwdZ * 0.48 + camRightZ * 0.16;
-        const fpsCamY = Math.max(groundHeightAt(fpsCamX, fpsCamZ) + 0.85, playerPos.y + (activeVehDef ? 2.55 : 1.92));
+        const camFloorFps =
+          isAdventure && adventurePlanet?.isSkyWorld
+            ? -80
+            : sampleGroundY(fpsCamX, fpsCamZ, playerPos.y);
+        const fpsCamY = Math.max(camFloorFps + 0.85, playerPos.y + (activeVehDef ? 2.55 : 1.92));
 
         const desiredCamX = THREE.MathUtils.lerp(thirdCamX, fpsCamX, aimBlend);
         const desiredCamY = THREE.MathUtils.lerp(thirdCamY, fpsCamY, aimBlend);
@@ -12903,15 +13171,22 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           }
         }
 
+        const advHudSnap = adventureLayer ? adventureLayer.getHudSnapshot(playerPos) : null;
+        if (adventureLayer) {
+          setAdventureHud(advHudSnap);
+        }
+
         const nearbyDrop = bossLootDrops.find((d) => !d.collected && d.pos.distanceTo(playerPos) < 7.0);
         if (state.respawn.active) {
           contextHint = null;
+        } else if (advHudSnap) {
+          contextHint = advHudSnap.contextHint;
         } else if (nearbyDrop) {
           contextHint = `E — Подобрать трофей: ${nearbyDrop.partLabel}`;
         } else if (downedTeammateNearbyName) {
           contextHint = `E — Поднять напарника (${downedTeammateNearbyName})`;
         } else if (nearSpaceport) {
-          contextHint = 'E — Взлететь в космос (Этап 3)';
+          contextHint = isHomeVisit ? 'E — Вернуться на орбиту (Этап 3)' : 'E — Взлететь в космос (Этап 3)';
         } else if (nearFactionId) {
           const f = state.factions.find((x) => x.id === nearFactionId);
           contextHint = `E — ${f?.name}`;
@@ -13135,20 +13410,31 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       }
 
       autoSaveTimer += dt;
-      if (autoSaveTimer >= 5.0) {
+      if (!isAdventure && autoSaveTimer >= 5.0) {
         autoSaveTimer = 0;
         saveCreatureToStorage(buildCurrentSave());
       }
     }, { getFpsCap: () => graphicsSettingsRef.current.fpsCap });
 
-    // Subtle biome welcome toast once on enter
-    const startBiome = BIOME_LABELS[getBiomeAt(playerPos.x, playerPos.z)];
-    showToast(`${startBiome} · ЛКМ удар · ПКМ прицел + ЛКМ выстрел · F1/F2/F3 приказы · M карта`, 4.2);
+    // Subtle welcome toast once on enter
+    if (isAdventure && adventurePlanet) {
+      showToast(
+        `${adventurePlanet.title} · Гравитация ${adventurePlanet.defaultGravity.toFixed(2)}g · ${adventurePlanet.shortGoal}`,
+        5.0
+      );
+    } else if (isHomeVisit) {
+      showToast('Вы на родной планете · Пополните отряд и вернитесь на орбиту (Этап 3)!', 5.0);
+    } else {
+      const startBiome = BIOME_LABELS[getBiomeAt(playerPos.x, playerPos.z)];
+      showToast(`${startBiome} · ЛКМ удар · ПКМ прицел + ЛКМ выстрел · F1/F2/F3 приказы · M карта`, 4.2);
+    }
 
     return () => {
       applyLiveGraphicsRef.current = null;
       loop.stop();
-      saveCreatureToStorage(buildCurrentSave());
+      if (!isAdventure) {
+        saveCreatureToStorage(buildCurrentSave());
+      }
 
       sceneReadyRef.current = false;
       persistCoopCheckpoint();
@@ -13198,6 +13484,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       }
       disposeActiveWorldEvent();
 
+      adventureLayer?.dispose();
       playerSettlement?.dispose();
       for (const fs of factionSettlements.values()) fs.dispose();
       activeVehicleRig?.dispose();
@@ -13232,24 +13519,52 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         container.removeChild(renderer.domElement);
       }
     };
-  }, [coopSession?.roomCode, coopSession?.settlementId, mqttClient]);
+  }, [
+    coopSession?.roomCode,
+    coopSession?.settlementId,
+    mqttClient,
+    adventureMission?.missionInstanceId,
+    adventurePlanet?.id,
+    homeVisitMission?.missionInstanceId,
+  ]);
 
   const handleOpenEditor = useCallback(() => {
+    if (isAdventure) return;
     const snap = actionsRef.current.flushSave();
     saveCreatureToStorage(snap);
     onSyncSave(snap);
     onOpenEditor(snap);
-  }, [onOpenEditor, onSyncSave]);
+  }, [isAdventure, onOpenEditor, onSyncSave]);
   openEditorRef.current = handleOpenEditor;
 
   const handleBackToMenu = useCallback(() => {
+    if (isAdventure) {
+      if (adventureMission?.isLocalDevTest && onExitLocalDevTest) {
+        onExitLocalDevTest();
+      } else {
+        evacuateAdventureRef.current('evacuated');
+      }
+      return;
+    }
     const snap = actionsRef.current.flushSave();
     saveCreatureToStorage(snap);
     onSyncSave(snap);
     onBackToMenu(snap);
-  }, [onBackToMenu, onSyncSave]);
+  }, [isAdventure, adventureMission?.isLocalDevTest, onExitLocalDevTest, onBackToMenu, onSyncSave]);
+
+  const handleReturnFromHomeVisit = useCallback(() => {
+    const snap = actionsRef.current.flushSave();
+    saveCreatureToStorage(snap);
+    onSyncSave(snap);
+    onReturnFromHomeVisit?.(snap);
+  }, [onReturnFromHomeVisit, onSyncSave]);
+  returnFromHomeVisitRef.current = handleReturnFromHomeVisit;
 
   const handleLaunchToStage3 = useCallback(() => {
+    if (isHomeVisit) {
+      handleReturnFromHomeVisit();
+      return;
+    }
     const snap = actionsRef.current.flushSave();
     onSyncSave(snap);
     const activeCoop = mqttClient
@@ -13266,13 +13581,25 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           }
         : undefined;
     launchToStage3(snap, activeCoop);
-  }, [mqttClient, onSyncSave]);
+  }, [isHomeVisit, handleReturnFromHomeVisit, mqttClient, onSyncSave]);
   launchSpaceRef.current = handleLaunchToStage3;
 
   const handleDevTestAdventure = useCallback(() => {
     const snap = actionsRef.current.flushSave();
     onDevTestAdventure?.(snap);
   }, [onDevTestAdventure]);
+
+  const handleReturnAdventureToOrbit = useCallback(() => {
+    if (!adventureOutcome || !adventureMission) return;
+    if (adventureMission.isLocalDevTest && onExitLocalDevTest) {
+      clearAdventureSession();
+      onExitLocalDevTest();
+      return;
+    }
+    const url = buildAdventureResultUrl(adventureMission, adventureOutcome);
+    clearAdventureSession();
+    navigateToSpaceUrl(url);
+  }, [adventureOutcome, adventureMission, onExitLocalDevTest]);
 
   const handleExportJson = useCallback(() => {
     const snap = actionsRef.current.flushSave();
@@ -13416,7 +13743,123 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         }}
         graphicsSettings={graphicsSettings}
         onChangeGraphicsSettings={setGraphicsSettings}
+        adventureHud={adventureHud}
+        isLocalDevAdventure={Boolean(adventureMission?.isLocalDevTest)}
+        homeVisitActive={isHomeVisit}
+        onEvacuateAdventure={isAdventure ? (status) => evacuateAdventureRef.current(status) : undefined}
+        onExitLocalDevTest={adventureMission?.isLocalDevTest ? onExitLocalDevTest : undefined}
+        onReturnFromHomeVisit={isHomeVisit ? handleReturnFromHomeVisit : undefined}
       />
+
+      {/* ADVENTURE OUTCOME RECEIPT MODAL (#result= back to Stage 3) */}
+      {isAdventure && adventureOutcome && (
+        <div
+          data-testid="adventure-outcome-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#040d14]/82 p-4 text-slate-100"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-sky-400/45 bg-[#091822] p-5 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="text-[11px] font-bold uppercase tracking-wider text-sky-300">
+                  Отчёт высадки · {adventureHud?.planetName ?? adventurePlanet?.defaultPlanetName}
+                </div>
+                <h2 className="mt-1 text-xl font-extrabold text-white">
+                  {adventureOutcome.status === 'victory'
+                    ? 'Миссия выполнена!'
+                    : adventureOutcome.status === 'defeat'
+                      ? 'Отряд повержен'
+                      : 'Экстренная эвакуация'}
+                </h2>
+              </div>
+              <span
+                className={`rounded-lg border px-2.5 py-1 text-[11px] font-extrabold ${
+                  adventureOutcome.status === 'victory'
+                    ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
+                    : adventureOutcome.status === 'defeat'
+                      ? 'border-rose-400/60 bg-rose-500/20 text-rose-200'
+                      : 'border-amber-400/60 bg-amber-500/20 text-amber-200'
+                }`}
+              >
+                {adventureOutcome.status === 'victory'
+                  ? 'ПОБЕДА'
+                  : adventureOutcome.status === 'defeat'
+                    ? 'ПОРАЖЕНИЕ'
+                    : 'ОТСТУПЛЕНИЕ'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 text-center">
+              <div className="rounded-xl border border-white/10 bg-white/5 px-2.5 py-2">
+                <div className="text-[10px] text-slate-400">Опыт</div>
+                <div className="font-mono-num text-sm font-extrabold text-sky-300">+{adventureOutcome.xpGained}</div>
+              </div>
+              <div className="rounded-xl border border-white/10 bg-white/5 px-2.5 py-2">
+                <div className="text-[10px] text-slate-400">ДНК</div>
+                <div className="font-mono-num text-sm font-extrabold text-amber-300">+{adventureOutcome.dnaLoot}</div>
+              </div>
+              <div className="rounded-xl border border-white/10 bg-white/5 px-2.5 py-2">
+                <div className="text-[10px] text-slate-400">Кредиты</div>
+                <div className="font-mono-num text-sm font-extrabold text-emerald-300">
+                  +{adventureOutcome.creditsLoot}
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-1.5 rounded-xl border border-white/10 bg-black/25 p-3 text-xs text-slate-200">
+              <div className="flex justify-between">
+                <span className="text-slate-400">Уничтожено врагов:</span>
+                <span className="font-mono-num font-bold">{adventureHud?.kills ?? 0}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Выжило бойцов отряда:</span>
+                <span className="font-mono-num font-bold">{adventureOutcome.squadSurvivors.length}</span>
+              </div>
+              {adventureOutcome.relics.length > 0 && (
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-400 shrink-0">Реликвии:</span>
+                  <span className="text-amber-200 font-bold text-right">{adventureOutcome.relics.join(', ')}</span>
+                </div>
+              )}
+              {adventureOutcome.capturedCreatures.length > 0 && (
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-400 shrink-0">Образцы видов:</span>
+                  <span className="text-emerald-200 font-bold text-right">
+                    {adventureOutcome.capturedCreatures.join(', ')}
+                  </span>
+                </div>
+              )}
+              {adventureOutcome.planetConquered && (
+                <div className="text-amber-300 font-bold">★ Планета перешла под ваш контроль!</div>
+              )}
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                data-testid="adventure-return-orbit-btn"
+                onClick={handleReturnAdventureToOrbit}
+                className="w-full rounded-xl bg-sky-400 hover:bg-sky-300 px-4 py-2.5 text-sm font-extrabold text-slate-950 shadow-lg cursor-pointer"
+              >
+                {adventureMission?.isLocalDevTest
+                  ? 'Вернуться на домашний остров (Тест)'
+                  : 'Вернуться на орбиту (Этап 3)'}
+              </button>
+              {adventureMission?.isLocalDevTest && onExitLocalDevTest && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearAdventureSession();
+                    onExitLocalDevTest();
+                  }}
+                  className="w-full rounded-xl border border-white/15 bg-white/5 hover:bg-white/10 px-4 py-2 text-xs font-bold text-slate-200 cursor-pointer"
+                >
+                  Закрыть тест без перехода
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

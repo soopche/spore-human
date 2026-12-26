@@ -13,11 +13,19 @@ import {
   SpaceToAdventureMission,
   buildAdventureResultUrl,
   buildCleanUrlAfterMissionHandoff,
+  buildHomeResupplyResult,
   buildStage2ToSpacePayload,
   buildStage3HandoffUrl,
   extractMissionFromUrl,
   parseSpaceMissionPayload,
+  syncHomeSaveFromSpaceVisit,
 } from './spaceBridge';
+import {
+  ADVENTURE_PLANET_IDS,
+  loadAdventurePlanet,
+  resolvePlanetTemplateId,
+} from '../adventures/planetRegistry';
+import { getAdventurePlanetGroundHeightAt } from '../adventures/planetTypes';
 import {
   ADVENTURE_BIOME_CONFIGS,
   ADVENTURE_QUEST_META,
@@ -323,3 +331,140 @@ test('buildAdventureResultUrl encodes #result= receipt with safe returnUrl fallb
   assert.equal(decoded.capturedCreatures.length, 3);
   assert.equal(decoded.status, 'victory');
 });
+
+test('mode: home_visit parses cleanly, syncs orbital casualties + DNA/XP without wiping home city, and returns status: home_resupply', () => {
+  const homeSave = createPresetSave('amphibian');
+  homeSave.species = 'Земноводный Владыка';
+  homeSave.eraIndex = 6;
+  homeSave.dnaPoints = 400;
+  homeSave.campResources = { wood: 180, stone: 140, ore: 95 };
+  homeSave.squad.members = [
+    {
+      id: 'cmd_1',
+      name: 'Полководец',
+      role: 'infantry',
+      recruited: true,
+      level: 7,
+      xp: 10,
+      nextXp: 100,
+      hp: 250,
+      maxHp: 280,
+      isCommander: true,
+      customColor: '#f59e0b',
+      upgradeTier: 2,
+    },
+    {
+      id: 'archer_dead',
+      name: 'Павший Лучник',
+      role: 'archer',
+      recruited: true,
+      level: 5,
+      xp: 0,
+      nextXp: 90,
+      hp: 120,
+      maxHp: 120,
+    },
+    {
+      id: 'flier_alive',
+      name: 'Сокол Неба',
+      role: 'flier',
+      recruited: true,
+      level: 4,
+      xp: 0,
+      nextXp: 90,
+      hp: 110,
+      maxHp: 140,
+    },
+  ];
+
+  const visitRaw = {
+    mode: 'home_visit',
+    missionInstanceId: 'visit_42',
+    returnUrl: 'https://spore-space.vercel.app',
+    planetId: 'home_planet',
+    planetName: 'Родной Остров',
+    seed: 1,
+    biome: 'lush',
+    gravity: 1,
+    skyColor: '#87ceeb',
+    questType: 'labyrinth',
+    difficulty: 1,
+    dnaPoints: 150,
+    xp: 90,
+    hero: {
+      species: homeSave.species,
+      diet: homeSave.diet,
+      appearance: homeSave.appearance,
+      heroLevel: 6,
+      stats: { physique: 15, agility: 15, stamina: 15, health: 15, intellect: 15, leadership: 15 },
+      heroPartsSnapshot: [],
+    },
+    // Only cmd_1 and flier_alive survived in space; archer_dead fell!
+    squad: [
+      { id: 'cmd_1', name: 'Полководец', role: 'infantry', level: 8, hp: 220, maxHp: 300, isCommander: true },
+      { id: 'flier_alive', name: 'Сокол Неба', role: 'flier', level: 5, hp: 130, maxHp: 160, isCommander: false },
+    ],
+  };
+
+  const encoded = encodeBase64UrlUtf8(JSON.stringify(visitRaw));
+  const parsed = parseSpaceMissionPayload(encoded);
+  assert.ok(parsed);
+  assert.equal(parsed.mode, 'home_visit');
+  assert.equal(parsed.dnaPoints, 150);
+  assert.equal(parsed.xp, 90);
+
+  const syncOut = syncHomeSaveFromSpaceVisit(homeSave, parsed);
+  const synced = syncOut.save;
+  assert.equal(syncOut.summary.fallenCount, 1, 'fallenCount must reflect archer_dead');
+  assert.equal(syncOut.summary.survivingCount, 2);
+  assert.equal(synced.eraIndex, 6, 'home era must stay intact');
+  assert.deepEqual(synced.campResources, { wood: 180, stone: 140, ore: 95 }, 'home city resources must stay intact');
+  assert.equal(synced.dnaPoints, 550, 'incoming orbital DNA must be added');
+  assert.ok(
+    synced.progression.level > homeSave.progression.level || synced.progression.xp > homeSave.progression.xp,
+    'incoming orbital XP must be applied'
+  );
+  assert.equal(synced.squad.members.length, 2, 'fallen archer_dead must be removed from active squad');
+  assert.equal(synced.squad.members.find((m) => m.id === 'cmd_1')?.level, 8);
+  assert.equal(synced.squad.members.find((m) => m.id === 'flier_alive')?.level, 5);
+
+  const receipt = buildHomeResupplyResult(synced, parsed);
+  assert.equal(receipt.status, 'home_resupply');
+  assert.equal(receipt.missionInstanceId, 'visit_42');
+  assert.equal(receipt.squadSurvivors.length, 2);
+  assert.equal(receipt.dnaPoints, 550);
+  assert.ok(receipt.hero);
+  assert.equal(receipt.hero?.species, 'Земноводный Владыка');
+
+  const returnUrl = buildAdventureResultUrl(parsed, receipt);
+  const decoded = JSON.parse(decodeBase64UrlUtf8(returnUrl.split('#result=')[1]));
+  assert.equal(decoded.status, 'home_resupply');
+  assert.equal(decoded.squadSurvivors.length, 2);
+  assert.equal(decoded.hero.species, 'Земноводный Владыка');
+});
+
+test('planetRegistry resolves planetTemplateId & seed % 6 deterministically and lazy-loads all 6 handcrafted planets', async () => {
+  assert.equal(ADVENTURE_PLANET_IDS.length, 6);
+  assert.equal(resolvePlanetTemplateId({ planetTemplateId: 'p06_sky_islands_wings', seed: 1 }), 'p06_sky_islands_wings');
+  assert.equal(resolvePlanetTemplateId({ seed: 0 }), ADVENTURE_PLANET_IDS[0]);
+  assert.equal(resolvePlanetTemplateId({ seed: 5 }), ADVENTURE_PLANET_IDS[5]);
+  assert.equal(resolvePlanetTemplateId({ seed: 11 }), ADVENTURE_PLANET_IDS[5]);
+
+  for (const id of ADVENTURE_PLANET_IDS) {
+    const planet = await loadAdventurePlanet(id);
+    assert.equal(planet.id, id);
+    assert.ok(planet.title.length > 3);
+    assert.ok(planet.arenaRadius >= 55);
+  }
+
+  const skyPlanet = await loadAdventurePlanet('p06_sky_islands_wings');
+  assert.equal(skyPlanet.isSkyWorld, true);
+  assert.ok(skyPlanet.platforms.length >= 6);
+  // Spawn island surface at (0, 26) should be >= 0
+  const spawnFloor = getAdventurePlanetGroundHeightAt(skyPlanet, 0, 26, 1.0);
+  assert.ok(spawnFloor >= -0.05 && spawnFloor <= 0.5, `expected spawn island surface near y=0, got ${spawnFloor}`);
+  // Open sky void between islands should drop to voidFloorY
+  const voidFloor = getAdventurePlanetGroundHeightAt(skyPlanet, 45, 45, 1.0);
+  assert.equal(voidFloor, skyPlanet.voidFloorY ?? -14);
+});
+

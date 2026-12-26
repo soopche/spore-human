@@ -11,7 +11,7 @@ import {
 import { EraIndex } from './erasCatalog';
 import { SquadClass } from './factionsSystem';
 import { DietType, EquippedPart, LEGACY_PART_ID_MAP, PARTS_BY_ID } from './partsCatalog';
-import { CoreStats } from './stats';
+import { CoreStats, awardPlayerXp } from './stats';
 
 export const STAGE3_URL = (
   ((import.meta as unknown as { env?: Record<string, string | undefined> })?.env?.VITE_STAGE3_URL) ||
@@ -70,12 +70,16 @@ export interface SpaceAdventureHeroPayload {
   heroPartsSnapshot: EquippedPart[];
 }
 
+export type SpaceMissionMode = 'adventure' | 'home_visit';
+
 export interface SpaceToAdventureMission {
-  mode: 'adventure';
+  mode: SpaceMissionMode;
   missionInstanceId: string;
   returnUrl: string;
   planetId: string;
   planetName: string;
+  /** Optional explicit handcrafted planet template ID from src/adventures/planetRegistry.ts */
+  planetTemplateId?: string;
   seed: number;
   biome: AdventureBiome;
   gravity: number;
@@ -87,11 +91,16 @@ export interface SpaceToAdventureMission {
   room: string | null;
   isHost: boolean;
   playerName: string | null;
+  /** Optional DNA & XP brought back from space when mode === 'home_visit' */
+  dnaPoints?: number;
+  xp?: number;
+  /** Session-only guard so refreshing during home_visit does not double-grant DNA/XP */
+  homeSyncApplied?: boolean;
   /** Optional local-only flag set when launched via Dev Panel test button */
   isLocalDevTest?: boolean;
 }
 
-export type AdventureResultStatus = 'victory' | 'evacuated' | 'defeat';
+export type AdventureResultStatus = 'victory' | 'evacuated' | 'defeat' | 'home_resupply';
 
 export interface AdventureToSpaceResult {
   missionInstanceId: string;
@@ -104,6 +113,10 @@ export interface AdventureToSpaceResult {
   capturedCreatures: string[];
   planetConquered: boolean;
   squadSurvivors: Stage2SquadExportItem[];
+  /** Updated hero snapshot returned on home_resupply so Stage 3 refreshes creature & crew without resetting galaxy */
+  hero?: SpaceAdventureHeroPayload;
+  dnaPoints?: number;
+  pearls?: number;
 }
 
 export interface ActiveCoopHandoffInfo {
@@ -424,7 +437,9 @@ export function parseSpaceMissionPayload(rawInput: string): SpaceToAdventureMiss
 
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
   const obj = parsed as Record<string, unknown>;
-  if (obj.mode !== 'adventure') return null;
+  const mode: SpaceMissionMode | null =
+    obj.mode === 'adventure' ? 'adventure' : obj.mode === 'home_visit' ? 'home_visit' : null;
+  if (!mode) return null;
 
   const biomeRaw = typeof obj.biome === 'string' ? obj.biome.trim().toLowerCase() : 'lush';
   const biome: AdventureBiome = VALID_BIOMES.includes(biomeRaw as AdventureBiome)
@@ -440,9 +455,10 @@ export function parseSpaceMissionPayload(rawInput: string): SpaceToAdventureMiss
     obj.hero && typeof obj.hero === 'object' && !Array.isArray(obj.hero) ? obj.hero : {}
   ) as Record<string, unknown>;
 
-  const skyRaw = typeof obj.skyColor === 'string' && /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(obj.skyColor.trim())
-    ? obj.skyColor.trim()
-    : '';
+  const skyRaw =
+    typeof obj.skyColor === 'string' && /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(obj.skyColor.trim())
+      ? obj.skyColor.trim()
+      : '';
 
   const defaultSkyByBiome: Record<AdventureBiome, string> = {
     lush: '#67c8c5',
@@ -453,12 +469,20 @@ export function parseSpaceMissionPayload(rawInput: string): SpaceToAdventureMiss
     crystal: '#3b2d6b',
   };
 
+  const planetTemplateId = cleanOptionalStr(obj.planetTemplateId, 64) ?? undefined;
+  const rawDna =
+    obj.dnaPoints !== undefined ? obj.dnaPoints : obj.dnaLoot !== undefined ? obj.dnaLoot : undefined;
+  const rawXp = obj.xp !== undefined ? obj.xp : obj.xpGained !== undefined ? obj.xpGained : undefined;
+  const dnaPoints = rawDna !== undefined ? Math.round(clampNum(rawDna, 0, 0, 100000)) : undefined;
+  const xp = rawXp !== undefined ? Math.round(clampNum(rawXp, 0, 0, 100000)) : undefined;
+
   return {
-    mode: 'adventure',
+    mode,
     missionInstanceId: cleanStr(obj.missionInstanceId, `mis_${Date.now()}`, 64),
     returnUrl: sanitizeExternalHttpUrl(obj.returnUrl) ?? STAGE3_URL,
-    planetId: cleanStr(obj.planetId, 'planet_unknown', 64),
-    planetName: cleanStr(obj.planetName, 'Неизведанная планета', 48),
+    planetId: cleanStr(obj.planetId, mode === 'home_visit' ? 'home_planet' : 'planet_unknown', 64),
+    planetName: cleanStr(obj.planetName, mode === 'home_visit' ? 'Родная планета' : 'Неизведанная планета', 48),
+    ...(planetTemplateId ? { planetTemplateId } : {}),
     seed: Math.floor(clampNum(obj.seed, 1337, 1, 2147483640)),
     biome,
     gravity: Number(clampNum(obj.gravity, 1.0, 0.55, 1.35).toFixed(2)),
@@ -477,7 +501,140 @@ export function parseSpaceMissionPayload(rawInput: string): SpaceToAdventureMiss
     room: cleanOptionalStr(obj.room, 24),
     isHost: Boolean(obj.isHost),
     playerName: cleanOptionalStr(obj.playerName, 32),
+    ...(dnaPoints !== undefined ? { dnaPoints } : {}),
+    ...(xp !== undefined ? { xp } : {}),
+    ...(obj.homeSyncApplied ? { homeSyncApplied: true } : {}),
     isLocalDevTest: Boolean(obj.isLocalDevTest),
+  };
+}
+
+export interface HomeVisitSyncResult {
+  save: CreatureSaveData;
+  summary: {
+    survivingCount: number;
+    fallenCount: number;
+    addedDna: number;
+    addedXp: number;
+    leveledUp: boolean;
+  };
+}
+
+/**
+ * Carefully syncs orbital casualties and space loot into the existing Home Island save
+ * when `mode === 'home_visit'` arrives from Stage 3 — preserving city, eras, buildings, and resources!
+ */
+export function syncHomeSaveFromSpaceVisit(
+  homeSave: CreatureSaveData,
+  mission: SpaceToAdventureMission
+): HomeVisitSyncResult {
+  const prevRecruited = homeSave.squad.members.filter((m) => m.recruited);
+  const incomingIds = new Set(mission.squad.map((m) => m.id));
+
+  // Count how many previously recruited home warriors did not return from space
+  let fallenCount = 0;
+  for (const prev of prevRecruited) {
+    if (!incomingIds.has(prev.id)) {
+      fallenCount += 1;
+    }
+  }
+
+  // Keep unrecruited template slots untouched if present, and replace recruited warriors strictly with orbital survivors
+  const existingById = new Map(homeSave.squad.members.map((m) => [m.id, m]));
+  const updatedMembers: SquadMemberRecord[] = [];
+
+  for (const item of mission.squad) {
+    const prev = existingById.get(item.id);
+    updatedMembers.push({
+      id: item.id,
+      name: item.name,
+      role: item.role,
+      recruited: true,
+      level: Math.max(prev?.level ?? 1, item.level),
+      xp: prev?.xp ?? 0,
+      nextXp: prev?.nextXp ?? 80 + Math.max(1, item.level) * 35,
+      hp: Math.max(40, Math.round(item.maxHp)),
+      maxHp: Math.max(40, Math.round(item.maxHp)),
+      isCommander: Boolean(item.isCommander),
+      customColor: item.customColor ?? prev?.customColor,
+      upgradeTier: Math.max(prev?.upgradeTier ?? 0, item.upgradeTier ?? 0),
+      originFactionId: prev?.originFactionId,
+      vassalFactionId: prev?.vassalFactionId,
+      reviveTimer: 0,
+    });
+  }
+
+  // Preserve any unrecruited non-duplicate placeholder entries so home recruitment UI stays clean
+  for (const m of homeSave.squad.members) {
+    if (!m.recruited && !incomingIds.has(m.id)) {
+      updatedMembers.push({ ...m });
+    }
+  }
+
+  const addedDna = Math.max(0, Math.round(mission.dnaPoints ?? 0));
+  const addedXp = Math.max(0, Math.round(mission.xp ?? 0));
+  const xpOut =
+    addedXp > 0
+      ? awardPlayerXp(homeSave.progression, addedXp)
+      : { updated: homeSave.progression, leveledUp: false };
+
+  const nextSave: CreatureSaveData = {
+    ...homeSave,
+    dnaPoints: Math.max(0, Math.round(homeSave.dnaPoints + addedDna)),
+    progression: xpOut.updated,
+    squad: {
+      ...homeSave.squad,
+      members: updatedMembers,
+    },
+  };
+
+  return {
+    save: nextSave,
+    summary: {
+      survivingCount: mission.squad.length,
+      fallenCount,
+      addedDna,
+      addedXp,
+      leveledUp: xpOut.leveledUp,
+    },
+  };
+}
+
+/**
+ * Builds the `#result=` receipt when returning to Stage 3 orbit after resupplying on the Home Planet.
+ * Sends `status: 'home_resupply'`, refreshed hero snapshot, and updated squad so Stage 3 preserves galaxy progress!
+ */
+export function buildHomeResupplyResult(
+  save: CreatureSaveData,
+  mission: Pick<SpaceToAdventureMission, 'missionInstanceId' | 'planetId'>
+): AdventureToSpaceResult {
+  const appearance = normalizeAppearance(save.appearance, {
+    primaryColor: save.palette.primary,
+    secondaryColor: save.palette.secondary,
+    patternColor: save.palette.patternColor ?? save.palette.secondary,
+    pattern: save.appearance?.pattern ?? 'solid',
+  });
+
+  return {
+    missionInstanceId: mission.missionInstanceId,
+    planetId: mission.planetId || 'home_planet',
+    status: 'home_resupply',
+    xpGained: 0,
+    dnaLoot: 0,
+    creditsLoot: 0,
+    relics: [],
+    capturedCreatures: [],
+    planetConquered: false,
+    squadSurvivors: normalizeSquadExport(save.squad?.members ?? []),
+    hero: {
+      species: save.species,
+      diet: save.diet,
+      appearance,
+      heroLevel: Math.max(1, Math.round(save.progression?.level ?? 1)),
+      stats: { ...save.stats },
+      heroPartsSnapshot: (save.parts ?? []).map((p) => ({ ...p })),
+    },
+    dnaPoints: Math.max(0, Math.round(save.dnaPoints ?? 0)),
+    pearls: Math.max(0, Math.round(save.inventory?.pearls ?? 0)),
   };
 }
 
@@ -512,5 +669,18 @@ export function clearAdventureSession(): void {
     }
   } catch {
     // Ignore storage errors
+  }
+}
+
+/**
+ * Safely navigates the browser (or top-level window when not sandboxed) back to Stage 3 Space URL.
+ */
+export function navigateToSpaceUrl(url: string): void {
+  const safe = sanitizeExternalHttpUrl(url) ?? STAGE3_URL;
+  if (typeof window === 'undefined') return;
+  try {
+    window.location.href = safe;
+  } catch {
+    // Ignore sandboxed navigation errors
   }
 }

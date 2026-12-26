@@ -37,18 +37,20 @@ import { StartScreen } from './components/StartScreen';
 import type { CoopReconnectRestoreTarget } from './components/WorldScene';
 import {
   SpaceToAdventureMission,
+  buildAdventureResultUrl,
   buildCleanUrlAfterMissionHandoff,
+  buildHomeResupplyResult,
   clearAdventureSession,
   extractMissionFromUrl,
   loadAdventureSession,
+  navigateToSpaceUrl,
   parseSpaceMissionPayload,
   saveAdventureSession,
+  syncHomeSaveFromSpaceVisit,
 } from './core/spaceBridge';
 import { buildAdventureTempSave, createRandomTestMission } from './core/adventureMode';
-
-const AdventureScene = lazy(() =>
-  import('./components/AdventureScene').then((m) => ({ default: m.AdventureScene }))
-);
+import type { AdventurePlanetDefinition } from './adventures/planetTypes';
+import { loadAdventurePlanet } from './adventures/planetRegistry';
 const CoopLobbyModal = lazy(() =>
   import('./components/CoopLobbyModal').then((m) => ({ default: m.CoopLobbyModal }))
 );
@@ -75,29 +77,74 @@ type AppScreen = 'title' | 'editor' | 'world' | 'adventure';
 
 export default function App() {
   const boot = useMemo(() => {
-    // 0) CRITICAL: Check Stage 3 -> Stage 2 Adventure Mission (#mission= / ?mission= or sessionStorage)
-    // BEFORE loading regular campaign save or showing StartScreen, and NEVER touch localStorage!
+    // 0) CRITICAL: Check Stage 3 -> Stage 2 Mission (#mission= / ?mission= or sessionStorage)
+    // - mode === 'adventure': NEVER touch localStorage['evo_shore_pack_save_v1']!
+    // - mode === 'home_visit': load home planet save, sync orbital squad/DNA/XP once, and enter home world.
     const rawUrlMission = extractMissionFromUrl(window.location.search, window.location.hash);
     const parsedUrlMission = rawUrlMission ? parseSpaceMissionPayload(rawUrlMission) : null;
     if (parsedUrlMission) {
       saveAdventureSession(parsedUrlMission);
     }
-    const activeAdventureMission: SpaceToAdventureMission | null =
+    const activeSpaceMission: SpaceToAdventureMission | null =
       parsedUrlMission ?? loadAdventureSession();
 
-    if (activeAdventureMission) {
-      const adventureTempSave = buildAdventureTempSave(activeAdventureMission);
-      const advRoom = isValidMqttRoomCode(activeAdventureMission.room)
-        ? normalizeMqttRoomCode(activeAdventureMission.room)
+    if (activeSpaceMission && activeSpaceMission.mode === 'home_visit') {
+      const baseHomeSave = loadCreatureFromStorage() ?? createPresetSave('amphibian');
+      let syncedHomeSave = baseHomeSave;
+      let storedVisitMission = activeSpaceMission;
+      if (!activeSpaceMission.homeSyncApplied) {
+        syncedHomeSave = syncHomeSaveFromSpaceVisit(baseHomeSave, activeSpaceMission).save;
+        saveCreatureToStorage(syncedHomeSave);
+        storedVisitMission = { ...activeSpaceMission, homeSyncApplied: true };
+        saveAdventureSession(storedVisitMission);
+      }
+
+      const visitRoom = isValidMqttRoomCode(storedVisitMission.room)
+        ? normalizeMqttRoomCode(storedVisitMission.room)
+        : null;
+      const initialMqttCoop: MqttCoopSessionConfig | null = visitRoom
+        ? {
+            roomCode: visitRoom,
+            playerName: storedVisitMission.playerName ?? syncedHomeSave.species ?? 'Вожак',
+            preferHost: Boolean(storedVisitMission.isHost),
+          }
+        : null;
+
+      return {
+        autostart: false,
+        handoff: { dnaRaw: null, room: null, name: null, fromUrl: null, isHost: false },
+        importedFromUrl: null as CreatureSaveData | null,
+        initialTransferBanner: null as Stage1TransferSummary | null,
+        urlImportErrorRaw: null as string | null,
+        initialMqttCoop,
+        bootReconnectCp: null as CoopReconnectCheckpoint | null,
+        hadExplicitMqttUrl: Boolean(visitRoom),
+        restoredMqtt: false,
+        directUrlRoomCode: null as string | null,
+        urlRoomCode: null as string | null,
+        stage1BackUrl: null as string | null,
+        preferredPlayerName: storedVisitMission.playerName ?? syncedHomeSave.species,
+        adventureMission: null as SpaceToAdventureMission | null,
+        homeVisitMission: storedVisitMission,
+        homeVisitSave: syncedHomeSave,
+        adventureFromUrl: Boolean(parsedUrlMission),
+        adventureTempSave: null as CreatureSaveData | null,
+      };
+    }
+
+    if (activeSpaceMission) {
+      const adventureTempSave = buildAdventureTempSave(activeSpaceMission);
+      const advRoom = isValidMqttRoomCode(activeSpaceMission.room)
+        ? normalizeMqttRoomCode(activeSpaceMission.room)
         : null;
       const initialMqttCoop: MqttCoopSessionConfig | null = advRoom
         ? {
             roomCode: advRoom,
             playerName:
-              activeAdventureMission.playerName ??
-              activeAdventureMission.hero.species ??
+              activeSpaceMission.playerName ??
+              activeSpaceMission.hero.species ??
               'Вожак',
-            preferHost: Boolean(activeAdventureMission.isHost),
+            preferHost: Boolean(activeSpaceMission.isHost),
           }
         : null;
 
@@ -115,8 +162,10 @@ export default function App() {
         urlRoomCode: null as string | null,
         stage1BackUrl: null as string | null,
         preferredPlayerName:
-          activeAdventureMission.playerName ?? activeAdventureMission.hero.species,
-        adventureMission: activeAdventureMission,
+          activeSpaceMission.playerName ?? activeSpaceMission.hero.species,
+        adventureMission: activeSpaceMission,
+        homeVisitMission: null as SpaceToAdventureMission | null,
+        homeVisitSave: null as CreatureSaveData | null,
         adventureFromUrl: Boolean(parsedUrlMission),
         adventureTempSave,
       };
@@ -232,6 +281,8 @@ export default function App() {
       stage1BackUrl,
       preferredPlayerName,
       adventureMission: null as SpaceToAdventureMission | null,
+      homeVisitMission: null as SpaceToAdventureMission | null,
+      homeVisitSave: null as CreatureSaveData | null,
       adventureFromUrl: false,
       adventureTempSave: null as CreatureSaveData | null,
     };
@@ -359,12 +410,38 @@ export default function App() {
   const [adventureMission, setAdventureMission] = useState<SpaceToAdventureMission | null>(
     () => boot.adventureMission
   );
+  const [adventurePlanet, setAdventurePlanet] = useState<AdventurePlanetDefinition | null>(null);
+  const [homeVisitMission, setHomeVisitMission] = useState<SpaceToAdventureMission | null>(
+    () => boot.homeVisitMission
+  );
+
+  // Lazy-load the selected handcrafted planet module only when an adventure mission is active
+  useEffect(() => {
+    if (!adventureMission) {
+      setAdventurePlanet(null);
+      return;
+    }
+    let cancelled = false;
+    setAdventurePlanet(null);
+    loadAdventurePlanet(adventureMission).then((loaded) => {
+      if (!cancelled) setAdventurePlanet(loaded);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [adventureMission?.missionInstanceId, adventureMission?.planetTemplateId, adventureMission?.seed]);
+
+  const adventureTempSave = useMemo(
+    () => (adventureMission ? buildAdventureTempSave(adventureMission) : null),
+    [adventureMission]
+  );
 
   const [existingSave, setExistingSave] = useState<CreatureSaveData | null>(() =>
     loadCreatureFromStorage()
   );
 
   const [activeSave, setActiveSave] = useState<CreatureSaveData>(() => {
+    if (boot.homeVisitSave) return boot.homeVisitSave;
     if (boot.adventureTempSave) return boot.adventureTempSave;
     if (boot.importedFromUrl) return boot.importedFromUrl;
     if (boot.bootReconnectCp) return boot.bootReconnectCp.save;
@@ -382,6 +459,7 @@ export default function App() {
 
   const [screen, setScreen] = useState<AppScreen>(() => {
     if (boot.adventureMission) return 'adventure';
+    if (boot.homeVisitMission) return 'world';
     if (boot.autostart) return 'world';
     if (boot.importedFromUrl) return 'editor';
     if (boot.initialMqttCoop) return 'world';
@@ -391,16 +469,29 @@ export default function App() {
   const screenRef = useRef<AppScreen>(screen);
   screenRef.current = screen;
 
-  // Also handle live same-tab #mission= hash navigation from Stage 3 without touching localStorage
+  // Also handle live same-tab #mission= hash navigation from Stage 3 (both adventure & home_visit!)
   useEffect(() => {
     const onHashChange = () => {
       const rawUrlMission = extractMissionFromUrl(window.location.search, window.location.hash);
       if (!rawUrlMission) return;
       const parsed = parseSpaceMissionPayload(rawUrlMission);
       if (!parsed) return;
-      saveAdventureSession(parsed);
-      setAdventureMission(parsed);
-      setScreen('adventure');
+      if (parsed.mode === 'home_visit') {
+        const baseHome = loadCreatureFromStorage() ?? createPresetSave('amphibian');
+        const synced = syncHomeSaveFromSpaceVisit(baseHome, parsed).save;
+        saveCreatureToStorage(synced);
+        const stamped: SpaceToAdventureMission = { ...parsed, homeSyncApplied: true };
+        saveAdventureSession(stamped);
+        setAdventureMission(null);
+        setHomeVisitMission(stamped);
+        setActiveSave(synced);
+        setScreen('world');
+      } else {
+        saveAdventureSession(parsed);
+        setHomeVisitMission(null);
+        setAdventureMission(parsed);
+        setScreen('adventure');
+      }
       const cleanUrl = buildCleanUrlAfterMissionHandoff(
         window.location.pathname,
         window.location.search,
@@ -443,6 +534,7 @@ export default function App() {
   const [settlementPickerOpen, setSettlementPickerOpen] = useState<boolean>(() =>
     Boolean(
       !boot.adventureMission &&
+        !boot.homeVisitMission &&
         boot.initialMqttCoop &&
         !boot.importedFromUrl &&
         !boot.bootReconnectCp
@@ -868,10 +960,11 @@ export default function App() {
     setCoopSession(null);
   }, [mqttClient]);
 
-  // Dev Panel: launch a random planetary adventure mission without overwriting home-island localStorage
+  // Dev Panel: launch a handcrafted planetary adventure mission without overwriting home-island localStorage
   const handleDevTestAdventure = useCallback((currentSave: CreatureSaveData) => {
     const testMission = createRandomTestMission(currentSave);
     saveAdventureSession(testMission);
+    setHomeVisitMission(null);
     setAdventureMission(testMission);
     setScreen('adventure');
   }, []);
@@ -886,17 +979,44 @@ export default function App() {
     setScreen('world');
   }, []);
 
+  const handleReturnFromHomeVisit = useCallback(
+    (currentSave: CreatureSaveData) => {
+      saveCreatureToStorage(currentSave);
+      setActiveSave(currentSave);
+      if (!homeVisitMission) return;
+      const result = buildHomeResupplyResult(currentSave, homeVisitMission);
+      const url = buildAdventureResultUrl(homeVisitMission, result);
+      clearAdventureSession();
+      setHomeVisitMission(null);
+      navigateToSpaceUrl(url);
+    },
+    [homeVisitMission]
+  );
+
   return (
     <div className="w-screen h-dvh overflow-hidden bg-[#0e2629]">
       {screen === 'adventure' && adventureMission && (
-        <Suspense fallback={<ScreenLoadingFallback label="Высадка на планету…" />}>
-          <AdventureScene
-            mission={adventureMission}
-            mqttClient={mqttClient}
-            mqttStatus={mqttStatus}
-            onExitLocalDevTest={handleExitLocalDevTest}
-          />
-        </Suspense>
+        adventurePlanet && adventureTempSave ? (
+          <Suspense fallback={<ScreenLoadingFallback label="Высадка на планету…" />}>
+            <WorldScene
+              key={`adv_${adventureMission.missionInstanceId}_${adventurePlanet.id}`}
+              save={adventureTempSave}
+              coopSession={null}
+              mqttClient={mqttClient}
+              mqttStatus={mqttStatus}
+              onSyncSave={() => {}}
+              onOpenEditor={() => {}}
+              onBackToMenu={handleExitLocalDevTest}
+              onOpenCoopModal={() => {}}
+              onLeaveCoop={handleLeaveCoop}
+              adventureMission={adventureMission}
+              adventurePlanet={adventurePlanet}
+              onExitLocalDevTest={handleExitLocalDevTest}
+            />
+          </Suspense>
+        ) : (
+          <ScreenLoadingFallback label="Загрузка ландшафта планеты…" />
+        )
       )}
 
       {screen === 'title' && (
@@ -951,6 +1071,8 @@ export default function App() {
             onOpenCoopModal={() => setCoopModalOpen(true)}
             onLeaveCoop={handleLeaveCoop}
             onDevTestAdventure={handleDevTestAdventure}
+            homeVisitMission={homeVisitMission}
+            onReturnFromHomeVisit={homeVisitMission ? handleReturnFromHomeVisit : undefined}
           />
         </Suspense>
       )}

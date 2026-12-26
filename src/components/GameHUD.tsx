@@ -135,6 +135,8 @@ import {
 } from '../net/mqttRoom';
 import { MapMarkerEntity, WorldMapModal } from './WorldMapModal';
 import { HudActionIcon, HudActionIconKind, ResourceIcon, ResourceIconKind } from './GameIcons';
+import type { AdventureHudSnapshot } from '../three/adventureWorldLayer';
+import type { AdventureResultStatus } from '../core/spaceBridge';
 
 export interface CompassMarker {
   id: string;
@@ -440,6 +442,12 @@ interface GameHUDProps {
   onTouchRise?: (held: boolean) => void;
   graphicsSettings?: GraphicsSettings;
   onChangeGraphicsSettings?: (next: GraphicsSettings) => void;
+  adventureHud?: AdventureHudSnapshot | null;
+  isLocalDevAdventure?: boolean;
+  homeVisitActive?: boolean;
+  onEvacuateAdventure?: (status?: AdventureResultStatus) => void;
+  onExitLocalDevTest?: () => void;
+  onReturnFromHomeVisit?: () => void;
 }
 
 function formatClock(timeOfDay: number): string {
@@ -545,6 +553,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onTouchRise,
   graphicsSettings: externalGraphicsSettings,
   onChangeGraphicsSettings,
+  adventureHud = null,
+  isLocalDevAdventure = false,
+  homeVisitActive = false,
+  onEvacuateAdventure,
+  onExitLocalDevTest,
+  onReturnFromHomeVisit,
 }) => {
   const [devOpen, setDevOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
@@ -1068,6 +1082,92 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       )}
 
+      {/* PLANETARY ADVENTURE QUEST TRACKER, 3-PHASE SUPER-BOSS BAR & VICTORY BANNER */}
+      {adventureHud && gameState === 'playing' && !modalOpen && (
+        <div
+          data-testid="adventure-quest-hud"
+          className="fixed top-2.5 left-1/2 -translate-x-1/2 z-20 w-[330px] sm:w-[440px] space-y-1.5 pointer-events-none"
+        >
+          <div className="rounded-xl bg-[#071822]/94 border border-sky-400/45 px-3 py-2 shadow-2xl">
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="font-display font-extrabold text-sky-200 truncate">
+                {adventureHud.planetTitle}
+              </span>
+              <span className="shrink-0 font-mono-num text-[10px] font-bold text-amber-200">
+                {adventureHud.gravity.toFixed(2)}g · Ур.{adventureHud.difficulty}
+              </span>
+            </div>
+            <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px] text-slate-200">
+              <span className="truncate font-semibold">{adventureHud.objectiveLabel}</span>
+              <span className="shrink-0 font-mono-num text-[10px] text-sky-300">
+                {adventureHud.objectiveProgress}/{adventureHud.objectiveTarget} · До корабля: {Math.round(adventureHud.distToDropship)}м
+              </span>
+            </div>
+          </div>
+
+          {adventureHud.bossHud && (
+            <div
+              data-testid="adventure-boss-bar"
+              className={`rounded-xl bg-[#180a0d]/94 border px-3 py-2 shadow-2xl ${
+                adventureHud.bossHud.phase === 3
+                  ? 'border-rose-400/90'
+                  : adventureHud.bossHud.phase === 2
+                    ? 'border-amber-400/80'
+                    : 'border-rose-500/55'
+              }`}
+            >
+              <div className="flex items-center justify-between text-[11px] mb-1">
+                <span className="inline-flex items-center gap-1.5 font-display font-bold text-amber-200">
+                  <Skull className="w-3.5 h-3.5 text-rose-400" />
+                  {adventureHud.bossHud.name}
+                  <span className="rounded bg-amber-400 px-1.5 py-0.5 text-[9px] font-extrabold uppercase text-slate-950">
+                    ФАЗА {adventureHud.bossHud.phase}/3
+                  </span>
+                </span>
+                <span className="font-mono-num tabular-nums text-[10px] text-rose-200">
+                  {adventureHud.bossHud.hp} / {adventureHud.bossHud.maxHp}
+                </span>
+              </div>
+              <div className="h-2 w-full rounded-full bg-black/60 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-rose-500 transition-all duration-150"
+                  style={{
+                    width: `${Math.max(
+                      0,
+                      Math.min(100, (adventureHud.bossHud.hp / Math.max(1, adventureHud.bossHud.maxHp)) * 100)
+                    )}%`,
+                  }}
+                />
+              </div>
+              {adventureHud.bossHud.warning && (
+                <div className="mt-1.5 rounded-lg bg-rose-600/95 px-2.5 py-1 text-center text-[11px] font-extrabold text-white">
+                  {adventureHud.bossHud.warning}
+                </div>
+              )}
+            </div>
+          )}
+
+          {adventureHud.objectiveCompleted && onEvacuateAdventure && (
+            <div
+              data-testid="adventure-victory-banner"
+              className="pointer-events-auto rounded-xl bg-emerald-950/95 border border-emerald-400/75 px-3 py-2 shadow-2xl flex items-center justify-between gap-2"
+            >
+              <span className="text-[11px] font-extrabold text-emerald-200">
+                Миссия выполнена! Вернитесь к кораблю [E]
+              </span>
+              <button
+                type="button"
+                data-testid="adventure-instant-orbit-btn"
+                onClick={() => onEvacuateAdventure('victory')}
+                className="rounded-lg bg-emerald-400 hover:bg-emerald-300 px-2.5 py-1 text-[11px] font-extrabold text-slate-950 cursor-pointer shrink-0"
+              >
+                На орбиту сейчас
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* ACTIVE BOSS HEALTH BAR & DODGEABLE TELEGRAPH WARNING */}
       {hud.activeBoss && !hud.isRespawning && gameState === 'playing' && !modalOpen && (
         <div
@@ -1468,8 +1568,45 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         data-testid="hud-top-right-bar"
         className="pointer-events-auto fixed top-2.5 right-2.5 sm:top-3 sm:right-3 z-20 flex items-center gap-0.5 sm:gap-1 flex-wrap justify-end max-w-[calc(100vw-164px)] sm:max-w-none"
       >
+        {/* Home Planet Visit: compact return-to-orbit action */}
+        {homeVisitActive && onReturnFromHomeVisit && (
+          <button
+            type="button"
+            data-testid="home-visit-orbit-btn"
+            onClick={onReturnFromHomeVisit}
+            className="flex items-center gap-1.5 rounded-xl bg-sky-400 hover:bg-sky-300 border border-white/40 px-2.5 py-1.5 text-[11px] font-extrabold text-slate-950 shadow-lg cursor-pointer transition"
+          >
+            <Rocket className="w-3.5 h-3.5 shrink-0" />
+            <span>Вернуться на орбиту (Этап 3)</span>
+          </button>
+        )}
+
+        {/* Planetary Adventure: quick orbital evacuation */}
+        {adventureHud && onEvacuateAdventure && (
+          <button
+            type="button"
+            data-testid="adventure-evac-btn"
+            onClick={() => onEvacuateAdventure(adventureHud.objectiveCompleted ? 'victory' : 'evacuated')}
+            className="flex items-center gap-1 rounded-xl bg-sky-950/92 hover:bg-sky-900 border border-sky-400/60 px-2.5 py-1.5 text-[11px] font-extrabold text-sky-100 shadow-lg cursor-pointer transition"
+          >
+            <Rocket className="w-3.5 h-3.5 shrink-0 text-sky-300" />
+            <span>{adventureHud.objectiveCompleted ? 'На орбиту (Победа)' : 'Эвакуация'}</span>
+          </button>
+        )}
+
+        {adventureHud && isLocalDevAdventure && onExitLocalDevTest && (
+          <button
+            type="button"
+            data-testid="adventure-dev-exit-btn"
+            onClick={onExitLocalDevTest}
+            className="rounded-xl bg-amber-500/20 hover:bg-amber-500/35 border border-amber-300/50 px-2 py-1.5 text-[11px] font-bold text-amber-100 shadow-lg cursor-pointer transition"
+          >
+            Домой (Тест)
+          </button>
+        )}
+
         {/* Compact DNA chip -> Click to expand Time, Biome, Era, Vision & Resources */}
-        {!focusMode && (
+        {!focusMode && !adventureHud && (
           <button
             type="button"
             data-testid="hud-details-toggle"
@@ -1488,7 +1625,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         )}
 
         {/* Co-op Micro-Chip (when in a room) OR Compact Co-op Icon (when solo) */}
-        {!focusMode && hud.coopRoom ? (
+        {!focusMode && !adventureHud && hud.coopRoom ? (
           <button
             type="button"
             data-testid="coop-hud-pill"
@@ -1513,7 +1650,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             <span className="font-mono-num">{hud.coopRoom.playerCount}</span>
           </button>
         ) : (
-          !focusMode && (
+          !focusMode && !adventureHud && (
             <button
               type="button"
               data-testid="hud-open-coop-btn"
@@ -1528,7 +1665,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         )}
 
         {/* Map Icon Button (M) */}
-        {!focusMode && (
+        {!focusMode && !adventureHud && (
           <button
             type="button"
             data-testid="map-toggle-btn"
@@ -2160,15 +2297,15 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       )}
 
-      {hud.nearSpaceport && hud.eraIndex === 6 && !modalOpen && onLaunchToStage3 && (
+      {!adventureHud && hud.nearSpaceport && hud.eraIndex === 6 && !modalOpen && (onReturnFromHomeVisit || onLaunchToStage3) && (
         <button
           type="button"
           data-testid="spaceport-launch-btn"
-          onClick={onLaunchToStage3}
+          onClick={homeVisitActive && onReturnFromHomeVisit ? onReturnFromHomeVisit : onLaunchToStage3}
           className="pointer-events-auto fixed bottom-[126px] left-1/2 -translate-x-1/2 rounded-xl bg-sky-400 hover:bg-sky-300 px-4 py-2 text-xs font-extrabold text-slate-950 shadow-2xl cursor-pointer inline-flex items-center gap-2 border border-white/40"
         >
           <Rocket className="w-4 h-4" />
-          <span>Взлететь в космос (Этап 3)</span>
+          <span>{homeVisitActive ? 'Вернуться на орбиту (Этап 3)' : 'Взлететь в космос (Этап 3)'}</span>
         </button>
       )}
 
@@ -2972,25 +3109,27 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     </div>
                   )}
 
-                  {hud.eraIndex === 6 && onLaunchToStage3 && (
+                  {hud.eraIndex === 6 && (onReturnFromHomeVisit || onLaunchToStage3) && (
                     <div className="rounded-xl bg-sky-950/80 border border-sky-400/55 p-3 flex flex-wrap items-center justify-between gap-2.5">
                       <div className="min-w-0">
                         <div className="text-xs font-extrabold text-sky-200 flex items-center gap-1.5">
                           <Rocket className="w-4 h-4 text-sky-300 shrink-0" />
-                          <span>Космодром готов к запуску</span>
+                          <span>{homeVisitActive ? 'Орбитальный челнок готов' : 'Космодром готов к запуску'}</span>
                         </div>
                         <div className="text-[11px] text-slate-300 mt-0.5">
-                          Перенесите ваш вид, характеристики и отряд на орбиту в Этап 3 «Космос».
+                          {homeVisitActive
+                            ? 'Сохраните родную планету и вернитесь с обновлённым отрядом на орбиту.'
+                            : 'Перенесите ваш вид, характеристики и отряд на орбиту в Этап 3 «Космос».'}
                         </div>
                       </div>
                       <button
                         type="button"
                         data-testid="camp-launch-space-btn"
-                        onClick={onLaunchToStage3}
+                        onClick={homeVisitActive && onReturnFromHomeVisit ? onReturnFromHomeVisit : onLaunchToStage3}
                         className="rounded-xl bg-sky-400 hover:bg-sky-300 px-3.5 py-2 text-xs font-extrabold text-slate-950 shadow-lg cursor-pointer inline-flex items-center gap-1.5 shrink-0"
                       >
                         <Rocket className="w-3.5 h-3.5" />
-                        <span>Взлететь в космос (Этап 3)</span>
+                        <span>{homeVisitActive ? 'Вернуться на орбиту (Этап 3)' : 'Взлететь в космос (Этап 3)'}</span>
                       </button>
                     </div>
                   )}

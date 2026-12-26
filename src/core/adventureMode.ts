@@ -849,48 +849,88 @@ export function buildAdventureResultPayload(
 
 let devMissionCycleCounter = 0;
 
+const DEV_PLANET_PRESETS: Array<{
+  planetTemplateId: string;
+  planetName: string;
+  biome: AdventureBiome;
+  questType: AdventureQuestType;
+  gravity: number;
+  skyColor: string;
+}> = [
+  {
+    planetTemplateId: 'p06_sky_islands_wings',
+    planetName: 'Аэрис VIII',
+    biome: 'lush',
+    questType: 'labyrinth',
+    gravity: 0.62,
+    skyColor: '#4cc3e0',
+  },
+  {
+    planetTemplateId: 'p01_lava_labyrinth',
+    planetName: 'Пирокс IX',
+    biome: 'volcanic',
+    questType: 'labyrinth',
+    gravity: 1.18,
+    skyColor: '#4c1d18',
+  },
+  {
+    planetTemplateId: 'p02_ice_boss_arena',
+    planetName: 'Глациус VII',
+    biome: 'ice',
+    questType: 'super_boss',
+    gravity: 0.86,
+    skyColor: '#7cb9db',
+  },
+  {
+    planetTemplateId: 'p03_crystal_ruins_puzzle',
+    planetName: 'Этерия V',
+    biome: 'crystal',
+    questType: 'puzzle_ruins',
+    gravity: 0.72,
+    skyColor: '#3b2d6b',
+  },
+  {
+    planetTemplateId: 'p04_toxic_fortress',
+    planetName: 'Миазма VI',
+    biome: 'toxic',
+    questType: 'base_assault',
+    gravity: 1.04,
+    skyColor: '#486636',
+  },
+  {
+    planetTemplateId: 'p05_desert_safari',
+    planetName: 'Солярис II',
+    biome: 'desert',
+    questType: 'safari_capture',
+    gravity: 1.12,
+    skyColor: '#d99a5b',
+  },
+];
+
 /**
- * Creates a deterministic or cycling test mission for Dev Panel "Тест высадки (случайный квест)".
+ * Creates a cycling test mission across all 6 handcrafted planets for Dev Panel "Тест высадки (случайный квест)".
  */
 export function createRandomTestMission(
   save: CreatureSaveData,
   opts?: {
     questType?: AdventureQuestType;
     biome?: AdventureBiome;
+    planetTemplateId?: string;
     seed?: number;
     returnUrl?: string;
   }
 ): SpaceToAdventureMission {
-  const quests: AdventureQuestType[] = [
-    'labyrinth',
-    'super_boss',
-    'puzzle_ruins',
-    'base_assault',
-    'safari_capture',
-  ];
-  const biomes: AdventureBiome[] = ['lush', 'volcanic', 'ice', 'desert', 'toxic', 'crystal'];
-
   const idx = devMissionCycleCounter++;
-  const questType = opts?.questType ?? quests[idx % quests.length];
-  const biome = opts?.biome ?? biomes[(idx + Math.floor(Math.random() * biomes.length)) % biomes.length];
+  const matchedPreset = opts?.planetTemplateId
+    ? DEV_PLANET_PRESETS.find((p) => p.planetTemplateId === opts.planetTemplateId)
+    : opts?.questType
+      ? DEV_PLANET_PRESETS.find((p) => p.questType === opts.questType)
+      : undefined;
+  const preset = matchedPreset ?? DEV_PLANET_PRESETS[idx % DEV_PLANET_PRESETS.length];
+  const questType = opts?.questType ?? preset.questType;
+  const biome = opts?.biome ?? preset.biome;
+  const planetTemplateId = opts?.planetTemplateId ?? preset.planetTemplateId;
   const seed = opts?.seed ?? (10000 + Math.floor(Math.random() * 89999));
-  const biomeCfg = ADVENTURE_BIOME_CONFIGS[biome];
-  const planetNames: Record<AdventureBiome, string> = {
-    lush: 'Вердана IV',
-    volcanic: 'Пирокс IX',
-    ice: 'Глациус VII',
-    desert: 'Солярис II',
-    toxic: 'Миазма VI',
-    crystal: 'Этерия V',
-  };
-  const gravities: Record<AdventureBiome, number> = {
-    lush: 0.96,
-    volcanic: 1.24,
-    ice: 0.78,
-    desert: 1.12,
-    toxic: 0.88,
-    crystal: 0.64,
-  };
 
   const recruitedSquad: Stage2SquadExportItem[] = save.squad.members
     .filter((m) => m.recruited)
@@ -905,7 +945,6 @@ export function createRandomTestMission(
       upgradeTier: m.upgradeTier ?? 0,
     }));
 
-  // If the player hasn't recruited anyone yet during a quick Dev Test, include a sample Commander + 2 warriors so squad features are immediately testable!
   const finalSquad: Stage2SquadExportItem[] =
     recruitedSquad.length > 0
       ? recruitedSquad
@@ -936,11 +975,12 @@ export function createRandomTestMission(
     missionInstanceId: `dev_mis_${Date.now()}_${idx}`,
     returnUrl: opts?.returnUrl ?? STAGE3_URL,
     planetId: `planet_${biome}_${seed % 999}`,
-    planetName: planetNames[biome],
+    planetName: preset.planetName,
+    planetTemplateId,
     seed,
     biome,
-    gravity: gravities[biome],
-    skyColor: biomeCfg.defaultSkyHex,
+    gravity: preset.gravity,
+    skyColor: preset.skyColor,
     questType,
     difficulty: Math.max(1, Math.min(5, Math.ceil((save.progression.level || 1) / 3) + 1)),
     hero: {
