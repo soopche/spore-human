@@ -306,6 +306,10 @@ export function generateAdventureLabyrinth(
 
   // Place 12-18 enemies: 1 Vault Mini-Boss (5x HP scaled!) + 3 Elite Key Guards + 11 Corridor Patrols/Shooters = 15 enemies!
   const enemies: LabyrinthEnemySpec[] = [];
+  const miniBossHp = Math.round(
+    (1750 + (Math.min(5, diff) - 1) * 610 + Math.max(0, diff - 5) * 420) *
+      (1 + Math.min(0.08, Math.max(0, lvl - 1) * 0.005))
+  );
   enemies.push({
     id: 'lab_vault_miniboss',
     name: 'Хранитель Хранилища (Мини-Босс)',
@@ -317,8 +321,8 @@ export function generateAdventureLabyrinth(
     hasShield: true,
     isEliteKeyGuard: false,
     isVaultMiniBoss: true,
-    hp: Math.round(620 * 5 * scaleMult),
-    damage: Math.round(28 * Math.min(2.2, scaleMult)),
+    hp: miniBossHp,
+    damage: Math.round(24 * Math.min(2.0, 0.85 + (diff - 1) * 0.14)),
     scale: 1.95,
   });
 

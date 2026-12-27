@@ -1,13 +1,13 @@
 import { AdventurePlanetDefinition, AdventurePropSpec } from '../planetTypes';
 
 const iceProps: AdventurePropSpec[] = [];
-for (let i = 0; i < 38; i++) {
-  const a = (i / 38) * Math.PI * 2;
-  const r = 57 + (i % 3) * 3.8;
+for (let i = 0; i < 42; i++) {
+  const a = (i / 42) * Math.PI * 2;
+  const r = 68 + (i % 3) * 4.2;
   iceProps.push({
     x: Math.cos(a) * r,
     z: Math.sin(a) * r,
-    scale: 1.5 + (i % 4) * 0.45,
+    scale: 1.6 + (i % 4) * 0.45,
     rotY: (i * 0.91) % (Math.PI * 2),
     kind: i % 2 === 0 ? 'crystal' : 'boulder',
   });
@@ -31,31 +31,38 @@ export const PLANET_ICE_BOSS_ARENA: AdventurePlanetDefinition = {
   hemiGroundHex: '#3c5973',
   relicName: 'Крио-Сердце Ледника',
   title: 'Ледяная арена Супер-Босса',
-  shortGoal: 'Победите Крио-Титана в 3 фазах',
+  shortGoal: 'Победите Супер-Босса планеты',
   description:
-    'Ледяной амфитеатр с укрытиями и возвышениями для стрелков. Уклоняйтесь от ударных волн прыжком или полётом и одолейте гигантского Стража Ледника.',
-  arenaRadius: 64,
-  dropshipPos: { x: -10, z: 39 },
-  playerSpawn: { x: 0, z: 30, yaw: Math.PI },
+    'Широкий ледяной амфитеатр с крио-гейзерами, колоннами-укрытиями и возвышениями для стрелков. Число фаз и запас здоровья босса растут от сложности планеты (1 фаза на 1-й сложности, до 3 фаз на максимальной).',
+  mechanicsTag: '1–3 фазы · Крио-гейзеры · 4 архетипа босса',
+  arenaRadius: 76,
+  dropshipPos: { x: -12, z: 48 },
+  playerSpawn: { x: 0, z: 38, yaw: Math.PI },
   relicPos: null,
   flagPos: null,
   platforms: [
-    // 3 tactical raised glacial ledges overlooking the boss crater for archers & winged heroes
-    { id: 'ice_ledge_w', x: -29, z: -2, topY: 2.6, thickness: 2.6, shape: 'circle', radius: 5.2, color: '#9ec8e0', rimColor: '#38bdf8' },
-    { id: 'ice_ledge_e', x: 29, z: -2, topY: 2.6, thickness: 2.6, shape: 'circle', radius: 5.2, color: '#9ec8e0', rimColor: '#38bdf8' },
-    { id: 'ice_ledge_n', x: 0, z: -38, topY: 3.1, thickness: 3.1, shape: 'circle', radius: 5.5, color: '#9ec8e0', rimColor: '#7dd3fc' },
+    // 4 tactical raised glacial ledges overlooking the boss crater for archers & winged heroes
+    { id: 'ice_ledge_w', x: -34, z: 2, topY: 2.6, thickness: 2.6, shape: 'circle', radius: 5.5, color: '#9ec8e0', rimColor: '#38bdf8' },
+    { id: 'ice_ledge_e', x: 34, z: 2, topY: 2.6, thickness: 2.6, shape: 'circle', radius: 5.5, color: '#9ec8e0', rimColor: '#38bdf8' },
+    { id: 'ice_ledge_nw', x: -24, z: -34, topY: 3.1, thickness: 3.1, shape: 'circle', radius: 5.2, color: '#9ec8e0', rimColor: '#7dd3fc' },
+    { id: 'ice_ledge_ne', x: 24, z: -34, topY: 3.1, thickness: 3.1, shape: 'circle', radius: 5.2, color: '#9ec8e0', rimColor: '#7dd3fc' },
   ],
   walls: [
     // 6 glacial monolith pillars arranged around the central boss arena for line-of-sight cover
-    { id: 'ice_pil_1', x: 21, z: 2, width: 3.4, depth: 3.4, height: 4.8 },
-    { id: 'ice_pil_2', x: -21, z: 2, width: 3.4, depth: 3.4, height: 4.8 },
-    { id: 'ice_pil_3', x: 18, z: -22, width: 3.4, depth: 3.4, height: 5.0 },
-    { id: 'ice_pil_4', x: -18, z: -22, width: 3.4, depth: 3.4, height: 5.0 },
-    { id: 'ice_pil_5', x: 0, z: -30, width: 4.2, depth: 3.0, height: 4.5 },
-    { id: 'ice_pil_6', x: 0, z: 12, width: 3.8, depth: 2.8, height: 4.2 },
+    { id: 'ice_pil_1', x: 23, z: 4, width: 3.5, depth: 3.5, height: 5.0 },
+    { id: 'ice_pil_2', x: -23, z: 4, width: 3.5, depth: 3.5, height: 5.0 },
+    { id: 'ice_pil_3', x: 20, z: -23, width: 3.5, depth: 3.5, height: 5.2 },
+    { id: 'ice_pil_4', x: -20, z: -23, width: 3.5, depth: 3.5, height: 5.2 },
+    { id: 'ice_pil_5', x: 0, z: -35, width: 4.4, depth: 3.0, height: 4.6 },
+    { id: 'ice_pil_6', x: 0, z: 16, width: 4.0, depth: 2.8, height: 4.4 },
   ],
   keys: [],
-  traps: [],
+  traps: [
+    // 3 Cryo-Geyser thermal frost vents pulsing periodically around the battle ring
+    { id: 'cryo_geyser_w', x: -16, z: -8, radius: 3.1, cycleSec: 4.6, phaseOffset: 0.4 },
+    { id: 'cryo_geyser_e', x: 16, z: -8, radius: 3.1, cycleSec: 4.6, phaseOffset: 2.0 },
+    { id: 'cryo_geyser_n', x: 0, z: -24, radius: 3.2, cycleSec: 4.8, phaseOffset: 3.4 },
+  ],
   puzzlePlates: [],
   turrets: [],
   enemies: [],
@@ -78,10 +85,10 @@ export const PLANET_ICE_BOSS_ARENA: AdventurePlanetDefinition = {
   },
   props: [
     ...iceProps,
-    { x: -34, z: 20, scale: 1.4, rotY: 0.7, kind: 'crystal' },
-    { x: 34, z: 18, scale: 1.3, rotY: 1.9, kind: 'crystal' },
-    { x: -36, z: -26, scale: 1.6, rotY: 2.6, kind: 'crystal' },
-    { x: 36, z: -24, scale: 1.5, rotY: 0.3, kind: 'crystal' },
+    { x: -42, z: 24, scale: 1.5, rotY: 0.7, kind: 'crystal' },
+    { x: 42, z: 22, scale: 1.4, rotY: 1.9, kind: 'crystal' },
+    { x: -44, z: -28, scale: 1.7, rotY: 2.6, kind: 'crystal' },
+    { x: 44, z: -26, scale: 1.6, rotY: 0.3, kind: 'crystal' },
   ],
 };
 

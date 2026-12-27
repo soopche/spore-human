@@ -61,6 +61,7 @@ export interface AdventureHudSnapshot {
   planetName: string;
   planetTitle: string;
   biomeLabel: string;
+  mechanicsTag?: string;
   gravity: number;
   difficulty: number;
   isSkyWorld: boolean;
@@ -84,6 +85,7 @@ export interface AdventureHudSnapshot {
     hp: number;
     maxHp: number;
     phase: 1 | 2 | 3;
+    maxPhases: 1 | 2 | 3;
     meleeShieldActive: boolean;
     warning: string | null;
   } | null;
@@ -108,7 +110,7 @@ export interface AdventureAllyTargetRef {
 
 export interface AdventureHostileTarget {
   id: string;
-  kind: 'enemy' | 'turret' | 'boss';
+  kind: 'enemy' | 'turret' | 'boss' | 'generator';
   x: number;
   y: number;
   z: number;
@@ -276,6 +278,7 @@ export interface AdventureWorldLayer {
   effectivePlayerSpawn: { x: number; y: number; z: number; yaw: number };
   flyCeilingY: number | null;
   getGroundHeightAt: (x: number, z: number, refY?: number) => number;
+  sampleUpdraftBoost: (pos: THREE.Vector3) => number;
   resolveWallCollision: (
     x: number,
     z: number,
@@ -404,7 +407,8 @@ export function createAdventureWorldLayer(
     group.add(groundMesh);
 
     if (!isComplexLabyrinth) {
-      const pathGeo = new THREE.PlaneGeometry(6.4, 46);
+      const pathLen = Math.max(40, Math.min(72, effectivePlayerSpawn.z + 10));
+      const pathGeo = new THREE.PlaneGeometry(7.2, pathLen);
       const pathMat = new THREE.MeshStandardMaterial({
         color: planet.groundAltHex,
         roughness: 0.85,
@@ -415,7 +419,7 @@ export function createAdventureWorldLayer(
       extraMats.push(pathMat);
       const pathMesh = new THREE.Mesh(pathGeo, pathMat);
       pathMesh.rotation.x = -Math.PI / 2;
-      pathMesh.position.set(0, 0.03, 18);
+      pathMesh.position.set(0, 0.03, effectivePlayerSpawn.z - pathLen * 0.42);
       pathMesh.receiveShadow = true;
       group.add(pathMesh);
     }
@@ -542,15 +546,16 @@ export function createAdventureWorldLayer(
 
   const walls: WallRuntime[] = [];
 
-  // Instanced Biome Landmarks + Tactical Cover Pillars on non-sky, non-labyrinth arenas
-  if (!planet.isSkyWorld && !isComplexLabyrinth) {
+  // Instanced Biome Landmarks + Tactical Cover Pillars on non-sky, non-labyrinth, non-fortress arenas
+  if (!planet.isSkyWorld && !isComplexLabyrinth && planet.questType !== 'base_assault') {
+    const scaleSpan = Math.max(1, effectiveArenaRadius / 68);
     const coverSpots: Array<{ x: number; z: number; h: number; r: number }> = [
-      { x: -16, z: 12, h: 5.4, r: 2.1 },
-      { x: 16, z: 12, h: 5.4, r: 2.1 },
-      { x: -21, z: -8, h: 6.2, r: 2.3 },
-      { x: 21, z: -8, h: 6.2, r: 2.3 },
-      { x: -13, z: -24, h: 5.8, r: 2.1 },
-      { x: 13, z: -24, h: 5.8, r: 2.1 },
+      { x: -16 * scaleSpan, z: 12 * scaleSpan, h: 5.4, r: 2.1 },
+      { x: 16 * scaleSpan, z: 12 * scaleSpan, h: 5.4, r: 2.1 },
+      { x: -21 * scaleSpan, z: -8 * scaleSpan, h: 6.2, r: 2.3 },
+      { x: 21 * scaleSpan, z: -8 * scaleSpan, h: 6.2, r: 2.3 },
+      { x: -13 * scaleSpan, z: -24 * scaleSpan, h: 5.8, r: 2.1 },
+      { x: 13 * scaleSpan, z: -24 * scaleSpan, h: 5.8, r: 2.1 },
     ];
     const pillarGeo = new THREE.CylinderGeometry(1.0, 1.24, 1.0, 7);
     const pillarMat = new THREE.MeshStandardMaterial({
@@ -1048,6 +1053,178 @@ export function createAdventureWorldLayer(
     group.add(flagRig.root);
   }
 
+  // 10b) Base Assault Shield Generators + Citadel Barrier Dome
+  interface ShieldGeneratorRuntime {
+    id: string;
+    name: string;
+    x: number;
+    y: number;
+    z: number;
+    hp: number;
+    maxHp: number;
+    destroyed: boolean;
+    root: THREE.Group;
+    crystalMesh: THREE.Mesh;
+    ringMesh: THREE.Mesh;
+    beamMesh: THREE.Mesh | null;
+  }
+  const shieldGenerators: ShieldGeneratorRuntime[] = [];
+  let citadelBarrierMesh: THREE.Mesh | null = null;
+
+  if (planet.shieldGenerators && planet.shieldGenerators.length > 0) {
+    const genPedGeo = new THREE.CylinderGeometry(1.75, 2.25, 1.4, 8);
+    const genCoreGeo = new THREE.OctahedronGeometry(1.18, 0);
+    const genRingGeo = new THREE.TorusGeometry(2.15, 0.14, 8, 24);
+    const genPedMat = new THREE.MeshStandardMaterial({
+      color: '#1e293b',
+      metalness: 0.65,
+      roughness: 0.35,
+    });
+    const genCoreMat = new THREE.MeshStandardMaterial({
+      color: '#38bdf8',
+      emissive: '#0ea5e9',
+      emissiveIntensity: 1.5,
+      roughness: 0.2,
+      metalness: 0.3,
+    });
+    const genRingMat = new THREE.MeshStandardMaterial({
+      color: '#a3e635',
+      emissive: '#65a30d',
+      emissiveIntensity: 1.1,
+      roughness: 0.25,
+    });
+    const genBeamMat = new THREE.MeshBasicMaterial({
+      color: '#38bdf8',
+      transparent: true,
+      opacity: 0.42,
+    });
+    extraGeos.push(genPedGeo, genCoreGeo, genRingGeo);
+    extraMats.push(genPedMat, genCoreMat, genRingMat, genBeamMat);
+
+    for (const gs of planet.shieldGenerators) {
+      const root = new THREE.Group();
+      const gy = gs.y ?? 0;
+      root.position.set(gs.x, gy, gs.z);
+
+      const ped = new THREE.Mesh(genPedGeo, genPedMat);
+      ped.position.y = 0.7;
+      ped.castShadow = !isSoftwareGl;
+      ped.receiveShadow = true;
+      root.add(ped);
+
+      const crystalMesh = new THREE.Mesh(genCoreGeo, genCoreMat);
+      crystalMesh.position.y = 2.7;
+      root.add(crystalMesh);
+
+      const ringMesh = new THREE.Mesh(genRingGeo, genRingMat);
+      ringMesh.rotation.x = Math.PI / 2;
+      ringMesh.position.y = 2.7;
+      root.add(ringMesh);
+
+      let beamMesh: THREE.Mesh | null = null;
+      if (planet.flagPos) {
+        const fx = planet.flagPos.x;
+        const fy = (planet.flagPos.y ?? 0) + 4.5;
+        const fz = planet.flagPos.z;
+        const dx = fx - gs.x;
+        const dy = fy - (gy + 2.7);
+        const dz = fz - gs.z;
+        const len = Math.hypot(dx, dy, dz);
+        const beamGeo = new THREE.CylinderGeometry(0.14, 0.14, len, 6);
+        extraGeos.push(beamGeo);
+        beamMesh = new THREE.Mesh(beamGeo, genBeamMat);
+        beamMesh.position.set((gs.x + fx) * 0.5, (gy + 2.7 + fy) * 0.5, (gs.z + fz) * 0.5);
+        beamMesh.quaternion.setFromUnitVectors(
+          new THREE.Vector3(0, 1, 0),
+          new THREE.Vector3(dx, dy, dz).normalize()
+        );
+        group.add(beamMesh);
+      }
+
+      group.add(root);
+      const scaledHp = Math.round(gs.hp * (1 + (diff - 1) * 0.25));
+      shieldGenerators.push({
+        id: gs.id,
+        name: gs.name,
+        x: gs.x,
+        y: gy,
+        z: gs.z,
+        hp: scaledHp,
+        maxHp: scaledHp,
+        destroyed: false,
+        root,
+        crystalMesh,
+        ringMesh,
+        beamMesh,
+      });
+    }
+
+    if (planet.flagPos) {
+      const domeGeo = new THREE.SphereGeometry(9.5, 22, 14, 0, Math.PI * 2, 0, Math.PI * 0.55);
+      const domeMat = new THREE.MeshBasicMaterial({
+        color: '#38bdf8',
+        transparent: true,
+        opacity: 0.22,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      extraGeos.push(domeGeo);
+      extraMats.push(domeMat);
+      citadelBarrierMesh = new THREE.Mesh(domeGeo, domeMat);
+      citadelBarrierMesh.position.set(planet.flagPos.x, planet.flagPos.y ?? 0, planet.flagPos.z);
+      group.add(citadelBarrierMesh);
+    }
+  }
+
+  // 10c) Sky Islands Thermal Updraft Wind Columns
+  interface UpdraftRuntime {
+    id: string;
+    x: number;
+    y: number;
+    z: number;
+    radius: number;
+    height: number;
+    liftVelocity: number;
+    rings: THREE.Mesh[];
+  }
+  const updrafts: UpdraftRuntime[] = [];
+  if (planet.updrafts && planet.updrafts.length > 0) {
+    const updraftRingGeo = new THREE.TorusGeometry(1.0, 0.09, 8, 24);
+    const updraftColGeo = new THREE.CylinderGeometry(1.0, 1.0, 1.0, 14, 1, true);
+    const updraftRingMat = new THREE.MeshBasicMaterial({
+      color: '#67e8f9',
+      transparent: true,
+      opacity: 0.68,
+    });
+    const updraftColMat = new THREE.MeshBasicMaterial({
+      color: '#34d399',
+      transparent: true,
+      opacity: 0.14,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    extraGeos.push(updraftRingGeo, updraftColGeo);
+    extraMats.push(updraftRingMat, updraftColMat);
+
+    for (const u of planet.updrafts) {
+      const colMesh = new THREE.Mesh(updraftColGeo, updraftColMat);
+      colMesh.position.set(u.x, u.y + u.height * 0.5, u.z);
+      colMesh.scale.set(u.radius * 0.85, u.height, u.radius * 0.85);
+      group.add(colMesh);
+
+      const rings: THREE.Mesh[] = [];
+      for (let rIdx = 0; rIdx < 3; rIdx++) {
+        const rm = new THREE.Mesh(updraftRingGeo, updraftRingMat);
+        rm.rotation.x = Math.PI / 2;
+        rm.position.set(u.x, u.y + (rIdx / 3) * u.height, u.z);
+        rm.scale.setScalar(u.radius * 0.9);
+        group.add(rm);
+        rings.push(rm);
+      }
+      updrafts.push({ ...u, rings });
+    }
+  }
+
   // 11) Enhanced Multi-Phase Adventure Super-Boss (HP x5, 4 Archetypes, Fair Telegraphs, Stuns, Acid Puddles)
   let advBoss: AdventureBossRuntime | null = null;
   let bossRig: BossRig | null = null;
@@ -1316,24 +1493,37 @@ export function createAdventureWorldLayer(
     }
   } else {
     for (const e of planet.enemies) {
-      // Multiply Base Assault Commander HP by 5x!
-      const isBossGrade = Boolean(e.isCommander);
-      const hpMult = isBossGrade ? 5 * diffMult * (1 + Math.max(0, heroLevel - 1) * 0.04) : diffMult;
+      const isCmd = Boolean(e.isCommander);
+      const isElite = Boolean(e.isElite);
+      const hpScaled = isCmd
+        ? Math.round(
+            e.hp *
+              (1 + (diff - 1) * 0.34) *
+              (1 + Math.min(0.08, Math.max(0, heroLevel - 1) * 0.005))
+          )
+        : Math.round(e.hp * diffMult);
       spawnEnemyRuntime({
         id: e.id,
         name: e.name,
         x: e.x,
         y: e.y ?? 0,
         z: e.z,
-        hp: Math.round(e.hp * hpMult),
-        damage: Math.round(e.damage * (1 + (diff - 1) * 0.14)),
-        speed: e.isFlying ? 6.2 : e.isCommander ? 5.2 : 5.8,
-        scale: e.isCommander ? Math.max(1.85, e.scale) : e.scale,
-        isCommander: Boolean(e.isCommander),
+        hp: hpScaled,
+        damage: Math.round(e.damage * (0.85 + (diff - 1) * 0.14)),
+        speed: e.isFlying ? 6.4 : isCmd ? 5.3 : isElite ? 5.9 : 5.8,
+        scale: isCmd ? Math.max(1.95, e.scale) : e.scale,
+        isCommander: isCmd,
         isRanged: Boolean(e.isRanged),
         isFlying: Boolean(e.isFlying),
-        hasShield: Boolean(e.isCommander),
-        eliteSkill: e.isCommander ? 'stun_charge' : undefined,
+        hasShield: Boolean(e.hasShield || isCmd),
+        isEliteAlpha: isElite,
+        eliteSkill: isCmd
+          ? 'stun_charge'
+          : isElite
+            ? e.hasShield
+              ? 'stun_charge'
+              : 'splash_leap'
+            : undefined,
       });
     }
   }
@@ -1486,19 +1676,61 @@ export function createAdventureWorldLayer(
   const capturedCreatures: string[] = [];
   const collectedKeyIds = new Set<string>();
 
+  let baseReinforcementsSpawned = false;
+
+  const triggerBaseReinforcements = (reason: 'gate' | 'generator') => {
+    if (planet.questType !== 'base_assault' || baseReinforcementsSpawned) return;
+    baseReinforcementsSpawned = true;
+    const dropSpots = [
+      { x: -16, z: -12, ranged: false, shield: true, name: 'Десант-Щитоносец' },
+      { x: 16, z: -12, ranged: false, shield: true, name: 'Десант-Щитоносец' },
+      { x: -10, z: -20, ranged: true, shield: false, name: 'Плазма-Снайпер Резерва' },
+      { x: 10, z: -20, ranged: true, shield: false, name: 'Плазма-Снайпер Резерва' },
+      { x: 0, z: -6, ranged: false, shield: true, name: 'Штурмовой Капитан Резерва' },
+    ];
+    dropSpots.forEach((ds, idx) => {
+      const gy = getGroundHeightAt(ds.x, ds.z, 0);
+      spawnEnemyRuntime({
+        id: `base_reinf_${idx + 1}`,
+        name: ds.name,
+        x: ds.x,
+        y: gy,
+        z: ds.z,
+        hp: Math.round((idx === 4 ? 320 : ds.ranged ? 155 : 210) * diffMult),
+        damage: Math.round((idx === 4 ? 22 : 18) * (0.85 + (diff - 1) * 0.14)),
+        speed: 6.0,
+        scale: idx === 4 ? 1.42 : 1.2,
+        isRanged: ds.ranged,
+        hasShield: ds.shield,
+        isEliteAlpha: idx === 4,
+        eliteSkill: idx === 4 ? 'splash_leap' : undefined,
+      });
+      cb.spawnParticles(new THREE.Vector3(ds.x, gy + 1.4, ds.z), 16, '#a3e635', 6.5, 0.95);
+    });
+    cb.showToast(
+      reason === 'gate'
+        ? 'ТРЕВОГА! Прорыв ворот вызвал десант подкрепления (5 бойцов)!'
+        : 'ТРЕВОГА! Уничтожение генератора вызвало подкрепление гарнизона (5 бойцов)!',
+      3.8
+    );
+  };
+
+  const hasActiveShieldGenerators = () => shieldGenerators.some((g) => !g.destroyed);
+
   const checkBaseAssaultVictory = () => {
     if (planet.questType !== 'base_assault' || objectiveCompleted) return;
+    const allGensDown = shieldGenerators.every((g) => g.destroyed);
     const allTurretsDown = turrets.every((t) => t.destroyed);
     const commander = enemies.find((e) => e.isCommander);
     const commanderDown = !commander || !commander.alive;
-    if (allTurretsDown && commanderDown) {
+    if (allGensDown && allTurretsDown && commanderDown) {
       planetConquered = true;
       objectiveCompleted = true;
       bossDefeatedFlag = true;
       if (flagRig) {
         flagRig.setConqueredColor(playerPrimaryColor);
       }
-      cb.showToast('База захвачена! Флаг вашего вида поднят — вернитесь к кораблю!', 4.2);
+      cb.showToast('Цитадель захвачена! Флаг вашего вида поднят — вернитесь к кораблю!', 4.4);
       soundEngine.play('dna');
     }
   };
@@ -1566,11 +1798,25 @@ export function createAdventureWorldLayer(
     source: 'melee' | 'ranged' = 'melee'
   ): boolean => {
     if (!e.alive) return false;
-    const effectiveDmg = e.hasShield && source === 'melee' ? Math.max(1, Math.round(dmg * 0.72)) : Math.round(dmg);
+    const citadelShielded = e.isCommander && hasActiveShieldGenerators();
+    let mult = 1.0;
+    if (citadelShielded) mult *= 0.6;
+    else if (e.hasShield && source === 'melee') mult *= 0.72;
+    const effectiveDmg = Math.max(1, Math.round(dmg * mult));
     e.hp = Math.max(0, e.hp - effectiveDmg);
     e.hitFlash = 0.2;
-    cb.spawnParticles(new THREE.Vector3(e.x, e.y + 1.2, e.z), 7, '#f87171', 4.5, 0.7);
-    cb.spawnFloatingDamage(new THREE.Vector3(e.x, e.y + 2.0, e.z), `-${effectiveDmg}`, '#fde68a');
+    cb.spawnParticles(
+      new THREE.Vector3(e.x, e.y + 1.2, e.z),
+      7,
+      citadelShielded ? '#38bdf8' : '#f87171',
+      4.5,
+      0.7
+    );
+    cb.spawnFloatingDamage(
+      new THREE.Vector3(e.x, e.y + 2.0, e.z),
+      citadelShielded ? `-${effectiveDmg} (щит)` : `-${effectiveDmg}`,
+      citadelShielded ? '#7dd3fc' : '#fde68a'
+    );
     cb.onHitConfirm();
     if (e.hp <= 0) {
       e.alive = false;
@@ -1586,6 +1832,31 @@ export function createAdventureWorldLayer(
       }
       cb.spawnParticles(new THREE.Vector3(e.x, e.y + 1.2, e.z), 16, '#fb923c', 6.5, 1.0);
       if (e.isCommander) checkBaseAssaultVictory();
+    }
+    return true;
+  };
+
+  const damageGenerator = (g: ShieldGeneratorRuntime, dmg: number): boolean => {
+    if (g.destroyed) return false;
+    g.hp = Math.max(0, g.hp - dmg);
+    cb.spawnParticles(new THREE.Vector3(g.x, g.y + 2.4, g.z), 9, '#38bdf8', 5.5, 0.85);
+    cb.spawnFloatingDamage(new THREE.Vector3(g.x, g.y + 3.4, g.z), `-${Math.round(dmg)}`, '#7dd3fc');
+    cb.onHitConfirm();
+    if (g.hp <= 0) {
+      g.destroyed = true;
+      g.root.visible = false;
+      if (g.beamMesh) g.beamMesh.visible = false;
+      kills += 1;
+      cb.spawnParticles(new THREE.Vector3(g.x, g.y + 2.2, g.z), 28, '#38bdf8', 8.5, 1.2);
+      soundEngine.play('dna');
+      if (!hasActiveShieldGenerators()) {
+        if (citadelBarrierMesh) citadelBarrierMesh.visible = false;
+        cb.showToast('Все энергогенераторы уничтожены! Щит цитадели и броня командира (-40%) сняты!', 4.0);
+      } else {
+        cb.showToast(`${g.name} уничтожен! Остался ещё один генератор щита!`, 3.2);
+      }
+      triggerBaseReinforcements('generator');
+      checkBaseAssaultVictory();
     }
     return true;
   };
@@ -1615,6 +1886,9 @@ export function createAdventureWorldLayer(
       w.destroyed = true;
       if (w.mesh) w.mesh.visible = false;
       cb.showToast(w.isGate ? 'Ворота базы пробиты!' : 'Стена укрепления разрушена!', 2.5);
+      if (w.isGate) {
+        triggerBaseReinforcements('gate');
+      }
     }
     return true;
   };
@@ -1638,7 +1912,7 @@ export function createAdventureWorldLayer(
     );
     cb.onHitConfirm();
     if (res.phaseChanged && advBoss.castHint) {
-      cb.showToast(`ФАЗА ${advBoss.phase}/3! ${advBoss.castHint}`, 3.5);
+      cb.showToast(`ФАЗА ${advBoss.phase}/${advBoss.maxPhases}! ${advBoss.castHint}`, 3.5);
     }
     if (res.defeated) {
       kills += 1;
@@ -1685,6 +1959,18 @@ export function createAdventureWorldLayer(
     effectivePlayerSpawn,
     flyCeilingY: labyrinthLayout ? LABYRINTH_FLY_CEILING_Y : null,
     getGroundHeightAt,
+    sampleUpdraftBoost(pos) {
+      for (const u of updrafts) {
+        if (
+          pos.y >= u.y - 2.5 &&
+          pos.y <= u.y + u.height &&
+          Math.hypot(pos.x - u.x, pos.z - u.z) <= u.radius
+        ) {
+          return u.liftVelocity;
+        }
+      }
+      return 0;
+    },
     resolveWallCollision,
 
     getAimTargetPoint(origin, dir, maxRange) {
@@ -1714,6 +2000,9 @@ export function createAdventureWorldLayer(
       }
       for (const t of turrets) {
         if (!t.destroyed) testSphere(t.x, t.y + 1.6, t.z, 1.9);
+      }
+      for (const g of shieldGenerators) {
+        if (!g.destroyed) testSphere(g.x, g.y + 2.4, g.z, 2.3);
       }
       for (const s of safariList) {
         if (!s.captured) testSphere(s.x, 1.1, s.z, 1.5);
@@ -1748,6 +2037,11 @@ export function createAdventureWorldLayer(
       for (const t of turrets) {
         if (!t.destroyed && Math.abs(t.y - playerPos.y) < 3.5 && inArc(t.x, t.z, 1.7)) {
           if (damageTurret(t, damage)) hit = true;
+        }
+      }
+      for (const g of shieldGenerators) {
+        if (!g.destroyed && Math.abs(g.y - playerPos.y) < 3.8 && inArc(g.x, g.z, 2.3)) {
+          if (damageGenerator(g, damage)) hit = true;
         }
       }
       for (const w of walls) {
@@ -1807,6 +2101,15 @@ export function createAdventureWorldLayer(
           return damageTurret(t, damage);
         }
       }
+      for (const g of shieldGenerators) {
+        if (
+          !g.destroyed &&
+          Math.hypot(pos.x - g.x, pos.z - g.z) <= 2.4 &&
+          Math.abs(pos.y - (g.y + 2.2)) <= 3.0
+        ) {
+          return damageGenerator(g, damage);
+        }
+      }
       for (const s of safariList) {
         if (!s.captured && Math.hypot(pos.x - s.x, pos.z - s.z) <= 1.6 && pos.y < 3.0) {
           return damageSafari(s, damage);
@@ -1849,6 +2152,14 @@ export function createAdventureWorldLayer(
           best = { id: e.id, kind: 'enemy', x: e.x, y: e.y, z: e.z, dist: d };
         }
       }
+      for (const g of shieldGenerators) {
+        if (g.destroyed) continue;
+        const d = Math.hypot(g.x - x, g.z - z);
+        if (d < bestD) {
+          bestD = d;
+          best = { id: g.id, kind: 'generator', x: g.x, y: g.y, z: g.z, dist: d };
+        }
+      }
       for (const t of turrets) {
         if (t.destroyed) continue;
         const d = Math.hypot(t.x - x, t.z - z);
@@ -1864,6 +2175,8 @@ export function createAdventureWorldLayer(
       if (id === '__adv_boss__') return damageBoss(damage, 'melee');
       const enemy = enemies.find((e) => e.id === id);
       if (enemy) return damageEnemy(enemy, damage, 'melee');
+      const gen = shieldGenerators.find((g) => g.id === id);
+      if (gen) return damageGenerator(gen, damage);
       const turret = turrets.find((t) => t.id === id);
       if (turret) return damageTurret(turret, damage);
       return false;
@@ -1983,6 +2296,26 @@ export function createAdventureWorldLayer(
         flagRig.update(elapsed);
       }
 
+      // Shield Generators & Citadel Barrier animation
+      for (const g of shieldGenerators) {
+        if (g.destroyed) continue;
+        g.crystalMesh.rotation.y = elapsed * 2.1;
+        g.crystalMesh.position.y = 2.7 + Math.sin(elapsed * 3.4) * 0.25;
+        g.ringMesh.rotation.z = elapsed * 1.4;
+      }
+      if (citadelBarrierMesh && citadelBarrierMesh.visible) {
+        citadelBarrierMesh.rotation.y = elapsed * 0.35;
+      }
+
+      // Sky Islands Thermal Updraft animated rising wind rings
+      for (const u of updrafts) {
+        u.rings.forEach((rm, idx) => {
+          const frac = ((elapsed * 0.65 + idx / u.rings.length) % 1 + 1) % 1;
+          rm.position.y = u.y + frac * u.height;
+          rm.scale.setScalar(u.radius * (0.72 + frac * 0.32));
+        });
+      }
+
       // Cyclic Traps (all 4 labyrinth trap types + pulse pads)
       for (const t of traps) {
         t.hitCd = Math.max(0, t.hitCd - dt);
@@ -2076,7 +2409,7 @@ export function createAdventureWorldLayer(
             t.primaryMat.emissiveIntensity = t.rearmCd > 0 ? 0.18 : 0.65 + Math.sin(elapsed * 3.5) * 0.2;
           }
         } else {
-          // pulse_pad (non-labyrinth planets)
+          // pulse_pad (Cryo-Geysers, Acid Pools, Sand Geysers, Arcane Pulse Traps, Storm Pads)
           t.active = phase > 0.62;
           t.primaryMat.opacity = t.active ? 0.85 : 0.22;
           t.primaryMat.emissiveIntensity = t.active ? 2.1 : 0.35;
@@ -2084,15 +2417,18 @@ export function createAdventureWorldLayer(
             t.active &&
             t.hitCd <= 0 &&
             Math.hypot(playerPos.x - t.x, playerPos.z - t.z) < t.radius &&
-            Math.abs(playerPos.y - t.y) < 1.35
+            Math.abs(playerPos.y - t.y) < 1.55
           ) {
-            t.hitCd = 0.75;
-            cb.damagePlayer(Math.round(14 * diffMult), 'ranged');
+            t.hitCd = 0.8;
+            cb.damagePlayer(Math.round(15 * diffMult), 'ranged');
+            if (planet.biome === 'ice' || planet.biome === 'desert') {
+              cb.slowPlayer?.(1.6);
+            }
           }
         }
       }
 
-      // Puzzle Plates
+      // Puzzle Plates (with Crystal Construct Ambush on each plate!)
       if (planet.questType === 'puzzle_ruins') {
         for (const p of plates) {
           p.rig.update(elapsed);
@@ -2110,13 +2446,37 @@ export function createAdventureWorldLayer(
             p.activated = true;
             p.rig.setActivated(true);
             const done = plates.filter((it) => it.activated).length;
-            cb.showToast(`Энергоплита активирована (${done}/${plates.length})!`, 2.4);
             soundEngine.play('pickup');
+            // Spawn 2 Crystal Construct ambush guards near central plaza
+            const baseX = effectiveRelicPos?.x ?? 0;
+            const baseZ = effectiveRelicPos?.z ?? -10;
+            for (let k = 0; k < 2; k++) {
+              const ang = (done * 1.4 + k * Math.PI) % (Math.PI * 2);
+              const sx = baseX + Math.cos(ang) * 9.5;
+              const sz = baseZ + Math.sin(ang) * 9.5;
+              const sy = getGroundHeightAt(sx, sz, 0);
+              spawnEnemyRuntime({
+                id: `plate_ambush_${done}_${k}`,
+                name: k === 0 ? 'Конструкт-Щитоносец' : 'Призмо-Каратель',
+                x: sx,
+                y: sy,
+                z: sz,
+                hp: Math.round((k === 0 ? 195 : 150) * diffMult),
+                damage: Math.round(18 * (0.85 + (diff - 1) * 0.14)),
+                speed: 6.1,
+                scale: k === 0 ? 1.24 : 1.15,
+                isRanged: k === 1,
+                hasShield: k === 0,
+              });
+              cb.spawnParticles(new THREE.Vector3(sx, sy + 1.3, sz), 14, '#c084fc', 6.0, 0.9);
+            }
             if (done >= plates.length) {
               relicUnlocked = true;
               relicRig?.setUnlocked(true);
               cb.showToast('Все 4 плиты активны! Щит хранилища снят — заберите реликвию [E]!', 3.8);
               soundEngine.play('dna');
+            } else {
+              cb.showToast(`Плита активирована (${done}/${plates.length})! Засада храма: +2 стража!`, 2.8);
             }
           }
         }
@@ -2509,13 +2869,16 @@ export function createAdventureWorldLayer(
         objTarget = 1;
         objLabel = objectiveCompleted ? 'Супер-Босс повержен · К кораблю [E]' : planet.shortGoal;
       } else if (planet.questType === 'base_assault') {
+        const destroyedG = shieldGenerators.filter((g) => g.destroyed).length;
         const destroyedT = turrets.filter((t) => t.destroyed).length;
         const cmdDead = enemies.some((e) => e.isCommander && !e.alive) ? 1 : 0;
-        objProg = destroyedT + cmdDead;
-        objTarget = turrets.length + 1;
+        objProg = destroyedG + destroyedT + cmdDead;
+        objTarget = shieldGenerators.length + turrets.length + 1;
         objLabel = planetConquered
-          ? 'Планета захвачена · К кораблю [E]'
-          : `Турели: ${destroyedT}/${turrets.length} · Командир: ${cmdDead}/1`;
+          ? 'Цитадель захвачена · К кораблю [E]'
+          : shieldGenerators.length > 0
+            ? `Генераторы: ${destroyedG}/${shieldGenerators.length} · Турели: ${destroyedT}/${turrets.length} · Командир: ${cmdDead}/1`
+            : `Турели: ${destroyedT}/${turrets.length} · Командир: ${cmdDead}/1`;
       } else if (planet.questType === 'safari_capture') {
         objProg = capturedCreatures.length;
         objTarget = safariList.length;
@@ -2564,6 +2927,7 @@ export function createAdventureWorldLayer(
           hp: Math.round(advBoss.hp),
           maxHp: Math.round(advBoss.maxHp),
           phase: advBoss.phase,
+          maxPhases: advBoss.maxPhases,
           meleeShieldActive: advBoss.meleeShieldActive,
           warning: advBoss.castHint,
         };
@@ -2572,20 +2936,26 @@ export function createAdventureWorldLayer(
           (e) =>
             e.alive &&
             (e.isVaultMiniBoss || e.isCommander) &&
-            Math.hypot(playerPos.x - e.x, playerPos.z - e.z) < 32
+            Math.hypot(playerPos.x - e.x, playerPos.z - e.z) < 44
         );
         if (activeMiniBoss) {
           const ratio = activeMiniBoss.hp / Math.max(1, activeMiniBoss.maxHp);
+          const shieldedByGen = activeMiniBoss.isCommander && hasActiveShieldGenerators();
           bossHud = {
             name: activeMiniBoss.name,
-            title: activeMiniBoss.hasShield ? 'Щит и сплеш-атаки' : 'Усиленный командир',
+            title: shieldedByGen
+              ? 'Уничтожьте энергогенераторы щита!'
+              : activeMiniBoss.hasShield
+                ? 'Щит и сплеш-атаки'
+                : 'Усиленный командир',
             archetype: 'berserker_titan',
-            roleBadgeRu: activeMiniBoss.isVaultMiniBoss ? 'Страж Хранилища' : 'Командир Базы',
+            roleBadgeRu: activeMiniBoss.isVaultMiniBoss ? 'Страж Хранилища' : 'Командир Цитадели',
             hp: Math.round(activeMiniBoss.hp),
             maxHp: Math.round(activeMiniBoss.maxHp),
-            phase: ratio <= 0.33 ? 3 : ratio <= 0.66 ? 2 : 1,
-            meleeShieldActive: false,
-            warning: null,
+            phase: ratio <= 0.5 ? 2 : 1,
+            maxPhases: 2,
+            meleeShieldActive: shieldedByGen,
+            warning: shieldedByGen ? '⚡ Активны генераторы щита (-40% урона командиру)' : null,
           };
         }
       }
@@ -2615,6 +2985,7 @@ export function createAdventureWorldLayer(
         planetName: planet.defaultPlanetName,
         planetTitle: isComplexLabyrinth ? `${planet.title} (15×15)` : planet.title,
         biomeLabel: BIOME_RU_LABELS[planet.biome] ?? planet.biome,
+        mechanicsTag: planet.mechanicsTag,
         gravity: planet.defaultGravity,
         difficulty: diff,
         isSkyWorld: Boolean(planet.isSkyWorld),

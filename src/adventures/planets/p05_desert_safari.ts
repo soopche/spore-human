@@ -1,13 +1,13 @@
 import { AdventurePlanetDefinition, AdventurePropSpec } from '../planetTypes';
 
 const desertProps: AdventurePropSpec[] = [];
-for (let i = 0; i < 36; i++) {
-  const a = (i / 36) * Math.PI * 2;
-  const r = 58 + (i % 3) * 3.8;
+for (let i = 0; i < 48; i++) {
+  const a = (i / 48) * Math.PI * 2;
+  const r = 84 + (i % 3) * 4.4;
   desertProps.push({
     x: Math.cos(a) * r,
     z: Math.sin(a) * r,
-    scale: 1.6 + (i % 4) * 0.45,
+    scale: 1.7 + (i % 4) * 0.5,
     rotY: (i * 1.13) % (Math.PI * 2),
     kind: i % 3 === 0 ? 'spire' : 'boulder',
   });
@@ -31,47 +31,61 @@ export const PLANET_DESERT_SAFARI: AdventurePlanetDefinition = {
   hemiGroundHex: '#634124',
   relicName: 'Солнечная Капсула Биосферы',
   title: 'Сафари песчаных дюн',
-  shortGoal: 'Выследите и поймайте 3 редких вида [E]',
+  shortGoal: 'Выследите 3 редких вида [E] и переживите стаи хищников',
   description:
-    'Пустынный заповедник с песчаными каньонами. Выследите 3 редких существ, ослабьте их выстрелами или ударами (они не гибнут!) и телепортируйте на корабль клавишей [E].',
-  arenaRadius: 64,
-  dropshipPos: { x: -10, z: 39 },
-  playerSpawn: { x: 0, z: 30, yaw: Math.PI },
+    'Огромный пустынный заповедник с каньонами, песчаными гейзерами и агрессивными стаями. Поимка каждого редкого вида вызывает волну хищников и Элитных Альф!',
+  mechanicsTag: 'Большой каньон · Волны хищников · Элитные Альфы',
+  arenaRadius: 94,
+  dropshipPos: { x: -14, z: 62 },
+  playerSpawn: { x: 0, z: 52, yaw: Math.PI },
   relicPos: null,
   flagPos: null,
   platforms: [
-    // Natural sandstone mesas for scouting the desert dunes
-    { id: 'dune_mesa_c', x: 0, z: -4, topY: 2.3, thickness: 2.3, shape: 'circle', radius: 6.2, color: '#b88246', rimColor: '#fbbf24' },
-    { id: 'dune_mesa_w', x: -30, z: -14, topY: 2.8, thickness: 2.8, shape: 'circle', radius: 5.5, color: '#a8743c', rimColor: '#f59e0b' },
-    { id: 'dune_mesa_e', x: 30, z: -12, topY: 2.6, thickness: 2.6, shape: 'circle', radius: 5.5, color: '#a8743c', rimColor: '#f59e0b' },
+    // 5 natural sandstone mesas for scouting the expansive desert canyon
+    { id: 'dune_mesa_c', x: 0, z: -2, topY: 2.4, thickness: 2.4, shape: 'circle', radius: 6.8, color: '#b88246', rimColor: '#fbbf24' },
+    { id: 'dune_mesa_w', x: -40, z: -12, topY: 2.9, thickness: 2.9, shape: 'circle', radius: 6.0, color: '#a8743c', rimColor: '#f59e0b' },
+    { id: 'dune_mesa_e', x: 40, z: -10, topY: 2.8, thickness: 2.8, shape: 'circle', radius: 6.0, color: '#a8743c', rimColor: '#f59e0b' },
+    { id: 'dune_mesa_nw', x: -24, z: -44, topY: 2.6, thickness: 2.6, shape: 'circle', radius: 5.8, color: '#ad783e', rimColor: '#fbbf24' },
+    { id: 'dune_mesa_ne', x: 24, z: -44, topY: 2.6, thickness: 2.6, shape: 'circle', radius: 5.8, color: '#ad783e', rimColor: '#fbbf24' },
   ],
   walls: [
-    // Low canyon rock ribs providing ambush cover
-    { id: 'dune_rib_1', x: -16, z: 10, width: 7, depth: 2.6, height: 3.4 },
-    { id: 'dune_rib_2', x: 16, z: 8, width: 7, depth: 2.6, height: 3.4 },
-    { id: 'dune_rib_3', x: 0, z: -24, width: 9, depth: 2.8, height: 3.8 },
+    // Canyon rock ribs providing ambush cover
+    { id: 'dune_rib_1', x: -22, z: 18, width: 9, depth: 2.8, height: 3.8 },
+    { id: 'dune_rib_2', x: 22, z: 16, width: 9, depth: 2.8, height: 3.8 },
+    { id: 'dune_rib_3', x: 0, z: -26, width: 11, depth: 3.0, height: 4.2 },
+    { id: 'dune_rib_4', x: -34, z: -28, width: 8, depth: 2.8, height: 3.8 },
+    { id: 'dune_rib_5', x: 34, z: -28, width: 8, depth: 2.8, height: 3.8 },
   ],
   keys: [],
-  traps: [],
+  traps: [
+    // 3 Thermal Sand-Geyser hazards in canyon passes
+    { id: 'sand_geyser_1', x: -16, z: 4, radius: 3.1, cycleSec: 4.2, phaseOffset: 0.3 },
+    { id: 'sand_geyser_2', x: 16, z: 4, radius: 3.1, cycleSec: 4.2, phaseOffset: 2.1 },
+    { id: 'sand_geyser_3', x: 0, z: -42, radius: 3.4, cycleSec: 4.0, phaseOffset: 1.2 },
+  ],
   puzzlePlates: [],
   turrets: [],
   enemies: [
-    { id: 'dune_pred_1', name: 'Барханный Хищник', x: -20, z: -6, scale: 1.18, hp: 140, damage: 17 },
-    { id: 'dune_pred_2', name: 'Песчаный Сталкер', x: 20, z: -8, scale: 1.16, hp: 135, damage: 16 },
-    { id: 'dune_pred_3', name: 'Ядовитый Пескоплюй', x: 2, z: -32, isRanged: true, scale: 1.12, hp: 120, damage: 15 },
+    { id: 'dune_alpha_0', name: 'Вожак Каньона (Альфа)', x: 0, z: -14, isElite: true, scale: 1.55, hp: 410, damage: 23 },
+    { id: 'dune_pred_1', name: 'Барханный Хищник', x: -26, z: -4, scale: 1.2, hp: 170, damage: 18 },
+    { id: 'dune_pred_2', name: 'Песчаный Сталкер', x: 26, z: -6, scale: 1.2, hp: 170, damage: 18 },
+    { id: 'dune_pred_3', name: 'Ядовитый Пескоплюй', x: -14, z: -34, isRanged: true, scale: 1.15, hp: 145, damage: 17 },
+    { id: 'dune_pred_4', name: 'Ядовитый Пескоплюй', x: 14, z: -34, isRanged: true, scale: 1.15, hp: 145, damage: 17 },
+    { id: 'dune_pred_5', name: 'Каньонный Охотник', x: -38, z: -34, scale: 1.24, hp: 185, damage: 19 },
+    { id: 'dune_pred_6', name: 'Каньонный Охотник', x: 38, z: -34, scale: 1.24, hp: 185, damage: 19 },
   ],
   safariTargets: [
-    { id: 'safari_1', speciesName: 'Дюнный Скорпид', x: -24, z: -24, maxHp: 190, speed: 6.5, accentColor: '#fbbf24' },
-    { id: 'safari_2', speciesName: 'Золотой Пескоход', x: 2, z: -38, maxHp: 210, speed: 7.2, accentColor: '#38bdf8' },
-    { id: 'safari_3', speciesName: 'Барханный Спринтер', x: 26, z: -22, maxHp: 195, speed: 7.8, accentColor: '#34d399' },
+    { id: 'safari_1', speciesName: 'Дюнный Скорпид', x: -36, z: -32, maxHp: 210, speed: 6.8, accentColor: '#fbbf24' },
+    { id: 'safari_2', speciesName: 'Золотой Пескоход', x: 2, z: -56, maxHp: 230, speed: 7.4, accentColor: '#38bdf8' },
+    { id: 'safari_3', speciesName: 'Барханный Спринтер', x: 38, z: -30, maxHp: 215, speed: 7.9, accentColor: '#34d399' },
   ],
   boss: null,
   props: [
     ...desertProps,
-    { x: -26, z: 22, scale: 1.4, rotY: 0.5, kind: 'spire' },
-    { x: 26, z: 22, scale: 1.3, rotY: 1.8, kind: 'boulder' },
-    { x: -12, z: -18, scale: 1.2, rotY: 2.2, kind: 'boulder' },
-    { x: 14, z: -18, scale: 1.4, rotY: 0.9, kind: 'spire' },
+    { x: -38, z: 32, scale: 1.5, rotY: 0.5, kind: 'spire' },
+    { x: 38, z: 30, scale: 1.4, rotY: 1.8, kind: 'boulder' },
+    { x: -18, z: -22, scale: 1.4, rotY: 2.2, kind: 'boulder' },
+    { x: 18, z: -22, scale: 1.5, rotY: 0.9, kind: 'spire' },
   ],
 };
 

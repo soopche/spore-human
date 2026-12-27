@@ -42,6 +42,7 @@ import {
   applyDamageToAdventureBoss,
   computeAdventureBossMaxHp,
   createAdventureBossRuntime,
+  getAdventureBossMaxPhases,
   getAdventureBossPhase,
   resolveAdventureBossArchetype,
   stepAdventureBoss,
@@ -484,13 +485,19 @@ test('planetRegistry resolves planetTemplateId & seed % 6 deterministically and 
 
   const skyPlanet = await loadAdventurePlanet('p06_sky_islands_wings');
   assert.equal(skyPlanet.isSkyWorld, true);
-  assert.ok(skyPlanet.platforms.length >= 6);
-  // Spawn island surface at (0, 26) should be >= 0
-  const spawnFloor = getAdventurePlanetGroundHeightAt(skyPlanet, 0, 26, 1.0);
+  assert.ok(skyPlanet.platforms.length >= 11, `expected >= 11 sky islands, got ${skyPlanet.platforms.length}`);
+  assert.ok((skyPlanet.updrafts?.length ?? 0) >= 4, 'sky islands must have thermal updraft columns');
+  // Spawn island surface at playerSpawn should be y = 0
+  const spawnFloor = getAdventurePlanetGroundHeightAt(
+    skyPlanet,
+    skyPlanet.playerSpawn.x,
+    skyPlanet.playerSpawn.z,
+    1.0
+  );
   assert.ok(spawnFloor >= -0.05 && spawnFloor <= 0.5, `expected spawn island surface near y=0, got ${spawnFloor}`);
   // Open sky void between islands should drop to voidFloorY
-  const voidFloor = getAdventurePlanetGroundHeightAt(skyPlanet, 45, 45, 1.0);
-  assert.equal(voidFloor, skyPlanet.voidFloorY ?? -14);
+  const voidFloor = getAdventurePlanetGroundHeightAt(skyPlanet, 68, 68, 1.0);
+  assert.equal(voidFloor, skyPlanet.voidFloorY ?? -16);
 });
 
 test('Part I: getNextXpForLevel & normalizeProgression prevent nextXp=60 reset on high-level saves and home_visit syncs stage2DnaReserve', () => {
@@ -758,5 +765,108 @@ test('Part II: safariWaveSystem escalates Wave 1 -> 2 -> 3 with Elite Alpha and 
   assert.ok(bonus.bonusDna > 0);
   assert.ok(bonus.bonusCredits > 0);
 });
+
+test('Rebalance: Boss HP scales from ~3500 (Diff 1, 1 phase) to ~11000 (Diff 5, 3 phases)', () => {
+  assert.equal(getAdventureBossMaxPhases(1), 1);
+  assert.equal(getAdventureBossMaxPhases(2), 2);
+  assert.equal(getAdventureBossMaxPhases(3), 3);
+  assert.equal(getAdventureBossMaxPhases(5), 3);
+
+  const hpDiff1Lvl1 = computeAdventureBossMaxHp(1450, 1, 1);
+  const hpDiff1Lvl12 = computeAdventureBossMaxHp(1450, 1, 12);
+  const hpDiff2 = computeAdventureBossMaxHp(1450, 2, 10);
+  const hpDiff3 = computeAdventureBossMaxHp(1450, 3, 10);
+  const hpDiff5Lvl1 = computeAdventureBossMaxHp(1450, 5, 1);
+  const hpDiff5Lvl12 = computeAdventureBossMaxHp(1450, 5, 12);
+
+  assert.ok(hpDiff1Lvl1 >= 3400 && hpDiff1Lvl1 <= 3650, `Diff 1 Lvl 1 HP expected ~3500, got ${hpDiff1Lvl1}`);
+  assert.ok(hpDiff1Lvl12 >= 3450 && hpDiff1Lvl12 <= 3750, `Diff 1 Lvl 12 HP expected ~3600, got ${hpDiff1Lvl12}`);
+  assert.ok(hpDiff2 > hpDiff1Lvl12 && hpDiff3 > hpDiff2, 'HP must grow cleanly with difficulty');
+  assert.ok(hpDiff5Lvl1 >= 10800 && hpDiff5Lvl1 <= 11200, `Diff 5 Lvl 1 HP expected ~11000, got ${hpDiff5Lvl1}`);
+  assert.ok(hpDiff5Lvl12 >= 11000 && hpDiff5Lvl12 <= 11700, `Diff 5 Lvl 12 HP expected ~11360, got ${hpDiff5Lvl12}`);
+
+  // Difficulty 1 boss must stay permanently in Phase 1 (maxPhases = 1)
+  const diff1Boss = createAdventureBossRuntime({
+    id: 'boss_d1',
+    name: 'Крио-Колосс',
+    biome: 'ice',
+    seed: 1002,
+    difficulty: 1,
+    heroLevel: 10,
+    baseHp: 1450,
+    x: 0,
+    y: 0,
+    z: 0,
+    archetypeOverride: 'artillery_leviathan',
+  });
+  assert.equal(diff1Boss.maxPhases, 1);
+  applyDamageToAdventureBoss(diff1Boss, Math.round(diff1Boss.maxHp * 0.8), 'ranged');
+  assert.equal(diff1Boss.phase, 1, 'Difficulty 1 boss must never enter Phase 2');
+  assert.equal(diff1Boss.meleeShieldActive, false, 'Difficulty 1 Artillery boss must not trigger Phase 2 shield');
+
+  // Difficulty 2 boss has 2 phases and transitions at <= 50% HP
+  const diff2Boss = createAdventureBossRuntime({
+    id: 'boss_d2',
+    name: 'Крио-Колосс',
+    biome: 'ice',
+    seed: 1002,
+    difficulty: 2,
+    heroLevel: 10,
+    baseHp: 1450,
+    x: 0,
+    y: 0,
+    z: 0,
+    archetypeOverride: 'berserker_titan',
+  });
+  assert.equal(diff2Boss.maxPhases, 2);
+  applyDamageToAdventureBoss(diff2Boss, Math.round(diff2Boss.maxHp * 0.4), 'ranged');
+  assert.equal(diff2Boss.phase, 1, 'Diff 2 boss stays Phase 1 at 60% HP');
+  applyDamageToAdventureBoss(diff2Boss, Math.round(diff2Boss.maxHp * 0.25), 'ranged');
+  assert.equal(diff2Boss.phase, 2, 'Diff 2 boss enters Phase 2 at 35% HP');
+  applyDamageToAdventureBoss(diff2Boss, Math.round(diff2Boss.maxHp * 0.25), 'ranged');
+  assert.equal(diff2Boss.phase, 2, 'Diff 2 boss caps at Phase 2');
+});
+
+test('Rebalance: Expanded Fortress Siege & Distinct Variety Across All 6 Handcrafted Planets', async () => {
+  const fortress = await loadAdventurePlanet('p04_toxic_fortress');
+  assert.ok(fortress.arenaRadius >= 105, `Fortress arenaRadius must be large (>=105), got ${fortress.arenaRadius}`);
+  assert.equal(fortress.shieldGenerators?.length, 2, 'Fortress must have 2 destructible shield generators');
+  assert.ok(fortress.turrets.length >= 6, `Fortress must have >= 6 turrets, got ${fortress.turrets.length}`);
+  assert.ok(fortress.enemies.length >= 16, `Fortress must have >= 16 garrison units, got ${fortress.enemies.length}`);
+  assert.ok(fortress.walls.filter((w) => w.isGate).length >= 2, 'Fortress must have outer and inner gates');
+
+  const ruins = await loadAdventurePlanet('p03_crystal_ruins_puzzle');
+  assert.ok(ruins.arenaRadius >= 80);
+  assert.ok(ruins.enemies.length >= 10, `Crystal Ruins must have >= 10 guards, got ${ruins.enemies.length}`);
+  assert.ok(ruins.turrets.length >= 2, 'Crystal Ruins must include defense turrets');
+  assert.ok(ruins.traps.length >= 4, 'Crystal Ruins must include pulse traps');
+
+  const safari = await loadAdventurePlanet('p05_desert_safari');
+  assert.ok(safari.arenaRadius >= 90);
+  assert.ok(safari.enemies.length >= 6, 'Desert Safari must have >= 6 initial predators');
+  assert.ok(safari.traps.length >= 3, 'Desert Safari must include sand geyser hazards');
+
+  const sky = await loadAdventurePlanet('p06_sky_islands_wings');
+  assert.ok(sky.arenaRadius >= 88);
+  assert.ok(sky.platforms.length >= 11, 'Sky Islands must have >= 11 floating islands');
+  assert.ok((sky.updrafts?.length ?? 0) >= 4, 'Sky Islands must have thermal updrafts');
+  assert.ok(sky.turrets.length >= 2, 'Sky Islands must include sky turrets');
+  assert.ok(sky.enemies.length >= 10, 'Sky Islands must have >= 10 enemies');
+
+  const bossArena = await loadAdventurePlanet('p02_ice_boss_arena');
+  assert.ok(bossArena.arenaRadius >= 72);
+  assert.ok(bossArena.traps.length >= 3, 'Ice Boss Arena must include cryo-geyser hazards');
+
+  // Verify targeted dev-test missions set intended difficulties & templates
+  const save = createPresetSave('amphibian');
+  const mBoss1 = createTargetedTestMission(save, 'boss');
+  const mBoss5 = createTargetedTestMission(save, 'boss5');
+  const mFort = createTargetedTestMission(save, 'fortress');
+  assert.equal(mBoss1.difficulty, 1);
+  assert.equal(mBoss5.difficulty, 5);
+  assert.equal(mFort.planetTemplateId, 'p04_toxic_fortress');
+  assert.equal(mFort.questType, 'base_assault');
+});
+
 
 

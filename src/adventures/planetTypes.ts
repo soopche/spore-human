@@ -77,6 +77,25 @@ export interface AdventureTurretSpec {
   fireRange: number;
 }
 
+export interface AdventureShieldGeneratorSpec {
+  id: string;
+  name: string;
+  x: number;
+  z: number;
+  y?: number;
+  hp: number;
+}
+
+export interface AdventureUpdraftSpec {
+  id: string;
+  x: number;
+  z: number;
+  y: number;
+  radius: number;
+  height: number;
+  liftVelocity: number;
+}
+
 export interface AdventureEnemySpec {
   id: string;
   name: string;
@@ -86,6 +105,8 @@ export interface AdventureEnemySpec {
   isCommander?: boolean;
   isRanged?: boolean;
   isFlying?: boolean;
+  hasShield?: boolean;
+  isElite?: boolean;
   scale: number;
   hp: number;
   damage: number;
@@ -147,6 +168,8 @@ export interface AdventurePlanetDefinition {
   title: string;
   shortGoal: string;
   description: string;
+  /** Optional Russian tactical badge highlighting planet difficulty profile & unique mechanics */
+  mechanicsTag?: string;
   /** If true, no solid ground plane exists beneath floating sky islands; falling below voidFloorY returns hero safely to dropship island */
   isSkyWorld?: boolean;
   voidFloorY?: number;
@@ -161,6 +184,8 @@ export interface AdventurePlanetDefinition {
   traps: AdventureTrapSpec[];
   puzzlePlates: AdventurePlateSpec[];
   turrets: AdventureTurretSpec[];
+  shieldGenerators?: AdventureShieldGeneratorSpec[];
+  updrafts?: AdventureUpdraftSpec[];
   enemies: AdventureEnemySpec[];
   safariTargets: AdventureSafariSpec[];
   boss: AdventureBossSpec | null;

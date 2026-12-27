@@ -974,7 +974,10 @@ export default function App() {
   }, []);
 
   const handleDevTestAdventureMode = useCallback(
-    (currentSave: CreatureSaveData, mode: 'boss' | 'labyrinth' | 'safari') => {
+    (
+      currentSave: CreatureSaveData,
+      mode: 'boss' | 'boss5' | 'fortress' | 'labyrinth' | 'ruins' | 'safari' | 'sky'
+    ) => {
       const testMission = createTargetedTestMission(currentSave, mode);
       saveAdventureSession(testMission);
       setHomeVisitMission(null);

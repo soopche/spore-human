@@ -336,7 +336,7 @@ interface WorldSceneProps {
   onDevTestAdventure?: (currentSave: CreatureSaveData) => void;
   onDevTestAdventureMode?: (
     currentSave: CreatureSaveData,
-    mode: 'boss' | 'labyrinth' | 'safari'
+    mode: 'boss' | 'boss5' | 'fortress' | 'labyrinth' | 'ruins' | 'safari' | 'sky'
   ) => void;
   adventureMission?: SpaceToAdventureMission | null;
   adventurePlanet?: AdventurePlanetDefinition | null;
@@ -9376,6 +9376,13 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
 
         playerPos.addScaledVector(playerVel, dt);
         if (isAdventure && adventurePlanet && adventureLayer) {
+          const updraftLift = adventureLayer.sampleUpdraftBoost(playerPos);
+          if (updraftLift > 0) {
+            playerVel.y = Math.max(playerVel.y, updraftLift);
+            state.needs.stamina = Math.min(metrics.derived.maxStamina, state.needs.stamina + 28 * dt);
+            isGrounded = false;
+            flightExhausted = false;
+          }
           if (adventureLayer.flyCeilingY !== null && playerPos.y > adventureLayer.flyCeilingY) {
             playerPos.y = Math.min(playerPos.y, adventureLayer.flyCeilingY + 0.35);
             playerVel.y = Math.min(playerVel.y, -4.8);
@@ -13692,7 +13699,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
   }, [onDevTestAdventure]);
 
   const handleDevTestAdventureMode = useCallback(
-    (mode: 'boss' | 'labyrinth' | 'safari') => {
+    (mode: 'boss' | 'boss5' | 'fortress' | 'labyrinth' | 'ruins' | 'safari' | 'sky') => {
       const snap = actionsRef.current.flushSave();
       onDevTestAdventureMode?.(snap, mode);
     },

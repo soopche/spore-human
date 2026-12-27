@@ -928,6 +928,15 @@ const DEV_PLANET_PRESETS: Array<{
   },
 ];
 
+export type AdventureDevTestTarget =
+  | 'boss'
+  | 'boss5'
+  | 'fortress'
+  | 'labyrinth'
+  | 'ruins'
+  | 'safari'
+  | 'sky';
+
 /**
  * Creates a cycling test mission across all 6 handcrafted planets for Dev Panel "Тест высадки (случайный квест)".
  */
@@ -938,6 +947,7 @@ export function createRandomTestMission(
     biome?: AdventureBiome;
     planetTemplateId?: string;
     seed?: number;
+    difficulty?: number;
     returnUrl?: string;
   }
 ): SpaceToAdventureMission {
@@ -991,6 +1001,11 @@ export function createRandomTestMission(
           },
         ];
 
+  const resolvedDiff =
+    typeof opts?.difficulty === 'number' && Number.isFinite(opts.difficulty)
+      ? Math.max(1, Math.min(10, Math.round(opts.difficulty)))
+      : Math.max(1, Math.min(5, Math.ceil((save.progression.level || 1) / 3) + 1));
+
   return {
     mode: 'adventure',
     missionInstanceId: `dev_mis_${Date.now()}_${idx}`,
@@ -1003,7 +1018,7 @@ export function createRandomTestMission(
     gravity: preset.gravity,
     skyColor: preset.skyColor,
     questType,
-    difficulty: Math.max(1, Math.min(5, Math.ceil((save.progression.level || 1) / 3) + 1)),
+    difficulty: resolvedDiff,
     hero: {
       species: save.species,
       diet: save.diet,
@@ -1023,17 +1038,13 @@ export function createRandomTestMission(
 let devBossArchetypeCycle = 0;
 
 /**
- * Quick-launch targeted test mission for Dev Panel buttons:
- * - 'boss': Super-Boss Arena (cycles through all 4 boss archetypes across clicks)
- * - 'labyrinth': 15x15 Tall-Wall Labyrinth with 4 cyclic traps & fog-of-war minimap
- * - 'safari': Desert Safari with escalating hostile predator waves & Elite Alphas
+ * Quick-launch targeted test mission for Dev Panel buttons across all planet archetypes & boss difficulties.
  */
 export function createTargetedTestMission(
   save: CreatureSaveData,
-  target: 'boss' | 'labyrinth' | 'safari'
+  target: AdventureDevTestTarget
 ): SpaceToAdventureMission {
-  if (target === 'boss') {
-    // Seeds 1002, 1003, 1004, 1005 map cleanly to all 4 boss archetypes on biome 'ice'
+  if (target === 'boss' || target === 'boss5') {
     const cycleIdx = devBossArchetypeCycle++;
     const seed = 1002 + (cycleIdx % 4);
     return createRandomTestMission(save, {
@@ -1041,6 +1052,16 @@ export function createTargetedTestMission(
       questType: 'super_boss',
       biome: 'ice',
       seed,
+      difficulty: target === 'boss' ? 1 : 5,
+    });
+  }
+  if (target === 'fortress') {
+    return createRandomTestMission(save, {
+      planetTemplateId: 'p04_toxic_fortress',
+      questType: 'base_assault',
+      biome: 'toxic',
+      seed: 40400 + Math.floor(Math.random() * 500),
+      difficulty: 3,
     });
   }
   if (target === 'labyrinth') {
@@ -1049,6 +1070,25 @@ export function createTargetedTestMission(
       questType: 'labyrinth',
       biome: 'volcanic',
       seed: 20400 + Math.floor(Math.random() * 500),
+      difficulty: 3,
+    });
+  }
+  if (target === 'ruins') {
+    return createRandomTestMission(save, {
+      planetTemplateId: 'p03_crystal_ruins_puzzle',
+      questType: 'puzzle_ruins',
+      biome: 'crystal',
+      seed: 30300 + Math.floor(Math.random() * 500),
+      difficulty: 3,
+    });
+  }
+  if (target === 'sky') {
+    return createRandomTestMission(save, {
+      planetTemplateId: 'p06_sky_islands_wings',
+      questType: 'labyrinth',
+      biome: 'lush',
+      seed: 60600 + Math.floor(Math.random() * 500),
+      difficulty: 3,
     });
   }
   return createRandomTestMission(save, {
@@ -1056,5 +1096,6 @@ export function createTargetedTestMission(
     questType: 'safari_capture',
     biome: 'desert',
     seed: 50500 + Math.floor(Math.random() * 500),
+    difficulty: 3,
   });
 }

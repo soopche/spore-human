@@ -421,7 +421,9 @@ interface GameHUDProps {
   onDevAdvanceEscalation?: () => void;
   onLaunchToStage3?: () => void;
   onDevTestAdventure?: () => void;
-  onDevTestAdventureMode?: (mode: 'boss' | 'labyrinth' | 'safari') => void;
+  onDevTestAdventureMode?: (
+    mode: 'boss' | 'boss5' | 'fortress' | 'labyrinth' | 'ruins' | 'safari' | 'sky'
+  ) => void;
   onOpenCoopModal: () => void;
   onLeaveCoop: () => void;
   onSendCoopChat: (text: string) => void;
@@ -1105,6 +1107,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 {adventureHud.objectiveProgress}/{adventureHud.objectiveTarget} · До корабля: {Math.round(adventureHud.distToDropship)}м
               </span>
             </div>
+            {adventureHud.mechanicsTag && (
+              <div className="mt-0.5 text-[9px] font-semibold text-sky-300/80 truncate">
+                {adventureHud.mechanicsTag}
+              </div>
+            )}
           </div>
 
           {adventureHud.bossHud && (
@@ -1123,7 +1130,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   <Skull className="w-3.5 h-3.5 text-rose-400 shrink-0" />
                   <span className="truncate">{adventureHud.bossHud.name}</span>
                   <span className="shrink-0 rounded bg-amber-400 px-1.5 py-0.5 text-[9px] font-extrabold uppercase text-slate-950">
-                    ФАЗА {adventureHud.bossHud.phase}/3
+                    ФАЗА {adventureHud.bossHud.phase}/{adventureHud.bossHud.maxPhases}
                   </span>
                 </span>
                 <span className="shrink-0 font-mono-num tabular-nums text-[10px] font-bold text-rose-200">
@@ -1134,7 +1141,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 <span className="truncate">{adventureHud.bossHud.roleBadgeRu}</span>
                 {adventureHud.bossHud.meleeShieldActive && (
                   <span className="shrink-0 rounded bg-cyan-500/25 border border-cyan-300/60 px-1.5 py-0.5 text-[9px] font-extrabold text-cyan-100">
-                    🛡 ЩИТ -40% ВБЛИЗИ
+                    🛡 ЩИТ -40%
                   </span>
                 )}
               </div>
@@ -1157,16 +1164,27 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     )}%`,
                   }}
                 />
-                <span
-                  aria-hidden="true"
-                  data-testid="boss-phase-tick-33"
-                  className="absolute top-0 bottom-0 left-[33.33%] w-[2px] bg-white/80"
-                />
-                <span
-                  aria-hidden="true"
-                  data-testid="boss-phase-tick-66"
-                  className="absolute top-0 bottom-0 left-[66.66%] w-[2px] bg-white/80"
-                />
+                {adventureHud.bossHud.maxPhases === 2 && (
+                  <span
+                    aria-hidden="true"
+                    data-testid="boss-phase-tick-50"
+                    className="absolute top-0 bottom-0 left-[50%] w-[2px] bg-white/80"
+                  />
+                )}
+                {adventureHud.bossHud.maxPhases >= 3 && (
+                  <>
+                    <span
+                      aria-hidden="true"
+                      data-testid="boss-phase-tick-33"
+                      className="absolute top-0 bottom-0 left-[33.33%] w-[2px] bg-white/80"
+                    />
+                    <span
+                      aria-hidden="true"
+                      data-testid="boss-phase-tick-66"
+                      className="absolute top-0 bottom-0 left-[66.66%] w-[2px] bg-white/80"
+                    />
+                  </>
+                )}
               </div>
               {adventureHud.bossHud.warning && (
                 <div
@@ -2383,7 +2401,23 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                         onClick={() => onDevTestAdventureMode('boss')}
                         className="rounded-lg bg-rose-500/25 hover:bg-rose-500/40 border border-rose-400/50 py-1 text-[9px] font-extrabold text-rose-100 cursor-pointer"
                       >
-                        Тест: Босс
+                        Босс Ур.1
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="dev-test-boss5-btn"
+                        onClick={() => onDevTestAdventureMode('boss5')}
+                        className="rounded-lg bg-rose-600/35 hover:bg-rose-600/55 border border-rose-300/60 py-1 text-[9px] font-extrabold text-rose-100 cursor-pointer"
+                      >
+                        Босс Ур.5
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="dev-test-fortress-btn"
+                        onClick={() => onDevTestAdventureMode('fortress')}
+                        className="rounded-lg bg-lime-500/25 hover:bg-lime-500/40 border border-lime-400/50 py-1 text-[9px] font-extrabold text-lime-100 cursor-pointer"
+                      >
+                        Крепость
                       </button>
                       <button
                         type="button"
@@ -2391,7 +2425,15 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                         onClick={() => onDevTestAdventureMode('labyrinth')}
                         className="rounded-lg bg-amber-500/25 hover:bg-amber-500/40 border border-amber-400/50 py-1 text-[9px] font-extrabold text-amber-100 cursor-pointer"
                       >
-                        Тест: Лабиринт
+                        Лабиринт
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="dev-test-ruins-btn"
+                        onClick={() => onDevTestAdventureMode('ruins')}
+                        className="rounded-lg bg-purple-500/25 hover:bg-purple-500/40 border border-purple-400/50 py-1 text-[9px] font-extrabold text-purple-100 cursor-pointer"
+                      >
+                        Руины
                       </button>
                       <button
                         type="button"
@@ -2399,7 +2441,15 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                         onClick={() => onDevTestAdventureMode('safari')}
                         className="rounded-lg bg-cyan-500/25 hover:bg-cyan-500/40 border border-cyan-400/50 py-1 text-[9px] font-extrabold text-cyan-100 cursor-pointer"
                       >
-                        Тест: Охота
+                        Охота
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="dev-test-sky-btn"
+                        onClick={() => onDevTestAdventureMode('sky')}
+                        className="col-span-3 rounded-lg bg-sky-500/25 hover:bg-sky-500/40 border border-sky-400/50 py-1 text-[9px] font-extrabold text-sky-100 cursor-pointer"
+                      >
+                        Парящие острова (11 остр. + потоки ветра)
                       </button>
                     </div>
                   )}

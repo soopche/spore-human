@@ -95,28 +95,54 @@ export function resolveAdventureBossArchetype(
 }
 
 /**
- * Computes Adventure Boss Max HP (5x multiplied relative to baseline, scaled by difficulty & hero level).
+ * Determines how many combat phases the Adventure Boss has based on planet difficulty:
+ * - Difficulty 1: 1 phase (fair intro fight, no mid-fight shield/summon spikes)
+ * - Difficulty 2: 2 phases (Phase 2 triggers at <= 50% HP)
+ * - Difficulty 3+: 3 full phases (66% and 33% HP thresholds)
+ */
+export function getAdventureBossMaxPhases(difficulty: number): 1 | 2 | 3 {
+  const diff = Math.max(1, Math.min(10, Math.round(Number.isFinite(difficulty) ? difficulty : 1)));
+  if (diff <= 1) return 1;
+  if (diff === 2) return 2;
+  return 3;
+}
+
+/**
+ * Computes Adventure Boss Max HP scaled cleanly by difficulty:
+ * - Difficulty 1: ~3,500 HP (±175)
+ * - Difficulty 2: ~5,375 HP
+ * - Difficulty 3: ~7,250 HP
+ * - Difficulty 4: ~9,125 HP
+ * - Difficulty 5: ~11,000 HP (±550)
  */
 export function computeAdventureBossMaxHp(
   baseHp: number,
   difficulty: number,
   heroLevel: number
 ): number {
-  const safeBase = Math.max(400, Math.round(Number.isFinite(baseHp) ? baseHp : 1400));
+  const safeBase = Math.max(400, Math.round(Number.isFinite(baseHp) ? baseHp : 1450));
   const diff = Math.max(1, Math.min(10, Math.round(Number.isFinite(difficulty) ? difficulty : 1)));
   const lvl = Math.max(1, Math.min(50, Math.round(Number.isFinite(heroLevel) ? heroLevel : 1)));
-  const diffMult = 1 + (diff - 1) * 0.24;
-  const levelMult = 1 + Math.max(0, lvl - 1) * 0.045;
-  return Math.round(safeBase * 5 * diffMult * levelMult);
+  const anchorHp = 3500 + (Math.min(5, diff) - 1) * 1875 + Math.max(0, diff - 5) * 900;
+  const templateScale = Math.max(0.45, Math.min(1.15, safeBase / 1450));
+  const levelMult = 1 + Math.min(0.05, Math.max(0, lvl - 1) * 0.003);
+  return Math.round(anchorHp * templateScale * levelMult);
 }
 
 /**
- * Computes Adventure Boss Phase from HP ratio:
- * Phase 1: > 66%, Phase 2: 33%..66%, Phase 3: <= 33%
+ * Computes Adventure Boss Phase from HP ratio and difficulty-driven maxPhases (1, 2, or 3).
  */
-export function getAdventureBossPhase(hp: number, maxHp: number): 1 | 2 | 3 {
-  if (maxHp <= 0) return 3;
+export function getAdventureBossPhase(
+  hp: number,
+  maxHp: number,
+  maxPhases: 1 | 2 | 3 = 3
+): 1 | 2 | 3 {
+  if (maxPhases <= 1) return 1;
+  if (maxHp <= 0) return maxPhases;
   const ratio = hp / maxHp;
+  if (maxPhases === 2) {
+    return ratio <= 0.5 ? 2 : 1;
+  }
   if (ratio <= 0.33) return 3;
   if (ratio <= 0.66) return 2;
   return 1;
@@ -201,6 +227,7 @@ export interface AdventureBossRuntime {
   hp: number;
   maxHp: number;
   phase: 1 | 2 | 3;
+  maxPhases: 1 | 2 | 3;
   scale: number;
   alive: boolean;
   /** True during Artillery Leviathan Phase 2 (-40% melee damage taken!) */
@@ -244,6 +271,7 @@ export function createAdventureBossRuntime(params: {
     params.archetypeOverride ?? resolveAdventureBossArchetype(params.seed, params.biome);
   const meta = ADVENTURE_BOSS_ARCHETYPES[archetype];
   const maxHp = computeAdventureBossMaxHp(params.baseHp, params.difficulty, params.heroLevel);
+  const maxPhases = getAdventureBossMaxPhases(params.difficulty);
 
   let displayName = params.name;
   if (archetype === 'crystal_overlord' && params.biome === 'ice') {
@@ -266,6 +294,7 @@ export function createAdventureBossRuntime(params: {
     hp: maxHp,
     maxHp,
     phase: 1,
+    maxPhases,
     scale: params.scale ?? 2.35,
     alive: true,
     meleeShieldActive: false,
@@ -308,7 +337,7 @@ export function applyDamageToAdventureBoss(
   const prevPhase = boss.phase;
   boss.hp = Math.max(0, boss.hp - applied);
   boss.hitFlash = 0.22;
-  boss.phase = getAdventureBossPhase(boss.hp, boss.maxHp);
+  boss.phase = getAdventureBossPhase(boss.hp, boss.maxHp, boss.maxPhases);
   const phaseChanged = boss.phase !== prevPhase;
   if (phaseChanged) {
     if (boss.archetype === 'artillery_leviathan' && boss.phase === 2) {
@@ -334,7 +363,7 @@ export function applyDamageToAdventureBoss(
       boss.castHint = '☠ Кислотные залпы и ядовитые лужи!';
       boss.castHintTimer = 3.0;
     } else {
-      boss.castHint = `⚠ Фаза ${boss.phase}/3!`;
+      boss.castHint = `⚠ Фаза ${boss.phase}/${boss.maxPhases}!`;
       boss.castHintTimer = 2.6;
     }
   }
@@ -393,17 +422,19 @@ export function stepAdventureBoss(
   if (!boss.alive) return events;
 
   const meta = ADVENTURE_BOSS_ARCHETYPES[boss.archetype];
-  const diffMult = 1 + (Math.max(1, difficulty) - 1) * 0.14;
+  const clampedDiff = Math.max(1, Math.min(10, difficulty));
+  const diffMult = 0.72 + (clampedDiff - 1) * 0.11;
+  const diffCdScale = Math.max(0.88, 1.24 - (clampedDiff - 1) * 0.08);
   const speedBonus =
     boss.archetype === 'berserker_titan' && boss.phase >= 2 ? 1.4 : boss.phase === 3 ? 1.2 : 1.0;
   const cdFactor =
-    boss.archetype === 'berserker_titan' && boss.phase >= 2
+    (boss.archetype === 'berserker_titan' && boss.phase >= 2
       ? 0.72
       : boss.archetype === 'reaper_predator' && boss.phase === 3
         ? 0.68
         : boss.phase === 3
           ? 0.82
-          : 1.0;
+          : 1.0) * diffCdScale;
 
   boss.hitFlash = Math.max(0, boss.hitFlash - dt);
   if (boss.castHintTimer > 0) {
