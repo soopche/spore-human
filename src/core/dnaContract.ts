@@ -52,6 +52,7 @@ import {
   computeCreatureStats,
   createDefaultProgression,
   createZeroBonusStats,
+  normalizeProgression,
 } from './stats';
 
 export type SquadCommand = 'follow' | 'attack' | 'gather' | 'hold' | 'heal';
@@ -1060,20 +1061,20 @@ export function parseSporeAnalogDna(
     progObj.bonusStats && typeof progObj.bonusStats === 'object' ? progObj.bonusStats : {}
   ) as Record<string, unknown>;
   const zeroBonus = createZeroBonusStats();
-  const progression: PlayerProgression = {
+  const progression: PlayerProgression = normalizeProgression({
     level: Math.round(numOr(progObj.level, 1, 1, 50)),
-    xp: Math.round(numOr(progObj.xp, 0, 0, 999999)),
-    nextXp: Math.round(numOr(progObj.nextXp, 60, 20, 999999)),
-    unspentStatPoints: Math.round(numOr(progObj.unspentStatPoints, 0, 0, 100)),
+    xp: Math.round(numOr(progObj.xp, 0, 0, 999999999)),
+    nextXp: Math.round(numOr(progObj.nextXp, 60, 20, 999999999)),
+    unspentStatPoints: Math.round(numOr(progObj.unspentStatPoints, 0, 0, 200)),
     bonusStats: {
-      physique: Math.round(numOr(bonusObj.physique, zeroBonus.physique, 0, 50)),
-      agility: Math.round(numOr(bonusObj.agility, zeroBonus.agility, 0, 50)),
-      stamina: Math.round(numOr(bonusObj.stamina, zeroBonus.stamina, 0, 50)),
-      health: Math.round(numOr(bonusObj.health, zeroBonus.health, 0, 50)),
-      intellect: Math.round(numOr(bonusObj.intellect, zeroBonus.intellect, 0, 50)),
-      leadership: Math.round(numOr(bonusObj.leadership, zeroBonus.leadership, 0, 50)),
+      physique: Math.round(numOr(bonusObj.physique, zeroBonus.physique, 0, 100)),
+      agility: Math.round(numOr(bonusObj.agility, zeroBonus.agility, 0, 100)),
+      stamina: Math.round(numOr(bonusObj.stamina, zeroBonus.stamina, 0, 100)),
+      health: Math.round(numOr(bonusObj.health, zeroBonus.health, 0, 100)),
+      intellect: Math.round(numOr(bonusObj.intellect, zeroBonus.intellect, 0, 100)),
+      leadership: Math.round(numOr(bonusObj.leadership, zeroBonus.leadership, 0, 100)),
     },
-  };
+  });
 
   const eraIndex: EraIndex =
     typeof obj.eraIndex === 'number' && Number.isFinite(obj.eraIndex)
@@ -1672,6 +1673,8 @@ export function saveCreatureToStorage(save: CreatureSaveData): void {
         sticks: save.inventory?.sticks ?? 0,
         pearls: save.inventory?.pearls ?? 0,
       },
+      dnaPoints: Math.max(0, Math.round(save.dnaPoints ?? 0)),
+      progression: normalizeProgression(save.progression),
       diet: metrics.derived.diet,
       stats: metrics.core,
       era: getEraDefinition(save.eraIndex).legacyId,

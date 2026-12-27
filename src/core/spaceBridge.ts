@@ -11,7 +11,7 @@ import {
 import { EraIndex } from './erasCatalog';
 import { SquadClass } from './factionsSystem';
 import { DietType, EquippedPart, LEGACY_PART_ID_MAP, PARTS_BY_ID } from './partsCatalog';
-import { CoreStats, awardPlayerXp } from './stats';
+import { CoreStats, awardPlayerXp, normalizeProgression } from './stats';
 
 export const STAGE3_URL = (
   ((import.meta as unknown as { env?: Record<string, string | undefined> })?.env?.VITE_STAGE3_URL) ||
@@ -93,6 +93,8 @@ export interface SpaceToAdventureMission {
   playerName: string | null;
   /** Optional DNA & XP brought back from space when mode === 'home_visit' */
   dnaPoints?: number;
+  /** Optional remaining Stage 2 DNA reserve synced from Stage 3 (after space DNA exchanges) */
+  stage2DnaReserve?: number;
   xp?: number;
   /** Session-only guard so refreshing during home_visit does not double-grant DNA/XP */
   homeSyncApplied?: boolean;
@@ -322,11 +324,28 @@ export function buildStage3HandoffUrl(
 }
 
 /**
- * Persists the main campaign save first, then navigates to Stage 3 ("Космос").
+ * Persists the live campaign save (with exact live dnaPoints & normalized progression) first,
+ * then navigates to Stage 3 ("Космос").
  */
-export function launchToStage3(save: CreatureSaveData, activeCoop?: ActiveCoopHandoffInfo): string {
-  saveCreatureToStorage(save);
-  const targetUrl = buildStage3HandoffUrl(save, activeCoop);
+export function launchToStage3(
+  save: CreatureSaveData,
+  activeCoop?: ActiveCoopHandoffInfo,
+  liveDnaPoints?: number
+): string {
+  const freshSave: CreatureSaveData = {
+    ...save,
+    dnaPoints: Math.max(
+      0,
+      Math.round(
+        typeof liveDnaPoints === 'number' && Number.isFinite(liveDnaPoints)
+          ? liveDnaPoints
+          : save.dnaPoints ?? 0
+      )
+    ),
+    progression: normalizeProgression(save.progression),
+  };
+  saveCreatureToStorage(freshSave);
+  const targetUrl = buildStage3HandoffUrl(freshSave, activeCoop);
   if (typeof window !== 'undefined') {
     window.location.href = targetUrl;
   }
@@ -472,9 +491,12 @@ export function parseSpaceMissionPayload(rawInput: string): SpaceToAdventureMiss
   const planetTemplateId = cleanOptionalStr(obj.planetTemplateId, 64) ?? undefined;
   const rawDna =
     obj.dnaPoints !== undefined ? obj.dnaPoints : obj.dnaLoot !== undefined ? obj.dnaLoot : undefined;
+  const rawReserve = obj.stage2DnaReserve !== undefined ? obj.stage2DnaReserve : undefined;
   const rawXp = obj.xp !== undefined ? obj.xp : obj.xpGained !== undefined ? obj.xpGained : undefined;
-  const dnaPoints = rawDna !== undefined ? Math.round(clampNum(rawDna, 0, 0, 100000)) : undefined;
-  const xp = rawXp !== undefined ? Math.round(clampNum(rawXp, 0, 0, 100000)) : undefined;
+  const dnaPoints = rawDna !== undefined ? Math.round(clampNum(rawDna, 0, 0, 1000000)) : undefined;
+  const stage2DnaReserve =
+    rawReserve !== undefined ? Math.round(clampNum(rawReserve, 0, 0, 10000000)) : undefined;
+  const xp = rawXp !== undefined ? Math.round(clampNum(rawXp, 0, 0, 1000000)) : undefined;
 
   return {
     mode,
@@ -502,6 +524,7 @@ export function parseSpaceMissionPayload(rawInput: string): SpaceToAdventureMiss
     isHost: Boolean(obj.isHost),
     playerName: cleanOptionalStr(obj.playerName, 32),
     ...(dnaPoints !== undefined ? { dnaPoints } : {}),
+    ...(stage2DnaReserve !== undefined ? { stage2DnaReserve } : {}),
     ...(xp !== undefined ? { xp } : {}),
     ...(obj.homeSyncApplied ? { homeSyncApplied: true } : {}),
     isLocalDevTest: Boolean(obj.isLocalDevTest),
@@ -570,16 +593,25 @@ export function syncHomeSaveFromSpaceVisit(
     }
   }
 
-  const addedDna = Math.max(0, Math.round(mission.dnaPoints ?? 0));
+  const hasReserve =
+    typeof mission.stage2DnaReserve === 'number' && Number.isFinite(mission.stage2DnaReserve);
+  const addedDna = hasReserve ? 0 : Math.max(0, Math.round(mission.dnaPoints ?? 0));
+  const nextDnaPoints = hasReserve
+    ? Math.max(0, Math.round(mission.stage2DnaReserve!))
+    : Math.max(0, Math.round((homeSave.dnaPoints ?? 0) + addedDna));
+
+  // Preserve native homeSave.progression (level, xp, nextXp, unspentStatPoints, bonusStats)
+  // and guard against any corrupted/reset nextXp below getNextXpForLevel(level).
+  const safeHomeProgression = normalizeProgression(homeSave.progression);
   const addedXp = Math.max(0, Math.round(mission.xp ?? 0));
   const xpOut =
     addedXp > 0
-      ? awardPlayerXp(homeSave.progression, addedXp)
-      : { updated: homeSave.progression, leveledUp: false };
+      ? awardPlayerXp(safeHomeProgression, addedXp)
+      : { updated: safeHomeProgression, leveledUp: false };
 
   const nextSave: CreatureSaveData = {
     ...homeSave,
-    dnaPoints: Math.max(0, Math.round(homeSave.dnaPoints + addedDna)),
+    dnaPoints: nextDnaPoints,
     progression: xpOut.updated,
     squad: {
       ...homeSave.squad,

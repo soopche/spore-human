@@ -421,6 +421,7 @@ interface GameHUDProps {
   onDevAdvanceEscalation?: () => void;
   onLaunchToStage3?: () => void;
   onDevTestAdventure?: () => void;
+  onDevTestAdventureMode?: (mode: 'boss' | 'labyrinth' | 'safari') => void;
   onOpenCoopModal: () => void;
   onLeaveCoop: () => void;
   onSendCoopChat: (text: string) => void;
@@ -533,6 +534,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onDevAdvanceEscalation,
   onLaunchToStage3,
   onDevTestAdventure,
+  onDevTestAdventureMode,
   onOpenCoopModal,
   onLeaveCoop,
   onSendCoopChat,
@@ -1108,42 +1110,98 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           {adventureHud.bossHud && (
             <div
               data-testid="adventure-boss-bar"
-              className={`rounded-xl bg-[#180a0d]/94 border px-3 py-2 shadow-2xl ${
+              className={`rounded-xl bg-[#180a0d]/95 border px-3 py-2 shadow-2xl ${
                 adventureHud.bossHud.phase === 3
-                  ? 'border-rose-400/90'
+                  ? 'border-rose-400/95'
                   : adventureHud.bossHud.phase === 2
-                    ? 'border-amber-400/80'
-                    : 'border-rose-500/55'
+                    ? 'border-amber-400/85'
+                    : 'border-rose-500/60'
               }`}
             >
-              <div className="flex items-center justify-between text-[11px] mb-1">
-                <span className="inline-flex items-center gap-1.5 font-display font-bold text-amber-200">
-                  <Skull className="w-3.5 h-3.5 text-rose-400" />
-                  {adventureHud.bossHud.name}
-                  <span className="rounded bg-amber-400 px-1.5 py-0.5 text-[9px] font-extrabold uppercase text-slate-950">
+              <div className="flex items-center justify-between gap-2 text-[11px] mb-0.5">
+                <span className="inline-flex items-center gap-1.5 font-display font-bold text-amber-200 truncate">
+                  <Skull className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                  <span className="truncate">{adventureHud.bossHud.name}</span>
+                  <span className="shrink-0 rounded bg-amber-400 px-1.5 py-0.5 text-[9px] font-extrabold uppercase text-slate-950">
                     ФАЗА {adventureHud.bossHud.phase}/3
                   </span>
                 </span>
-                <span className="font-mono-num tabular-nums text-[10px] text-rose-200">
+                <span className="shrink-0 font-mono-num tabular-nums text-[10px] font-bold text-rose-200">
                   {adventureHud.bossHud.hp} / {adventureHud.bossHud.maxHp}
                 </span>
               </div>
-              <div className="h-2 w-full rounded-full bg-black/60 overflow-hidden">
+              <div className="flex items-center justify-between gap-1.5 text-[9px] text-rose-200/90 mb-1">
+                <span className="truncate">{adventureHud.bossHud.roleBadgeRu}</span>
+                {adventureHud.bossHud.meleeShieldActive && (
+                  <span className="shrink-0 rounded bg-cyan-500/25 border border-cyan-300/60 px-1.5 py-0.5 text-[9px] font-extrabold text-cyan-100">
+                    🛡 ЩИТ -40% ВБЛИЗИ
+                  </span>
+                )}
+              </div>
+              <div className="relative h-2.5 w-full rounded-full bg-black/65 overflow-hidden border border-white/10">
                 <div
-                  className="h-full rounded-full bg-rose-500 transition-all duration-150"
+                  className={`h-full rounded-full transition-all duration-150 ${
+                    adventureHud.bossHud.phase === 3
+                      ? 'bg-rose-500'
+                      : adventureHud.bossHud.phase === 2
+                        ? 'bg-amber-500'
+                        : 'bg-rose-600'
+                  }`}
                   style={{
                     width: `${Math.max(
                       0,
-                      Math.min(100, (adventureHud.bossHud.hp / Math.max(1, adventureHud.bossHud.maxHp)) * 100)
+                      Math.min(
+                        100,
+                        (adventureHud.bossHud.hp / Math.max(1, adventureHud.bossHud.maxHp)) * 100
+                      )
                     )}%`,
                   }}
                 />
+                <span
+                  aria-hidden="true"
+                  data-testid="boss-phase-tick-33"
+                  className="absolute top-0 bottom-0 left-[33.33%] w-[2px] bg-white/80"
+                />
+                <span
+                  aria-hidden="true"
+                  data-testid="boss-phase-tick-66"
+                  className="absolute top-0 bottom-0 left-[66.66%] w-[2px] bg-white/80"
+                />
               </div>
               {adventureHud.bossHud.warning && (
-                <div className="mt-1.5 rounded-lg bg-rose-600/95 px-2.5 py-1 text-center text-[11px] font-extrabold text-white">
+                <div
+                  data-testid="adventure-boss-warning"
+                  className="mt-1.5 rounded-lg bg-rose-600/95 border border-amber-300/70 px-2.5 py-1 text-center text-[11px] font-extrabold text-white shadow-md"
+                >
                   {adventureHud.bossHud.warning}
                 </div>
               )}
+            </div>
+          )}
+
+          {adventureHud.safariWaveHud && (
+            <div
+              data-testid="adventure-safari-wave-hud"
+              className="rounded-xl bg-[#1a1207]/94 border border-amber-400/55 px-3 py-1.5 shadow-xl flex items-center justify-between gap-2 text-[11px]"
+            >
+              <span className="font-extrabold text-amber-200">
+                Волна врагов #{adventureHud.safariWaveHud.waveNumber} · Осталось:{' '}
+                <span className="font-mono-num text-rose-300">
+                  {adventureHud.safariWaveHud.aliveCount}
+                </span>
+              </span>
+              <span className="font-mono-num text-[10px] font-bold text-amber-100/90 shrink-0">
+                След. волна: {Math.max(0, Math.ceil(adventureHud.safariWaveHud.nextWaveInSec))}с
+              </span>
+            </div>
+          )}
+
+          {(hud.playerStunTimer ?? 0) > 0.05 && (
+            <div
+              data-testid="adventure-stun-badge"
+              className="rounded-xl bg-amber-500/95 border border-yellow-200 px-3 py-1.5 text-center text-xs font-extrabold text-slate-950 shadow-2xl animate-pulse"
+            >
+              ⚡ ОГЛУШЁН · {(hud.playerStunTimer ?? 0).toFixed(1)}с
             </div>
           )}
 
@@ -1165,6 +1223,60 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </button>
             </div>
           )}
+        </div>
+      )}
+
+      {/* LABYRINTH FOG-OF-WAR MINIMAP (Adventure Labyrinth Only) */}
+      {adventureHud?.labyrinthMinimap && gameState === 'playing' && !modalOpen && (
+        <div
+          data-testid="adventure-labyrinth-minimap"
+          className="fixed bottom-16 right-3 z-20 rounded-xl bg-[#07131c]/94 border border-sky-400/45 p-2 shadow-2xl pointer-events-none"
+        >
+          <div className="flex items-center justify-between gap-2 text-[9px] font-bold text-sky-200 mb-1">
+            <span>Карта лабиринта</span>
+            <span className="font-mono-num text-amber-200">
+              {adventureHud.labyrinthMinimap.exploredCount}/{adventureHud.labyrinthMinimap.totalOpenCells}
+            </span>
+          </div>
+          <div
+            className="grid gap-[1px] bg-slate-950 p-[2px] rounded-md border border-white/10"
+            style={{
+              gridTemplateColumns: `repeat(${adventureHud.labyrinthMinimap.gridSize}, 8px)`,
+              gridTemplateRows: `repeat(${adventureHud.labyrinthMinimap.gridSize}, 8px)`,
+            }}
+          >
+            {Array.from(adventureHud.labyrinthMinimap.cells).map((cell, idx) => {
+              const gSize = adventureHud.labyrinthMinimap!.gridSize;
+              const cx = idx % gSize;
+              const rz = Math.floor(idx / gSize);
+              const isPlayer =
+                cx === adventureHud.labyrinthMinimap!.playerCol &&
+                rz === adventureHud.labyrinthMinimap!.playerRow;
+              let bg = 'bg-slate-950/90';
+              if (cell === '#') bg = 'bg-slate-600/90';
+              else if (cell === '.') bg = 'bg-sky-900/80';
+              else if (cell === 'K') bg = 'bg-amber-400';
+              else if (cell === 'V') bg = 'bg-cyan-400';
+              else if (cell === 'D') bg = 'bg-emerald-400';
+              return (
+                <div
+                  key={`${cx}_${rz}`}
+                  className={`w-[8px] h-[8px] rounded-[1px] ${isPlayer ? 'bg-white ring-1 ring-rose-400' : bg}`}
+                />
+              );
+            })}
+          </div>
+          <div className="mt-1 flex items-center justify-between text-[8px] text-slate-300">
+            <span className="inline-flex items-center gap-1">
+              <span className="w-1.5 h-1.5 rounded-full bg-white inline-block" />Вы
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="w-1.5 h-1.5 rounded-sm bg-amber-400 inline-block" />Ключ
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="w-1.5 h-1.5 rounded-sm bg-cyan-400 inline-block" />Зал
+            </span>
+          </div>
         </div>
       )}
 
@@ -2262,6 +2374,34 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     >
                       Тест высадки (случайный квест)
                     </button>
+                  )}
+                  {onDevTestAdventureMode && (
+                    <div className="col-span-2 grid grid-cols-3 gap-1">
+                      <button
+                        type="button"
+                        data-testid="dev-test-boss-btn"
+                        onClick={() => onDevTestAdventureMode('boss')}
+                        className="rounded-lg bg-rose-500/25 hover:bg-rose-500/40 border border-rose-400/50 py-1 text-[9px] font-extrabold text-rose-100 cursor-pointer"
+                      >
+                        Тест: Босс
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="dev-test-labyrinth-btn"
+                        onClick={() => onDevTestAdventureMode('labyrinth')}
+                        className="rounded-lg bg-amber-500/25 hover:bg-amber-500/40 border border-amber-400/50 py-1 text-[9px] font-extrabold text-amber-100 cursor-pointer"
+                      >
+                        Тест: Лабиринт
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="dev-test-safari-btn"
+                        onClick={() => onDevTestAdventureMode('safari')}
+                        className="rounded-lg bg-cyan-500/25 hover:bg-cyan-500/40 border border-cyan-400/50 py-1 text-[9px] font-extrabold text-cyan-100 cursor-pointer"
+                      >
+                        Тест: Охота
+                      </button>
+                    </div>
                   )}
                 </div>
                 <div>

@@ -196,6 +196,7 @@ import {
   awardSkillXp,
   computeCombatDamage,
   computeCreatureStats,
+  normalizeProgression,
   spendStatPoint,
   stepFlightExhaustion,
   tickNeeds,
@@ -333,6 +334,10 @@ interface WorldSceneProps {
   onOpenCoopModal: () => void;
   onLeaveCoop: () => void;
   onDevTestAdventure?: (currentSave: CreatureSaveData) => void;
+  onDevTestAdventureMode?: (
+    currentSave: CreatureSaveData,
+    mode: 'boss' | 'labyrinth' | 'safari'
+  ) => void;
   adventureMission?: SpaceToAdventureMission | null;
   adventurePlanet?: AdventurePlanetDefinition | null;
   homeVisitMission?: SpaceToAdventureMission | null;
@@ -631,6 +636,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
   onOpenCoopModal,
   onLeaveCoop,
   onDevTestAdventure,
+  onDevTestAdventureMode,
   adventureMission = null,
   adventurePlanet = null,
   homeVisitMission = null,
@@ -668,9 +674,24 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
   const roomSettlementsRef = useRef<MqttSettlementRecord[]>(roomSettlements);
   roomSettlementsRef.current = roomSettlements;
 
-  const [progressionState, setProgressionState] = useState(() => save.progression);
+  const [progressionState, setProgressionState] = useState(() =>
+    normalizeProgression(save.progression)
+  );
   const progressionRef = useRef(progressionState);
   progressionRef.current = progressionState;
+
+  useEffect(() => {
+    if (!isHomeVisit) return;
+    const normalized = normalizeProgression(save.progression);
+    progressionRef.current = normalized;
+    setProgressionState(normalized);
+  }, [
+    isHomeVisit,
+    homeVisitMission?.missionInstanceId,
+    save.progression.level,
+    save.progression.xp,
+    save.progression.nextXp,
+  ]);
 
   const metrics = useMemo(
     () =>
@@ -1091,6 +1112,9 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         : groundHeightAt(x, z);
     const activeWaterLevel = isAdventure ? -999 : WATER_LEVEL;
     let adventureLayer: AdventureWorldLayer | null = null;
+    let adventureSlowTimer = 0;
+    let adventureDomeToastCd = 0;
+    const adventureAllyStunTimers = new Map<string, number>();
 
     const terrain = buildTerrainMesh();
     const water = buildWaterMesh(isSoftwareGl);
@@ -3503,7 +3527,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         campResources: { ...state.campResources },
         vehicles: normalizeVehicleFleet(state.vehicles),
         factions: state.factions.map((f) => ({ ...f })),
-        progression: { ...progressionRef.current, bonusStats: { ...progressionRef.current.bonusStats } },
+        progression: normalizeProgression(progressionRef.current),
         skills: {
           melee: { ...state.skills.melee },
           ranged: { ...state.skills.ranged },
@@ -6814,8 +6838,52 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           onHitConfirm: () => {
             state.hitmarkerTimer = 0.22;
           },
+          stunPlayer: (durationSec) => {
+            if (state.isGuarding || state.playerStunImmunityTimer > 0) return;
+            const dur = Math.max(0.4, Math.min(2.2, durationSec));
+            state.playerStunTimer = Math.max(state.playerStunTimer, dur);
+            state.playerStunImmunityTimer = dur + 1.6;
+            spawnFloatingDamage(playerPos, `⚡ ОГЛУШЁН (${dur.toFixed(1)}с)`, '#fde047');
+            spawnParticles(playerPos.clone().add(new THREE.Vector3(0, 1.35, 0)), 14, '#22d3ee', 5.4, 0.85);
+            soundEngine.play('hit');
+          },
+          slowPlayer: (durationSec) => {
+            adventureSlowTimer = Math.max(adventureSlowTimer, Math.max(0.5, durationSec));
+          },
+          stunAlly: (allyId, durationSec) => {
+            const cur = adventureAllyStunTimers.get(allyId) ?? 0;
+            adventureAllyStunTimers.set(allyId, Math.max(cur, Math.max(0.4, durationSec)));
+            const target = allies.find((a) => a.id === allyId && a.recruited && a.reviveTimer <= 0);
+            if (target) {
+              spawnParticles(target.pos.clone().add(new THREE.Vector3(0, 1.1, 0)), 8, '#fde047', 4.2, 0.65);
+            }
+          },
         }
       );
+
+      // Sync player, camera, dropship camp anchor, and squad to effective adventure spawn (e.g. 15x15 labyrinth gate)
+      const effDrop = adventureLayer.effectiveDropshipPos;
+      const effSpawn = adventureLayer.effectivePlayerSpawn;
+      homeCampPos.set(effDrop.x, sampleGroundY(effDrop.x, effDrop.z, effDrop.y), effDrop.z);
+      playerPos.set(effSpawn.x, sampleGroundY(effSpawn.x, effSpawn.z, effSpawn.y), effSpawn.z);
+      playerYaw = effSpawn.yaw;
+      camYaw = playerYaw - Math.PI;
+      playerRig.root.position.copy(playerPos);
+      playerRig.root.rotation.y = playerYaw;
+      camera.position.set(
+        playerPos.x + Math.sin(camYaw) * camDist,
+        playerPos.y + 4.4,
+        playerPos.z + Math.cos(camYaw) * camDist
+      );
+      camera.lookAt(playerPos.x, playerPos.y + 1.5, playerPos.z);
+      allies.forEach((al, idx) => {
+        if (!al.recruited) return;
+        const ang = (idx / Math.max(1, allies.length)) * Math.PI * 2;
+        const ax = playerPos.x + Math.cos(ang) * 2.6;
+        const az = playerPos.z + Math.sin(ang) * 2.6;
+        al.pos.set(ax, sampleGroundY(ax, az, playerPos.y), az);
+        al.rig.root.position.copy(al.pos);
+      });
 
       evacuateAdventureRef.current = (forcedStatus?: AdventureResultStatus) => {
         if (!adventureLayer || adventureOutcomeRef.current) return;
@@ -8955,6 +9023,19 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         if (state.playerStunTimer > 0) {
           state.playerStunTimer = Math.max(0, state.playerStunTimer - dt);
         }
+        if (isAdventure) {
+          if (adventureSlowTimer > 0) {
+            adventureSlowTimer = Math.max(0, adventureSlowTimer - dt);
+          }
+          if (adventureDomeToastCd > 0) {
+            adventureDomeToastCd = Math.max(0, adventureDomeToastCd - dt);
+          }
+          for (const [aid, rem] of adventureAllyStunTimers.entries()) {
+            const nextRem = rem - dt;
+            if (nextRem <= 0) adventureAllyStunTimers.delete(aid);
+            else adventureAllyStunTimers.set(aid, nextRem);
+          }
+        }
         if (state.playerPoisonTimer > 0) {
           state.playerPoisonTimer = Math.max(0, state.playerPoisonTimer - dt);
           state.playerPoisonTickCd -= dt;
@@ -9136,9 +9217,11 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
             ? Math.max(0.58, 1 - slopeRise * 0.35 * (1 - m.derived.slopeStability))
             : 1.0;
 
-        const targetSpeed = isSwimming
-          ? m.derived.swimSpeed * (wantSprint ? 1.45 : 1.0)
-          : (wantSprint ? m.derived.sprintSpeed : m.derived.walkSpeed) * slopeMult;
+        const advSlowMult = isAdventure && adventureSlowTimer > 0 ? 0.55 : 1.0;
+        const targetSpeed =
+          (isSwimming
+            ? m.derived.swimSpeed * (wantSprint ? 1.45 : 1.0)
+            : (wantSprint ? m.derived.sprintSpeed : m.derived.walkSpeed) * slopeMult) * advSlowMult;
 
         const accel = isSwimming ? 7.5 : isGrounded ? 15.0 : wingType !== 'none' ? 8.2 : 5.5;
         const blend = 1 - Math.exp(-accel * dt);
@@ -9293,6 +9376,16 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
 
         playerPos.addScaledVector(playerVel, dt);
         if (isAdventure && adventurePlanet && adventureLayer) {
+          if (adventureLayer.flyCeilingY !== null && playerPos.y > adventureLayer.flyCeilingY) {
+            playerPos.y = Math.min(playerPos.y, adventureLayer.flyCeilingY + 0.35);
+            playerVel.y = Math.min(playerVel.y, -4.8);
+            state.needs.stamina = Math.max(0, state.needs.stamina - 44 * dt);
+            if (adventureDomeToastCd <= 0) {
+              adventureDomeToastCd = 2.6;
+              showToast('Энергокупол лабиринта: перелёт заблокирован!', 2.5);
+              spawnParticles(playerPos.clone().add(new THREE.Vector3(0, 1.5, 0)), 10, '#38bdf8', 4.6, 0.7);
+            }
+          }
           const wRes = adventureLayer.resolveWallCollision(playerPos.x, playerPos.z, playerPos.y, 0.82);
           playerPos.x = wRes.x;
           playerPos.z = wRes.z;
@@ -9908,7 +10001,10 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
             }
           }
         } else {
-          if (!state.respawn.active && p.pos.distanceTo(playerPos) < (activeVehDef ? 2.0 : 1.35)) {
+          if (adventureLayer && adventureLayer.resolveWallCollision(p.pos.x, p.pos.z, p.pos.y, 0.32).collided) {
+            spawnParticles(p.pos.clone(), 5, '#94a3b8', 2.8, 0.48);
+            hit = true;
+          } else if (!state.respawn.active && p.pos.distanceTo(playerPos) < (activeVehDef ? 2.0 : 1.35)) {
             applyPlayerOrVehicleDamage(p.damage, {
               trauma: 0.28,
               attackKind: 'ranged',
@@ -9975,6 +10071,12 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         ally.attackCd = Math.max(0, ally.attackCd - dt);
         ally.attackAnim = Math.max(0, ally.attackAnim - dt * 2.5);
         ally.hitFlash = Math.max(0, ally.hitFlash - dt * 4.0);
+        if (isAdventure && (adventureAllyStunTimers.get(ally.id) ?? 0) > 0) {
+          ally.vel.set(0, 0, 0);
+          ally.rig.root.position.copy(ally.pos);
+          ally.rig.root.rotation.y = ally.yaw;
+          continue;
+        }
         // Food-only ally need (NO thirst/sleep for allies!): auto-eats near camp or under Heal order
         if (ally.recruited) {
           const nearHomeCampForFood =
@@ -12087,7 +12189,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
 
       // 5.4 PLANETARY ADVENTURE LAYER UPDATE (handcrafted alien quests, traps, puzzles, turrets, safari & super-boss)
       if (isAdventure && adventureLayer && gameStateRef.current === 'playing' && !adventureOutcomeRef.current) {
-        adventureLayer.update(dt, elapsed, playerPos, allies, vision.effectiveRangeMeters);
+        adventureLayer.update(dt, elapsed, playerPos, playerYaw, allies, vision.effectiveRangeMeters);
       }
 
       // 5.5 DYNAMIC RANDOM WORLD EVENTS (Sky Beacon + Capture / Alpha Hunt + Rare Trophy & DNA)
@@ -13171,7 +13273,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           }
         }
 
-        const advHudSnap = adventureLayer ? adventureLayer.getHudSnapshot(playerPos) : null;
+        const advHudSnap = adventureLayer ? adventureLayer.getHudSnapshot(playerPos, playerYaw) : null;
         if (adventureLayer) {
           setAdventureHud(advHudSnap);
         }
@@ -13580,7 +13682,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
             playerName: coopSessionRef.current.playerName,
           }
         : undefined;
-    launchToStage3(snap, activeCoop);
+    launchToStage3(snap, activeCoop, snap.dnaPoints);
   }, [isHomeVisit, handleReturnFromHomeVisit, mqttClient, onSyncSave]);
   launchSpaceRef.current = handleLaunchToStage3;
 
@@ -13588,6 +13690,14 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
     const snap = actionsRef.current.flushSave();
     onDevTestAdventure?.(snap);
   }, [onDevTestAdventure]);
+
+  const handleDevTestAdventureMode = useCallback(
+    (mode: 'boss' | 'labyrinth' | 'safari') => {
+      const snap = actionsRef.current.flushSave();
+      onDevTestAdventureMode?.(snap, mode);
+    },
+    [onDevTestAdventureMode]
+  );
 
   const handleReturnAdventureToOrbit = useCallback(() => {
     if (!adventureOutcome || !adventureMission) return;
@@ -13714,6 +13824,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         onDevAdvanceEscalation={() => actionsRef.current.devAdvanceEscalation()}
         onLaunchToStage3={handleLaunchToStage3}
         onDevTestAdventure={onDevTestAdventure ? handleDevTestAdventure : undefined}
+        onDevTestAdventureMode={onDevTestAdventureMode ? handleDevTestAdventureMode : undefined}
         onOpenCoopModal={onOpenCoopModal}
         onLeaveCoop={onLeaveCoop}
         onSendCoopChat={(txt) => actionsRef.current.sendCoopChat(txt)}

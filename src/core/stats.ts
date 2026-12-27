@@ -136,27 +136,84 @@ export function createDefaultProgression(): PlayerProgression {
   };
 }
 
+export function getNextXpForLevel(level: number): number {
+  const safeLevel = Math.max(1, Math.min(50, Math.floor(Number.isFinite(level) ? level : 1)));
+  let req = 60;
+  for (let l = 1; l < safeLevel; l++) {
+    req = Math.round(req * 1.45);
+  }
+  return req;
+}
+
+export function normalizeProgression(
+  prog: Partial<PlayerProgression> | null | undefined
+): PlayerProgression {
+  const base = createDefaultProgression();
+  if (!prog || typeof prog !== 'object') return base;
+  const rawLevel = typeof prog.level === 'number' && Number.isFinite(prog.level) ? prog.level : 1;
+  const level = Math.max(1, Math.min(50, Math.round(rawLevel)));
+  const expectedNextXp = getNextXpForLevel(level);
+  const rawNextXp =
+    typeof prog.nextXp === 'number' && Number.isFinite(prog.nextXp)
+      ? Math.round(prog.nextXp)
+      : expectedNextXp;
+  const nextXp =
+    level > 1 && rawNextXp < expectedNextXp
+      ? expectedNextXp
+      : Math.max(expectedNextXp, rawNextXp);
+  const rawXp = typeof prog.xp === 'number' && Number.isFinite(prog.xp) ? Math.round(prog.xp) : 0;
+  const xp = Math.max(0, Math.min(nextXp - 1, rawXp));
+  const rawUnspent =
+    typeof prog.unspentStatPoints === 'number' && Number.isFinite(prog.unspentStatPoints)
+      ? Math.round(prog.unspentStatPoints)
+      : 0;
+  const unspentStatPoints = Math.max(0, Math.min(200, rawUnspent));
+  const b = (
+    prog.bonusStats && typeof prog.bonusStats === 'object' ? prog.bonusStats : {}
+  ) as Partial<CoreStats>;
+  const clampBonus = (v: unknown) =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(100, Math.round(v))) : 0;
+  return {
+    level,
+    xp,
+    nextXp,
+    unspentStatPoints,
+    bonusStats: {
+      physique: clampBonus(b.physique),
+      agility: clampBonus(b.agility),
+      stamina: clampBonus(b.stamina),
+      health: clampBonus(b.health),
+      intellect: clampBonus(b.intellect),
+      leadership: clampBonus(b.leadership),
+    },
+  };
+}
+
 export function awardPlayerXp(
   prog: PlayerProgression,
   gainedXp: number
 ): { updated: PlayerProgression; leveledUp: boolean } {
-  let level = prog.level;
-  let xp = prog.xp + Math.max(0, Math.round(gainedXp));
-  let nextXp = prog.nextXp;
-  let unspentStatPoints = prog.unspentStatPoints;
+  const safeProg = normalizeProgression(prog);
+  let level = safeProg.level;
+  let xp = safeProg.xp + Math.max(0, Math.round(gainedXp));
+  let nextXp = safeProg.nextXp;
+  let unspentStatPoints = safeProg.unspentStatPoints;
   let leveledUp = false;
 
-  while (xp >= nextXp) {
+  while (xp >= nextXp && level < 50) {
     xp -= nextXp;
     level += 1;
     unspentStatPoints += 2;
-    nextXp = Math.round(nextXp * 1.45);
+    nextXp = getNextXpForLevel(level);
     leveledUp = true;
+  }
+  if (xp >= nextXp) {
+    xp = nextXp - 1;
   }
 
   return {
     updated: {
-      ...prog,
+      ...safeProg,
       level,
       xp,
       nextXp,

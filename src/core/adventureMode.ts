@@ -18,7 +18,7 @@ import {
 } from './spaceBridge';
 import { getEraDefinition } from './erasCatalog';
 import { EquippedPart, PARTS_BY_ID } from './partsCatalog';
-import { CoreStats, computeCreatureStats, createDefaultProgression } from './stats';
+import { CoreStats, computeCreatureStats, createDefaultProgression, normalizeProgression } from './stats';
 
 export interface AdventureBiomeConfig {
   id: AdventureBiome;
@@ -265,9 +265,11 @@ export function buildAdventureTempSave(mission: SpaceToAdventureMission): Creatu
     leadership: Math.max(0, Math.round(targetStats.leadership - zeroMetrics.core.leadership)),
   };
 
-  const progression = createDefaultProgression();
-  progression.level = Math.max(1, Math.round(mission.hero.heroLevel || 1));
-  progression.bonusStats = bonusStats;
+  const progression = normalizeProgression({
+    ...createDefaultProgression(),
+    level: Math.max(1, Math.round(mission.hero.heroLevel || 1)),
+    bonusStats,
+  });
 
   const finalMetrics = computeCreatureStats(parts, mission.hero.diet, bonusStats, posture, []);
 
@@ -795,6 +797,9 @@ export interface BuildAdventureResultParams {
   capturedCreatures: string[];
   planetConquered: boolean;
   survivingSquad: Stage2SquadExportItem[];
+  bonusDnaLoot?: number;
+  bonusCreditsLoot?: number;
+  bossDefeated?: boolean;
 }
 
 /**
@@ -804,21 +809,37 @@ export function buildAdventureResultPayload(
   params: BuildAdventureResultParams
 ): AdventureToSpaceResult {
   const diff = Math.max(1, Math.min(10, params.mission.difficulty));
-  const diffMult = 1 + (diff - 1) * 0.28;
+  const diffMult = 1 + (diff - 1) * 0.3;
   const victoryBonus = params.status === 'victory' ? 1 : params.status === 'evacuated' ? 0.45 : 0.2;
+  const bossBonusMult = params.bossDefeated ? 1 : 0;
 
-  const xpGained = Math.round((140 * victoryBonus + params.kills * 22 + params.capturedCreatures.length * 45) * diffMult);
-  const dnaLoot = Math.round((95 * victoryBonus + params.kills * 14 + params.relics.length * 60) * diffMult);
-  const creditsLoot = Math.round(
-    (260 * victoryBonus +
-      params.kills * 35 +
-      params.relics.length * 140 +
-      params.capturedCreatures.length * 90 +
-      (params.planetConquered ? 320 : 0)) *
+  const xpGained = Math.round(
+    (180 * victoryBonus +
+      params.kills * 26 +
+      params.capturedCreatures.length * 55 +
+      bossBonusMult * 220) *
       diffMult
   );
+  const dnaLoot =
+    Math.round(
+      (120 * victoryBonus +
+        params.kills * 18 +
+        params.relics.length * 85 +
+        bossBonusMult * 160) *
+        diffMult
+    ) + Math.max(0, Math.round(params.bonusDnaLoot ?? 0));
+  const creditsLoot =
+    Math.round(
+      (340 * victoryBonus +
+        params.kills * 42 +
+        params.relics.length * 190 +
+        params.capturedCreatures.length * 115 +
+        (params.planetConquered ? 420 : 0) +
+        bossBonusMult * 460) *
+        diffMult
+    ) + Math.max(0, Math.round(params.bonusCreditsLoot ?? 0));
 
-  // Survivors gain +1 level and +12 maxHp on victorious missions!
+  // Survivors gain +1 level and +14 maxHp on victorious missions!
   const squadSurvivors: Stage2SquadExportItem[] = params.survivingSquad.map((m) => {
     const levelGain = params.status === 'victory' ? 1 : 0;
     return {
@@ -997,4 +1018,43 @@ export function createRandomTestMission(
     playerName: save.stage1Session?.playerName ?? save.species,
     isLocalDevTest: true,
   };
+}
+
+let devBossArchetypeCycle = 0;
+
+/**
+ * Quick-launch targeted test mission for Dev Panel buttons:
+ * - 'boss': Super-Boss Arena (cycles through all 4 boss archetypes across clicks)
+ * - 'labyrinth': 15x15 Tall-Wall Labyrinth with 4 cyclic traps & fog-of-war minimap
+ * - 'safari': Desert Safari with escalating hostile predator waves & Elite Alphas
+ */
+export function createTargetedTestMission(
+  save: CreatureSaveData,
+  target: 'boss' | 'labyrinth' | 'safari'
+): SpaceToAdventureMission {
+  if (target === 'boss') {
+    // Seeds 1002, 1003, 1004, 1005 map cleanly to all 4 boss archetypes on biome 'ice'
+    const cycleIdx = devBossArchetypeCycle++;
+    const seed = 1002 + (cycleIdx % 4);
+    return createRandomTestMission(save, {
+      planetTemplateId: 'p02_ice_boss_arena',
+      questType: 'super_boss',
+      biome: 'ice',
+      seed,
+    });
+  }
+  if (target === 'labyrinth') {
+    return createRandomTestMission(save, {
+      planetTemplateId: 'p01_lava_labyrinth',
+      questType: 'labyrinth',
+      biome: 'volcanic',
+      seed: 20400 + Math.floor(Math.random() * 500),
+    });
+  }
+  return createRandomTestMission(save, {
+    planetTemplateId: 'p05_desert_safari',
+    questType: 'safari_capture',
+    biome: 'desert',
+    seed: 50500 + Math.floor(Math.random() * 500),
+  });
 }

@@ -48,7 +48,11 @@ import {
   saveAdventureSession,
   syncHomeSaveFromSpaceVisit,
 } from './core/spaceBridge';
-import { buildAdventureTempSave, createRandomTestMission } from './core/adventureMode';
+import {
+  buildAdventureTempSave,
+  createRandomTestMission,
+  createTargetedTestMission,
+} from './core/adventureMode';
 import type { AdventurePlanetDefinition } from './adventures/planetTypes';
 import { loadAdventurePlanet } from './adventures/planetRegistry';
 const CoopLobbyModal = lazy(() =>
@@ -969,6 +973,17 @@ export default function App() {
     setScreen('adventure');
   }, []);
 
+  const handleDevTestAdventureMode = useCallback(
+    (currentSave: CreatureSaveData, mode: 'boss' | 'labyrinth' | 'safari') => {
+      const testMission = createTargetedTestMission(currentSave, mode);
+      saveAdventureSession(testMission);
+      setHomeVisitMission(null);
+      setAdventureMission(testMission);
+      setScreen('adventure');
+    },
+    []
+  );
+
   const handleExitLocalDevTest = useCallback(() => {
     clearAdventureSession();
     setAdventureMission(null);
@@ -1053,6 +1068,7 @@ export default function App() {
       {screen === 'world' && (
         <Suspense fallback={<ScreenLoadingFallback label="Загрузка 3D-мира и поселений…" />}>
           <WorldScene
+            key={homeVisitMission ? `home_${homeVisitMission.missionInstanceId}` : 'campaign'}
             save={activeSave}
             coopSession={coopSession}
             mqttClient={mqttClient}
@@ -1071,6 +1087,7 @@ export default function App() {
             onOpenCoopModal={() => setCoopModalOpen(true)}
             onLeaveCoop={handleLeaveCoop}
             onDevTestAdventure={handleDevTestAdventure}
+            onDevTestAdventureMode={handleDevTestAdventureMode}
             homeVisitMission={homeVisitMission}
             onReturnFromHomeVisit={homeVisitMission ? handleReturnFromHomeVisit : undefined}
           />

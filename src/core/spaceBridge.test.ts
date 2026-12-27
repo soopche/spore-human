@@ -33,8 +33,33 @@ import {
   buildAdventureTempSave,
   computeAdventureGravityPhysics,
   createRandomTestMission,
+  createTargetedTestMission,
   generateAdventureArenaLayout,
 } from './adventureMode';
+import { awardPlayerXp, getNextXpForLevel, normalizeProgression } from './stats';
+import {
+  ADVENTURE_BOSS_ARCHETYPES,
+  applyDamageToAdventureBoss,
+  computeAdventureBossMaxHp,
+  createAdventureBossRuntime,
+  getAdventureBossPhase,
+  resolveAdventureBossArchetype,
+  stepAdventureBoss,
+} from '../adventures/adventureBossSystem';
+import {
+  LABYRINTH_FLY_CEILING_Y,
+  LABYRINTH_WALL_HEIGHT,
+  buildLabyrinthMinimapSnapshot,
+  generateAdventureLabyrinth,
+  hasLabyrinthLineOfSight,
+  revealLabyrinthFog,
+} from '../adventures/labyrinthGenerator';
+import {
+  SAFARI_WAVE_INTERVAL_SEC,
+  buildSafariWaveEnemies,
+  computeSafariWaveBonusLoot,
+  createInitialSafariWaveState,
+} from '../adventures/safariWaveSystem';
 
 test('STAGE3_URL defaults cleanly to https://spore-space.vercel.app without trailing slash', () => {
   assert.equal(STAGE3_URL, 'https://spore-space.vercel.app');
@@ -467,4 +492,271 @@ test('planetRegistry resolves planetTemplateId & seed % 6 deterministically and 
   const voidFloor = getAdventurePlanetGroundHeightAt(skyPlanet, 45, 45, 1.0);
   assert.equal(voidFloor, skyPlanet.voidFloorY ?? -14);
 });
+
+test('Part I: getNextXpForLevel & normalizeProgression prevent nextXp=60 reset on high-level saves and home_visit syncs stage2DnaReserve', () => {
+  assert.equal(getNextXpForLevel(1), 60);
+  assert.ok(getNextXpForLevel(15) >= 10000, `lvl 15 nextXp expected >=10000, got ${getNextXpForLevel(15)}`);
+  assert.ok(getNextXpForLevel(17) >= 20000, `lvl 17 nextXp expected >=20000, got ${getNextXpForLevel(17)}`);
+
+  const corrupted = normalizeProgression({
+    level: 17,
+    xp: 520,
+    nextXp: 60,
+    unspentStatPoints: 3,
+    bonusStats: { physique: 5, agility: 4, stamina: 4, health: 6, intellect: 3, leadership: 2 },
+  });
+  assert.equal(corrupted.level, 17);
+  assert.equal(corrupted.nextXp, getNextXpForLevel(17));
+  assert.equal(corrupted.xp, 520);
+
+  // Killing a single mob (+25 XP) must NOT auto-level from 17 -> 18!
+  const afterKill = awardPlayerXp(corrupted, 25);
+  assert.equal(afterKill.leveledUp, false);
+  assert.equal(afterKill.updated.level, 17);
+  assert.equal(afterKill.updated.xp, 545);
+  assert.equal(afterKill.updated.nextXp, getNextXpForLevel(17));
+
+  // home_visit with stage2DnaReserve replaces stale dnaPoints AND preserves native level 17 progression
+  const homeSave = createPresetSave('amphibian');
+  homeSave.dnaPoints = 999;
+  homeSave.progression = {
+    level: 17,
+    xp: 400,
+    nextXp: 60, // intentionally corrupted input
+    unspentStatPoints: 2,
+    bonusStats: { physique: 8, agility: 5, stamina: 6, health: 7, intellect: 4, leadership: 3 },
+  };
+  const visitMission = parseSpaceMissionPayload(
+    encodeBase64UrlUtf8(
+      JSON.stringify({
+        mode: 'home_visit',
+        missionInstanceId: 'visit_dna_sync',
+        returnUrl: 'https://spore-space.vercel.app',
+        planetId: 'home',
+        planetName: 'Дом',
+        seed: 7,
+        biome: 'lush',
+        gravity: 1,
+        skyColor: '#87ceeb',
+        questType: 'labyrinth',
+        difficulty: 1,
+        stage2DnaReserve: 420,
+        hero: {
+          species: homeSave.species,
+          diet: homeSave.diet,
+          appearance: homeSave.appearance,
+          heroLevel: 1, // must NOT overwrite native level 17!
+          stats: homeSave.stats,
+          heroPartsSnapshot: [],
+        },
+        squad: [],
+      })
+    )
+  );
+  assert.ok(visitMission);
+  assert.equal(visitMission.stage2DnaReserve, 420);
+
+  const synced = syncHomeSaveFromSpaceVisit(homeSave, visitMission).save;
+  assert.equal(synced.dnaPoints, 420, 'stage2DnaReserve must sync into save.dnaPoints');
+  assert.equal(synced.progression.level, 17, 'home_visit must never reset native level');
+  assert.equal(synced.progression.nextXp, getNextXpForLevel(17), 'nextXp must be repaired on home_visit');
+
+  const receipt = buildHomeResupplyResult(synced, visitMission);
+  assert.equal(receipt.dnaPoints, 420);
+
+  // buildAdventureTempSave also normalizes nextXp for heroLevel
+  const advMission = createTargetedTestMission(homeSave, 'boss');
+  const advSave = buildAdventureTempSave(advMission);
+  assert.equal(advSave.progression.level, 17);
+  assert.equal(advSave.progression.nextXp, getNextXpForLevel(17));
+});
+
+test('Part II: adventureBossSystem scales HP x5, cycles 4 archetypes, enforces 66%/33% phases and Artillery Phase 2 melee shield', () => {
+  const seenArchetypes = new Set<string>();
+  for (let s = 0; s < 4; s++) {
+    seenArchetypes.add(resolveAdventureBossArchetype(1000 + s, 'ice'));
+  }
+  assert.equal(seenArchetypes.size, 4, 'all 4 boss archetypes must be deterministically reachable');
+  assert.equal(Object.keys(ADVENTURE_BOSS_ARCHETYPES).length, 4);
+
+  const hpDiff3 = computeAdventureBossMaxHp(1400, 3, 10);
+  const hpDiff5 = computeAdventureBossMaxHp(1400, 5, 16);
+  assert.ok(hpDiff3 >= 5000, `expected 5x super-boss HP >= 5000, got ${hpDiff3}`);
+  assert.ok(hpDiff5 > hpDiff3, 'higher difficulty & hero level must increase boss HP');
+
+  // Artillery Leviathan Phase 2 melee shield (-40% melee damage)
+  const artBoss = createAdventureBossRuntime({
+    id: 'boss_art',
+    name: 'Артиллерийский Левиафан',
+    biome: 'ice',
+    seed: 1002,
+    difficulty: 3,
+    heroLevel: 10,
+    baseHp: 1400,
+    x: 0,
+    y: 0,
+    z: 0,
+    archetypeOverride: 'artillery_leviathan',
+  });
+  assert.equal(getAdventureBossPhase(artBoss.hp, artBoss.maxHp), 1);
+  // Drop boss to 55% HP -> Phase 2
+  const dropDmg = Math.round(artBoss.maxHp * 0.45);
+  applyDamageToAdventureBoss(artBoss, dropDmg, 'ranged');
+  assert.equal(artBoss.phase, 2);
+  assert.equal(artBoss.meleeShieldActive, true, 'Artillery Leviathan must activate melee shield in Phase 2');
+
+  const hpBeforeMelee = artBoss.hp;
+  const dealtMelee = applyDamageToAdventureBoss(artBoss, 100, 'melee');
+  assert.equal(dealtMelee.applied, 60, 'melee shield must reduce melee damage by 40%');
+  assert.equal(artBoss.hp, hpBeforeMelee - 60);
+
+  const hpBeforeRanged = artBoss.hp;
+  const dealtRanged = applyDamageToAdventureBoss(artBoss, 100, 'ranged');
+  assert.equal(dealtRanged.applied, 100, 'ranged attacks bypass melee shield');
+  assert.equal(artBoss.hp, hpBeforeRanged - 100);
+
+  // Drop boss below 33% -> Phase 3
+  applyDamageToAdventureBoss(artBoss, Math.round(artBoss.maxHp * 0.3), 'ranged');
+  assert.equal(artBoss.phase, 3);
+
+  // Stepping boss spawns cast warnings / telegraphs / projectiles cleanly
+  let spawnedAbility = false;
+  let rngState = 42;
+  const rng = () => {
+    rngState = (rngState * 1664525 + 1013904223) >>> 0;
+    return rngState / 0xffffffff;
+  };
+  for (let i = 0; i < 60; i++) {
+    const out = stepAdventureBoss(
+      artBoss,
+      0.1,
+      { id: 'player', x: 10, y: 0, z: 0, isPlayer: true },
+      3,
+      72,
+      () => 0,
+      rng
+    );
+    if (
+      artBoss.telegraphs.length > 0 ||
+      out.projectiles.length > 0 ||
+      out.areaImpacts.length > 0
+    ) {
+      spawnedAbility = true;
+      break;
+    }
+  }
+  assert.equal(spawnedAbility, true, 'boss AI must emit fair telegraphed or artillery attacks');
+});
+
+test('Part II: 15x15 labyrinthGenerator produces 26m walls, 20m fly ceiling, 12-18 enemies, 4 trap types, LOS walls, and fog-of-war minimap', () => {
+  const lab = generateAdventureLabyrinth(7777, 3, 10);
+  assert.equal(lab.gridSize, 15);
+  assert.equal(LABYRINTH_WALL_HEIGHT, 26);
+  assert.equal(LABYRINTH_FLY_CEILING_Y, 20);
+  assert.equal(lab.keys.length, 3);
+  assert.ok(
+    lab.enemies.length >= 12 && lab.enemies.length <= 18,
+    `expected 12..18 labyrinth enemies, got ${lab.enemies.length}`
+  );
+  assert.equal(lab.enemies.filter((e) => e.isVaultMiniBoss).length, 1);
+  assert.equal(lab.enemies.filter((e) => e.isEliteKeyGuard).length, 3);
+
+  const trapKinds = new Set(lab.traps.map((t) => t.kind));
+  assert.ok(trapKinds.has('floor_spikes'), 'must include floor_spikes trap');
+  assert.ok(trapKinds.has('wall_jet'), 'must include wall_jet trap');
+  assert.ok(trapKinds.has('sliding_laser'), 'must include sliding_laser trap');
+  assert.ok(trapKinds.has('stun_mine'), 'must include stun_mine trap');
+
+  // LOS across any solid interior labyrinth wall must return false
+  const innerWall = lab.walls.find((w) => w.col >= 2 && w.col <= 12 && w.row >= 2 && w.row <= 12);
+  assert.ok(innerWall, 'labyrinth must contain solid interior walls');
+  assert.equal(
+    hasLabyrinthLineOfSight(
+      lab,
+      innerWall.x - lab.cellSize,
+      innerWall.z,
+      innerWall.x + lab.cellSize,
+      innerWall.z
+    ),
+    false,
+    'LOS across a solid labyrinth wall must be blocked'
+  );
+
+  // Fog-of-war minimap starts mostly hidden and reveals cells near player
+  const explored = new Uint8Array(lab.gridSize * lab.gridSize);
+  revealLabyrinthFog(lab, explored, lab.playerSpawn.x, lab.playerSpawn.z);
+  const mini = buildLabyrinthMinimapSnapshot(
+    lab,
+    explored,
+    lab.playerSpawn.x,
+    lab.playerSpawn.z,
+    0,
+    new Set()
+  );
+  assert.equal(mini.gridSize, 15);
+  assert.equal(mini.cells.length, 15 * 15);
+  assert.ok(mini.exploredCount > 0 && mini.exploredCount < mini.totalOpenCells / 2);
+});
+
+test('Part II: safariWaveSystem escalates Wave 1 -> 2 -> 3 with Elite Alpha and grants wave bonus loot', () => {
+  assert.equal(SAFARI_WAVE_INTERVAL_SEC, 30);
+  const wState = createInitialSafariWaveState();
+  assert.equal(wState.waveNumber, 0);
+
+  let rngSeed = 101;
+  const rng = () => {
+    rngSeed = (rngSeed * 1664525 + 1013904223) >>> 0;
+    return rngSeed / 0xffffffff;
+  };
+  const wave1 = buildSafariWaveEnemies({
+    waveNumber: 1,
+    biome: 'desert',
+    difficulty: 2,
+    heroLevel: 8,
+    playerX: 0,
+    playerZ: 0,
+    arenaRadius: 68,
+    rng,
+  });
+  const wave2 = buildSafariWaveEnemies({
+    waveNumber: 2,
+    biome: 'desert',
+    difficulty: 2,
+    heroLevel: 8,
+    playerX: 0,
+    playerZ: 0,
+    arenaRadius: 68,
+    rng,
+  });
+  const wave3 = buildSafariWaveEnemies({
+    waveNumber: 3,
+    biome: 'desert',
+    difficulty: 2,
+    heroLevel: 8,
+    playerX: 0,
+    playerZ: 0,
+    arenaRadius: 68,
+    rng,
+  });
+
+  assert.equal(wave1.length, 3);
+  assert.equal(wave2.length, 5);
+  assert.ok(wave2.some((e) => e.isRanged), 'Wave 2 must include ranged enemies');
+  assert.ok(wave3.length >= 5);
+  assert.ok(wave3.some((e) => e.isEliteAlpha), 'Wave 3+ must include an Elite Alpha');
+
+  const bonus = computeSafariWaveBonusLoot(
+    {
+      ...wState,
+      waveNumber: 3,
+      wavesSurvived: 3,
+      elitesKilled: 1,
+      totalWaveKills: 12,
+    },
+    2
+  );
+  assert.ok(bonus.bonusDna > 0);
+  assert.ok(bonus.bonusCredits > 0);
+});
+
 
