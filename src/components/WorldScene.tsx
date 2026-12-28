@@ -80,8 +80,12 @@ import {
   SpaceToAdventureMission,
   Stage2SquadExportItem,
   buildAdventureResultUrl,
+  clampShipCrewCapacity,
   clearAdventureSession,
+  computeDefaultBoardedSquadSelection,
   launchToStage3,
+  loadBoardedSquadIds,
+  loadShipCrewCapacity,
   navigateToSpaceUrl,
 } from '../core/spaceBridge';
 import {
@@ -342,7 +346,7 @@ interface WorldSceneProps {
   adventurePlanet?: AdventurePlanetDefinition | null;
   homeVisitMission?: SpaceToAdventureMission | null;
   onExitLocalDevTest?: () => void;
-  onReturnFromHomeVisit?: (currentSave: CreatureSaveData) => void;
+  onReturnFromHomeVisit?: (currentSave: CreatureSaveData, selectedSquadIds?: string[]) => void;
 }
 
 interface WildActor {
@@ -653,6 +657,12 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
   const [adventureOutcome, setAdventureOutcome] = useState<AdventureToSpaceResult | null>(null);
   const adventureOutcomeRef = useRef<AdventureToSpaceResult | null>(null);
   adventureOutcomeRef.current = adventureOutcome;
+  const [boardingModal, setBoardingModal] = useState<{
+    mode: 'launch' | 'home_resupply';
+    saveSnapshot: CreatureSaveData;
+    capacity: number;
+    selectedIds: string[];
+  } | null>(null);
   const saveRef = useRef<CreatureSaveData>(save);
   saveRef.current = save;
   const coopSessionRef = useRef<CoopSessionConfig | null>(coopSession);
@@ -9479,7 +9489,9 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
             playerPos.y = newGroundY;
             if (!wasGrounded && playerVel.y < -4.5) {
               playerSquashY = 0.78;
-              soundEngine.play(newGroundY < WATER_LEVEL ? 'splash' : 'footstep');
+              if (!isAdventure && newGroundY < WATER_LEVEL) {
+                soundEngine.play('splash');
+              }
             }
             playerVel.y = Math.max(0, playerVel.y);
             isGrounded = !isSwimming;
@@ -9616,11 +9628,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       const horizSpeed = Math.hypot(playerVel.x, playerVel.z);
       if (!activeVehDef && !isSwimming && isGrounded && horizSpeed > 0.4) {
         playerWalkPhase += horizSpeed * dt * 2.1;
-        stepTimer -= dt;
-        if (stepTimer <= 0) {
-          stepTimer = wantSprint ? 0.28 : 0.42;
-          soundEngine.play(newGroundY < 0.25 ? 'splash' : 'footstep');
-        }
+        stepTimer = Math.max(0, stepTimer - dt);
       }
 
       playerSquashY = THREE.MathUtils.lerp(playerSquashY, 1.0, 1 - Math.exp(-12 * dt));
@@ -13661,21 +13669,68 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
     onBackToMenu(snap);
   }, [isAdventure, adventureMission?.isLocalDevTest, onExitLocalDevTest, onBackToMenu, onSyncSave]);
 
-  const handleReturnFromHomeVisit = useCallback(() => {
-    const snap = actionsRef.current.flushSave();
-    saveCreatureToStorage(snap);
-    onSyncSave(snap);
-    onReturnFromHomeVisit?.(snap);
-  }, [onReturnFromHomeVisit, onSyncSave]);
-  returnFromHomeVisitRef.current = handleReturnFromHomeVisit;
+  const openShipBoardingModal = useCallback(
+    (mode: 'launch' | 'home_resupply') => {
+      const snap = actionsRef.current.flushSave();
+      saveCreatureToStorage(snap);
+      onSyncSave(snap);
+      const capacity =
+        typeof homeVisitMission?.shipCrewCapacity === 'number'
+          ? clampShipCrewCapacity(homeVisitMission.shipCrewCapacity)
+          : loadShipCrewCapacity();
+      const preferredIds =
+        isHomeVisit && homeVisitMission?.squad?.length
+          ? homeVisitMission.squad.map((m) => m.id)
+          : loadBoardedSquadIds();
+      const defaultSelected = computeDefaultBoardedSquadSelection(
+        snap.squad?.members ?? [],
+        capacity,
+        preferredIds
+      );
+      if (document.pointerLockElement) {
+        document.exitPointerLock?.();
+      }
+      setBoardingModal({
+        mode,
+        saveSnapshot: snap,
+        capacity,
+        selectedIds: defaultSelected,
+      });
+    },
+    [homeVisitMission, isHomeVisit, onSyncSave]
+  );
 
-  const handleLaunchToStage3 = useCallback(() => {
-    if (isHomeVisit) {
-      handleReturnFromHomeVisit();
+  const handleToggleBoardingMember = useCallback((memberId: string) => {
+    setBoardingModal((prev) => {
+      if (!prev) return prev;
+      const alreadySelected = prev.selectedIds.includes(memberId);
+      if (alreadySelected) {
+        return {
+          ...prev,
+          selectedIds: prev.selectedIds.filter((id) => id !== memberId),
+        };
+      }
+      if (prev.selectedIds.length >= prev.capacity) {
+        return prev;
+      }
+      return {
+        ...prev,
+        selectedIds: [...prev.selectedIds, memberId],
+      };
+    });
+  }, []);
+
+  const handleConfirmBoardingLaunch = useCallback(() => {
+    if (!boardingModal) return;
+    const { mode, saveSnapshot, selectedIds } = boardingModal;
+    setBoardingModal(null);
+    if (mode === 'home_resupply') {
+      saveCreatureToStorage(saveSnapshot);
+      onSyncSave(saveSnapshot);
+      onReturnFromHomeVisit?.(saveSnapshot, selectedIds);
       return;
     }
-    const snap = actionsRef.current.flushSave();
-    onSyncSave(snap);
+    onSyncSave(saveSnapshot);
     const activeCoop = mqttClient
       ? {
           room: mqttClient.roomCode,
@@ -13689,8 +13744,21 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
             playerName: coopSessionRef.current.playerName,
           }
         : undefined;
-    launchToStage3(snap, activeCoop, snap.dnaPoints);
-  }, [isHomeVisit, handleReturnFromHomeVisit, mqttClient, onSyncSave]);
+    launchToStage3(saveSnapshot, activeCoop, saveSnapshot.dnaPoints, selectedIds);
+  }, [boardingModal, mqttClient, onReturnFromHomeVisit, onSyncSave]);
+
+  const handleReturnFromHomeVisit = useCallback(() => {
+    openShipBoardingModal('home_resupply');
+  }, [openShipBoardingModal]);
+  returnFromHomeVisitRef.current = handleReturnFromHomeVisit;
+
+  const handleLaunchToStage3 = useCallback(() => {
+    if (isHomeVisit) {
+      openShipBoardingModal('home_resupply');
+      return;
+    }
+    openShipBoardingModal('launch');
+  }, [isHomeVisit, openShipBoardingModal]);
   launchSpaceRef.current = handleLaunchToStage3;
 
   const handleDevTestAdventure = useCallback(() => {
@@ -13906,6 +13974,15 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
               </span>
             </div>
 
+            {adventureOutcome.status === 'defeat' && (
+              <div
+                data-testid="adventure-defeat-notice"
+                className="rounded-xl border border-rose-400/50 bg-rose-500/15 px-3 py-2.5 text-xs font-bold leading-snug text-rose-100"
+              >
+                Вы погибли! Ресурсы и трофеи потеряны. Получен только опыт: +{adventureOutcome.xpGained} XP
+              </div>
+            )}
+
             <div className="grid grid-cols-3 gap-2 text-center">
               <div className="rounded-xl border border-white/10 bg-white/5 px-2.5 py-2">
                 <div className="text-[10px] text-slate-400">Опыт</div>
@@ -13978,6 +14055,145 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           </div>
         </div>
       )}
+
+      {/* SHIP CREW BOARDING SELECTOR MODAL (3..6 slots based on shipCrewCapacity) */}
+      {!isAdventure && boardingModal && (() => {
+        const recruitedMembers = (boardingModal.saveSnapshot.squad?.members ?? []).filter(
+          (m) => m.recruited
+        );
+        const roleLabels: Record<string, string> = {
+          infantry: 'Пехотинец',
+          archer: 'Лучник',
+          gatherer: 'Добытчик',
+          guardian: 'Защитник',
+          flier: 'Летун',
+        };
+        const selectedCount = boardingModal.selectedIds.length;
+        const limitReached = selectedCount >= boardingModal.capacity;
+        const stayingHomeCount = Math.max(0, recruitedMembers.length - selectedCount);
+
+        return (
+          <div
+            data-testid="ship-boarding-modal"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#040d14]/82 p-4 text-slate-100"
+          >
+            <div className="w-full max-w-md rounded-2xl border border-sky-400/45 bg-[#091822] p-5 shadow-2xl space-y-3.5">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-sky-300">
+                    {boardingModal.mode === 'home_resupply'
+                      ? 'Возврат на орбиту · Этап 3'
+                      : 'Посадка на звездолёт · Этап 3'}
+                  </div>
+                  <h2
+                    data-testid="boarding-modal-title"
+                    className="mt-0.5 text-base font-extrabold leading-snug text-white"
+                  >
+                    Выбор отряда на корабль{' '}
+                    <span className="whitespace-nowrap">
+                      (Выбрано {selectedCount} / {boardingModal.capacity})
+                    </span>
+                  </h2>
+                </div>
+                <span className="shrink-0 rounded-lg border border-sky-400/40 bg-sky-500/15 px-2.5 py-1 font-mono-num text-xs font-extrabold text-sky-200">
+                  {selectedCount}/{boardingModal.capacity}
+                </span>
+              </div>
+
+              {recruitedMembers.length === 0 ? (
+                <div className="rounded-xl border border-white/10 bg-black/25 p-3 text-xs text-slate-300">
+                  На домашнем острове пока нет нанятых бойцов. Вы можете взлететь в космос в одиночку.
+                </div>
+              ) : (
+                <div className="max-h-80 space-y-1.5 overflow-y-auto pr-1">
+                  {recruitedMembers.map((member) => {
+                    const checked = boardingModal.selectedIds.includes(member.id);
+                    const disabled = !checked && limitReached;
+                    return (
+                      <label
+                        key={member.id}
+                        data-testid={`boarding-member-${member.id}`}
+                        className={`flex items-center justify-between gap-3 rounded-xl border px-3 py-2 text-xs transition ${
+                          checked
+                            ? 'border-sky-400/60 bg-sky-500/15 text-white cursor-pointer'
+                            : disabled
+                              ? 'border-white/8 bg-white/[0.02] text-slate-500 cursor-not-allowed opacity-60'
+                              : 'border-white/10 bg-white/5 text-slate-200 hover:border-white/25 cursor-pointer'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={disabled}
+                            onChange={() => handleToggleBoardingMember(member.id)}
+                            className="h-4 w-4 accent-sky-400 cursor-pointer disabled:cursor-not-allowed"
+                          />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 font-bold truncate">
+                              <span className="truncate">{member.name}</span>
+                              {member.isCommander && (
+                                <span className="shrink-0 rounded border border-amber-400/50 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-200">
+                                  ★ Полководец
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-slate-400">
+                              {roleLabels[member.role] ?? member.role} · Ур. {member.level} · HP{' '}
+                              {Math.round(member.maxHp)}
+                            </div>
+                          </div>
+                        </div>
+                        <span
+                          className={`shrink-0 text-[10px] font-bold ${
+                            checked ? 'text-sky-300' : 'text-slate-500'
+                          }`}
+                        >
+                          {checked ? 'На борту' : 'Дома'}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+
+              {boardingModal.capacity < 6 && (
+                <div
+                  data-testid="boarding-capacity-hint"
+                  className="rounded-xl border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-[11px] font-semibold text-amber-100"
+                >
+                  Увеличьте десантный отсек корабля в космосе, чтобы брать до 6 бойцов
+                </div>
+              )}
+
+              {stayingHomeCount > 0 && (
+                <div className="text-[11px] text-slate-400">
+                  На домашней планете останется бойцов: {stayingHomeCount} — они сохранятся в вашем городе.
+                </div>
+              )}
+
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  data-testid="boarding-cancel-btn"
+                  onClick={() => setBoardingModal(null)}
+                  className="flex-1 rounded-xl border border-white/15 bg-white/5 hover:bg-white/10 px-3 py-2.5 text-xs font-bold text-slate-200 cursor-pointer"
+                >
+                  Отмена
+                </button>
+                <button
+                  type="button"
+                  data-testid="boarding-confirm-btn"
+                  onClick={handleConfirmBoardingLaunch}
+                  className="flex-[1.6] rounded-xl bg-sky-400 hover:bg-sky-300 px-4 py-2.5 text-sm font-extrabold text-slate-950 shadow-lg cursor-pointer"
+                >
+                  Взлететь ({selectedCount}/{boardingModal.capacity})
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

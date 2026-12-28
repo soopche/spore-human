@@ -9,6 +9,7 @@ import {
 } from './dnaContract';
 import {
   ADVENTURE_SESSION_STORAGE_KEY,
+  BOARDED_SQUAD_IDS_STORAGE_KEY,
   STAGE3_URL,
   SpaceToAdventureMission,
   buildAdventureResultUrl,
@@ -16,6 +17,8 @@ import {
   buildHomeResupplyResult,
   buildStage2ToSpacePayload,
   buildStage3HandoffUrl,
+  clampShipCrewCapacity,
+  computeDefaultBoardedSquadSelection,
   extractMissionFromUrl,
   parseSpaceMissionPayload,
   syncHomeSaveFromSpaceVisit,
@@ -867,6 +870,136 @@ test('Rebalance: Expanded Fortress Siege & Distinct Variety Across All 6 Handcra
   assert.equal(mFort.planetTemplateId, 'p04_toxic_fortress');
   assert.equal(mFort.questType, 'base_assault');
 });
+
+test('Targeted Patch: adventure defeat receipt zeroes all loot & trophies while keeping earned XP', () => {
+  const save = createPresetSave('amphibian');
+  const mission = createRandomTestMission(save);
+  const receipt = buildAdventureResultPayload({
+    mission,
+    status: 'defeat',
+    objectiveCompleted: false,
+    kills: 8,
+    relics: ['Реликвия Бездны'],
+    capturedCreatures: ['Крио-Зверь'],
+    planetConquered: true,
+    survivingSquad: [],
+    bonusDnaLoot: 450,
+    bonusCreditsLoot: 900,
+    bossDefeated: true,
+  });
+
+  assert.equal(receipt.status, 'defeat');
+  assert.ok(receipt.xpGained > 0, `defeat must preserve positive XP, got ${receipt.xpGained}`);
+  assert.equal(receipt.dnaLoot, 0, 'defeat must yield 0 dnaLoot');
+  assert.equal(receipt.creditsLoot, 0, 'defeat must yield 0 creditsLoot');
+  assert.deepEqual(receipt.relics, [], 'defeat must yield empty relics');
+  assert.deepEqual(receipt.capturedCreatures, [], 'defeat must yield empty capturedCreatures');
+  assert.equal(receipt.planetConquered, false, 'defeat must never conquer planet');
+});
+
+test('Targeted Patch: shipCrewCapacity (3..6), selective boarding export, and safe home_visit sync preserving non-boarded warriors', () => {
+  assert.equal(BOARDED_SQUAD_IDS_STORAGE_KEY, 'evo_shore_boarded_squad_ids_v1');
+  assert.equal(clampShipCrewCapacity(undefined), 3);
+  assert.equal(clampShipCrewCapacity(1), 3);
+  assert.equal(clampShipCrewCapacity(4), 4);
+  assert.equal(clampShipCrewCapacity(6), 6);
+  assert.equal(clampShipCrewCapacity(9), 6);
+
+  // Build home save with 6 recruited warriors
+  const homeSave = createPresetSave('amphibian');
+  homeSave.eraIndex = 6;
+  homeSave.squad.members = [1, 2, 3, 4, 5, 6].map((idx) => ({
+    id: `w_${idx}`,
+    name: `Боец ${idx}`,
+    role: idx === 1 ? 'guardian' : idx % 2 === 0 ? 'archer' : 'infantry',
+    recruited: true,
+    level: idx === 2 ? 5 : 2,
+    xp: 10,
+    nextXp: 150,
+    hp: 120,
+    maxHp: 120,
+    isCommander: idx === 1,
+    upgradeTier: 1,
+    reviveTimer: 0,
+  }));
+
+  // Default boarding selection with capacity 3 prioritizes Commander then highest level
+  const defaultPick3 = computeDefaultBoardedSquadSelection(homeSave.squad.members, 3, null);
+  assert.equal(defaultPick3.length, 3);
+  assert.equal(defaultPick3[0], 'w_1', 'Commander should be prioritized first');
+  assert.equal(defaultPick3[1], 'w_2', 'Highest-level warrior should be picked second');
+
+  // Selective Stage 2 -> Stage 3 payload sends ONLY selected 3 warriors
+  const selectedForFlight = ['w_1', 'w_2', 'w_3'];
+  const stage3Payload = buildStage2ToSpacePayload(
+    homeSave,
+    undefined,
+    'https://home.example',
+    selectedForFlight
+  );
+  assert.deepEqual(
+    stage3Payload.squad.map((m) => m.id),
+    selectedForFlight,
+    'Only selected boarded warriors must be sent to Stage 3'
+  );
+
+  // Return from Stage 3 in home_visit with shipCrewCapacity=4:
+  // w_1 and w_3 survived (w_1 leveled up to 4), w_2 DIED in space; w_4, w_5, w_6 stayed home!
+  const encodedVisit = encodeBase64UrlUtf8(
+    JSON.stringify({
+      mode: 'home_visit',
+      missionInstanceId: 'visit_cap4',
+      returnUrl: STAGE3_URL,
+      planetId: 'home_planet',
+      planetName: 'Родная планета',
+      shipCrewCapacity: 4,
+      hero: {
+        species: homeSave.species,
+        diet: homeSave.diet,
+        appearance: homeSave.appearance,
+        heroLevel: 6,
+        stats: homeSave.stats,
+        heroPartsSnapshot: homeSave.parts,
+      },
+      squad: [
+        { id: 'w_1', name: 'Боец 1', role: 'guardian', level: 4, maxHp: 160, isCommander: true, upgradeTier: 2 },
+        { id: 'w_3', name: 'Боец 3', role: 'infantry', level: 3, maxHp: 140, isCommander: false, upgradeTier: 1 },
+      ],
+    })
+  );
+  const parsedVisit = parseSpaceMissionPayload(encodedVisit);
+  assert.ok(parsedVisit);
+  assert.equal(parsedVisit.shipCrewCapacity, 4);
+
+  const synced = syncHomeSaveFromSpaceVisit(homeSave, parsedVisit, selectedForFlight);
+  assert.equal(synced.summary.fallenCount, 1, 'Only w_2 (who actually boarded and fell) counts as fallen');
+  const remainingIds = synced.save.squad.members.filter((m) => m.recruited).map((m) => m.id);
+  assert.deepEqual(
+    remainingIds,
+    ['w_1', 'w_3', 'w_4', 'w_5', 'w_6'],
+    'Staying-home warriors w_4, w_5, w_6 MUST NOT be deleted when returning from space'
+  );
+  const updatedW1 = synced.save.squad.members.find((m) => m.id === 'w_1');
+  assert.equal(updatedW1?.level, 4, 'Surviving boarded warrior w_1 must keep orbital level-up');
+  assert.equal(updatedW1?.maxHp, 160);
+
+  // Returning to orbit with 4 selected warriors (after capacity upgraded to 4) sends strictly those 4
+  const resupply = buildHomeResupplyResult(synced.save, parsedVisit, ['w_1', 'w_3', 'w_4', 'w_5']);
+  assert.deepEqual(
+    resupply.squadSurvivors.map((m) => m.id),
+    ['w_1', 'w_3', 'w_4', 'w_5']
+  );
+
+  // Edge case: player launched solo (boardedIds = []), returns with empty squad -> ALL home warriors stay alive!
+  const soloVisit = syncHomeSaveFromSpaceVisit(
+    homeSave,
+    { ...parsedVisit, squad: [] },
+    []
+  );
+  assert.equal(soloVisit.summary.fallenCount, 0);
+  assert.equal(soloVisit.save.squad.members.filter((m) => m.recruited).length, 6);
+});
+
 
 
 

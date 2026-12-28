@@ -113,7 +113,7 @@ class ProceduralAudioEngine {
 
     switch (kind) {
       case 'footstep':
-        tone('triangle', 125, 72, 0.06, 0.045);
+        // Walking footsteps stay silent (avoids repetitive oscillator beeping on planets/land)
         break;
       case 'splash':
         tone('sine', 380, 140, 0.16, 0.08);

@@ -813,6 +813,8 @@ export function buildAdventureResultPayload(
   const victoryBonus = params.status === 'victory' ? 1 : params.status === 'evacuated' ? 0.45 : 0.2;
   const bossBonusMult = params.bossDefeated ? 1 : 0;
 
+  const isDefeat = params.status === 'defeat';
+
   const xpGained = Math.round(
     (180 * victoryBonus +
       params.kills * 26 +
@@ -820,24 +822,26 @@ export function buildAdventureResultPayload(
       bossBonusMult * 220) *
       diffMult
   );
-  const dnaLoot =
-    Math.round(
-      (120 * victoryBonus +
-        params.kills * 18 +
-        params.relics.length * 85 +
-        bossBonusMult * 160) *
-        diffMult
-    ) + Math.max(0, Math.round(params.bonusDnaLoot ?? 0));
-  const creditsLoot =
-    Math.round(
-      (340 * victoryBonus +
-        params.kills * 42 +
-        params.relics.length * 190 +
-        params.capturedCreatures.length * 115 +
-        (params.planetConquered ? 420 : 0) +
-        bossBonusMult * 460) *
-        diffMult
-    ) + Math.max(0, Math.round(params.bonusCreditsLoot ?? 0));
+  const dnaLoot = isDefeat
+    ? 0
+    : Math.round(
+        (120 * victoryBonus +
+          params.kills * 18 +
+          params.relics.length * 85 +
+          bossBonusMult * 160) *
+          diffMult
+      ) + Math.max(0, Math.round(params.bonusDnaLoot ?? 0));
+  const creditsLoot = isDefeat
+    ? 0
+    : Math.round(
+        (340 * victoryBonus +
+          params.kills * 42 +
+          params.relics.length * 190 +
+          params.capturedCreatures.length * 115 +
+          (params.planetConquered ? 420 : 0) +
+          bossBonusMult * 460) *
+          diffMult
+      ) + Math.max(0, Math.round(params.bonusCreditsLoot ?? 0));
 
   // Survivors gain +1 level and +14 maxHp on victorious missions!
   const squadSurvivors: Stage2SquadExportItem[] = params.survivingSquad.map((m) => {
@@ -861,9 +865,9 @@ export function buildAdventureResultPayload(
     xpGained,
     dnaLoot,
     creditsLoot,
-    relics: [...params.relics],
-    capturedCreatures: [...params.capturedCreatures],
-    planetConquered: Boolean(params.planetConquered),
+    relics: isDefeat ? [] : [...params.relics],
+    capturedCreatures: isDefeat ? [] : [...params.capturedCreatures],
+    planetConquered: isDefeat ? false : Boolean(params.planetConquered),
     squadSurvivors,
   };
 }

@@ -1377,6 +1377,84 @@ export function createAdventureWorldLayer(
 
   // 12) Enemy Units (Labyrinth 15 enemies, Planet enemies with 5x Commander HP, or Safari Wave enemies)
   const enemies: EnemyRuntime[] = [];
+  // Shared reusable low-poly 3D hexagonal combat shield geometries & materials (zero per-enemy GPU bloat)
+  const sharedShieldRimGeo = new THREE.CylinderGeometry(0.56, 0.5, 0.11, 6);
+  sharedShieldRimGeo.rotateX(Math.PI / 2);
+  const sharedShieldPlateGeo = new THREE.CylinderGeometry(0.45, 0.42, 0.13, 6);
+  sharedShieldPlateGeo.rotateX(Math.PI / 2);
+  const sharedShieldDomeGeo = new THREE.SphereGeometry(0.36, 6, 4, 0, Math.PI * 2, 0, Math.PI * 0.48);
+  sharedShieldDomeGeo.rotateX(Math.PI / 2);
+  const sharedShieldTrimGeo = new THREE.TorusGeometry(0.47, 0.028, 6, 6);
+  const sharedShieldBossGeo = new THREE.OctahedronGeometry(0.11, 0);
+  const sharedShieldGripGeo = new THREE.BoxGeometry(0.16, 0.22, 0.28);
+
+  const sharedShieldRimMat = new THREE.MeshStandardMaterial({
+    color: '#334155',
+    metalness: 0.78,
+    roughness: 0.28,
+  });
+  const sharedShieldPlateMat = new THREE.MeshStandardMaterial({
+    color: '#475569',
+    metalness: 0.62,
+    roughness: 0.34,
+  });
+  const sharedShieldTrimMat = new THREE.MeshStandardMaterial({
+    color: planet.accentHex,
+    emissive: planet.accentHex,
+    emissiveIntensity: 0.52,
+    metalness: 0.35,
+    roughness: 0.3,
+  });
+  const sharedShieldBossMat = new THREE.MeshStandardMaterial({
+    color: '#d97706',
+    metalness: 0.82,
+    roughness: 0.24,
+  });
+  const sharedShieldGripMat = new THREE.MeshStandardMaterial({
+    color: '#1e293b',
+    metalness: 0.45,
+    roughness: 0.6,
+  });
+  extraGeos.push(
+    sharedShieldRimGeo,
+    sharedShieldPlateGeo,
+    sharedShieldDomeGeo,
+    sharedShieldTrimGeo,
+    sharedShieldBossGeo,
+    sharedShieldGripGeo
+  );
+  extraMats.push(
+    sharedShieldRimMat,
+    sharedShieldPlateMat,
+    sharedShieldTrimMat,
+    sharedShieldBossMat,
+    sharedShieldGripMat
+  );
+
+  const buildEnemyShieldRig = (isLarge: boolean): THREE.Group => {
+    const shieldGroup = new THREE.Group();
+    const rim = new THREE.Mesh(sharedShieldRimGeo, sharedShieldRimMat);
+    rim.castShadow = true;
+    const plate = new THREE.Mesh(sharedShieldPlateGeo, sharedShieldPlateMat);
+    plate.position.z = 0.02;
+    const dome = new THREE.Mesh(sharedShieldDomeGeo, sharedShieldPlateMat);
+    dome.scale.set(1, 1, 0.38);
+    dome.position.z = 0.04;
+    const trim = new THREE.Mesh(sharedShieldTrimGeo, sharedShieldTrimMat);
+    trim.position.z = 0.068;
+    const boss = new THREE.Mesh(sharedShieldBossGeo, sharedShieldBossMat);
+    boss.scale.set(1, 1, 0.55);
+    boss.position.z = 0.165;
+    const grip = new THREE.Mesh(sharedShieldGripGeo, sharedShieldGripMat);
+    grip.position.set(-0.08, -0.02, -0.15);
+    shieldGroup.add(rim, plate, dome, trim, boss, grip);
+    // Anchor naturally on the left forearm/flank at a battle-ready guard angle
+    shieldGroup.position.set(isLarge ? 0.66 : 0.6, isLarge ? 0.94 : 0.86, isLarge ? 0.86 : 0.8);
+    shieldGroup.rotation.set(0.08, 0.34, -0.08);
+    if (isLarge) shieldGroup.scale.setScalar(1.12);
+    return shieldGroup;
+  };
+
   const spawnEnemyRuntime = (spec: {
     id: string;
     name: string;
@@ -1419,21 +1497,10 @@ export function createAdventureWorldLayer(
     built.root.scale.setScalar(spec.scale);
     built.root.position.set(spec.x, spec.y, spec.z);
 
-    // Add a visible shield plate on shielded enemies!
+    // Attach 3D beveled hexagonal composite shield to left forearm on shielded enemies
     if (spec.hasShield) {
-      const shGeo = new THREE.BoxGeometry(0.95, 1.35, 0.16);
-      const shMat = new THREE.MeshStandardMaterial({
-        color: '#38bdf8',
-        emissive: '#0284c7',
-        emissiveIntensity: 0.65,
-        metalness: 0.65,
-        roughness: 0.25,
-      });
-      extraGeos.push(shGeo);
-      extraMats.push(shMat);
-      const shMesh = new THREE.Mesh(shGeo, shMat);
-      shMesh.position.set(0.62, 0.95, 0.72);
-      built.root.add(shMesh);
+      const isLarge = Boolean(spec.isCommander || spec.isVaultMiniBoss || spec.isEliteAlpha);
+      built.root.add(buildEnemyShieldRig(isLarge));
     }
 
     group.add(built.root);

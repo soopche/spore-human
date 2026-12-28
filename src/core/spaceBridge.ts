@@ -19,6 +19,12 @@ export const STAGE3_URL = (
 ).replace(/\/+$/, '');
 
 export const ADVENTURE_SESSION_STORAGE_KEY = 'evo_shore_adventure_session_v1';
+export const BOARDED_SQUAD_IDS_STORAGE_KEY = 'evo_shore_boarded_squad_ids_v1';
+export const SHIP_CREW_CAPACITY_STORAGE_KEY = 'evo_shore_ship_crew_capacity_v1';
+
+export const MIN_SHIP_CREW_CAPACITY = 3;
+export const MAX_SHIP_CREW_CAPACITY = 6;
+export const DEFAULT_SHIP_CREW_CAPACITY = 3;
 
 const MAX_MISSION_PAYLOAD_CHARS = 96000;
 
@@ -96,6 +102,8 @@ export interface SpaceToAdventureMission {
   /** Optional remaining Stage 2 DNA reserve synced from Stage 3 (after space DNA exchanges) */
   stage2DnaReserve?: number;
   xp?: number;
+  /** Optional ship crew boarding capacity upgraded in Stage 3 (clamped 3..6, default 3) */
+  shipCrewCapacity?: number;
   /** Session-only guard so refreshing during home_visit does not double-grant DNA/XP */
   homeSyncApplied?: boolean;
   /** Optional local-only flag set when launched via Dev Panel test button */
@@ -165,9 +173,13 @@ function normalizeDietValue(raw: unknown): DietType {
   return 'omnivore';
 }
 
-function normalizeSquadExport(members: SquadMemberRecord[]): Stage2SquadExportItem[] {
+function normalizeSquadExport(
+  members: SquadMemberRecord[],
+  selectedSquadIds?: readonly string[]
+): Stage2SquadExportItem[] {
+  const allowed = Array.isArray(selectedSquadIds) ? new Set(selectedSquadIds) : null;
   return members
-    .filter((m) => m.recruited)
+    .filter((m) => m.recruited && (!allowed || allowed.has(m.id)))
     .map((m) => ({
       id: m.id,
       name: m.name,
@@ -178,6 +190,113 @@ function normalizeSquadExport(members: SquadMemberRecord[]): Stage2SquadExportIt
       ...(m.customColor ? { customColor: m.customColor } : {}),
       upgradeTier: Math.max(0, Math.min(3, Math.round(m.upgradeTier ?? 0))),
     }));
+}
+
+export function clampShipCrewCapacity(raw: unknown): number {
+  return Math.round(
+    clampNum(raw, DEFAULT_SHIP_CREW_CAPACITY, MIN_SHIP_CREW_CAPACITY, MAX_SHIP_CREW_CAPACITY)
+  );
+}
+
+/**
+ * Persists the exact IDs of warriors who boarded the spaceship so returning from space
+ * only removes fallen boarded warriors and NEVER deletes warriors who stayed on the home planet.
+ */
+export function saveBoardedSquadIds(ids: readonly string[]): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const unique = Array.from(
+        new Set(ids.filter((id): id is string => typeof id === 'string' && id.trim().length > 0))
+      );
+      window.localStorage.setItem(BOARDED_SQUAD_IDS_STORAGE_KEY, JSON.stringify(unique));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function loadBoardedSquadIds(): string[] | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(BOARDED_SQUAD_IDS_STORAGE_KEY);
+    if (raw === null) return null;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+    return parsed.filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
+  } catch {
+    return null;
+  }
+}
+
+export function clearBoardedSquadIds(): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(BOARDED_SQUAD_IDS_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function saveShipCrewCapacity(capacity: number): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(
+        SHIP_CREW_CAPACITY_STORAGE_KEY,
+        String(clampShipCrewCapacity(capacity))
+      );
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadShipCrewCapacity(): number {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return DEFAULT_SHIP_CREW_CAPACITY;
+    const raw = window.localStorage.getItem(SHIP_CREW_CAPACITY_STORAGE_KEY);
+    if (raw === null) return DEFAULT_SHIP_CREW_CAPACITY;
+    return clampShipCrewCapacity(Number(raw));
+  } catch {
+    return DEFAULT_SHIP_CREW_CAPACITY;
+  }
+}
+
+/**
+ * Computes the default checked warrior IDs for the ship boarding modal:
+ * - Prefers survivors from the last space flight (if any are still recruited), clamped to capacity.
+ * - Otherwise selects up to `capacity` recruited warriors (prioritizing Commander first).
+ */
+export function computeDefaultBoardedSquadSelection(
+  members: readonly SquadMemberRecord[],
+  capacity: number,
+  preferredIds?: readonly string[] | null
+): string[] {
+  const cap = clampShipCrewCapacity(capacity);
+  const recruited = members.filter((m) => m.recruited);
+  if (recruited.length === 0) return [];
+  const recruitedSet = new Set(recruited.map((m) => m.id));
+
+  if (Array.isArray(preferredIds) && preferredIds.length > 0) {
+    const matched: string[] = [];
+    const seen = new Set<string>();
+    for (const id of preferredIds) {
+      if (recruitedSet.has(id) && !seen.has(id)) {
+        seen.add(id);
+        matched.push(id);
+        if (matched.length >= cap) break;
+      }
+    }
+    if (matched.length > 0) return matched;
+  }
+
+  const ordered = [...recruited].sort((a, b) => {
+    if (Boolean(a.isCommander) !== Boolean(b.isCommander)) {
+      return a.isCommander ? -1 : 1;
+    }
+    return (b.level || 1) - (a.level || 1);
+  });
+  return ordered.slice(0, cap).map((m) => m.id);
 }
 
 function normalizeIncomingSquad(raw: unknown): Stage2SquadExportItem[] {
@@ -272,7 +391,8 @@ function getSafeWindowOrigin(): string {
 export function buildStage2ToSpacePayload(
   save: CreatureSaveData,
   activeCoop?: ActiveCoopHandoffInfo,
-  originOverride?: string
+  originOverride?: string,
+  selectedSquadIds?: readonly string[]
 ): Stage2ToSpacePayload {
   const appearance = normalizeAppearance(save.appearance, {
     primaryColor: save.palette.primary,
@@ -300,7 +420,7 @@ export function buildStage2ToSpacePayload(
     dnaPoints: Math.max(0, Math.round(save.dnaPoints ?? 0)),
     pearls: Math.max(0, Math.round(save.inventory?.pearls ?? 0)),
     eraIndex: save.eraIndex,
-    squad: normalizeSquadExport(save.squad?.members ?? []),
+    squad: normalizeSquadExport(save.squad?.members ?? [], selectedSquadIds),
     room,
     isHost: Boolean(activeCoop?.isHost ?? save.stage1Session?.isHost),
     playerName,
@@ -315,22 +435,24 @@ export function buildStage2ToSpacePayload(
 export function buildStage3HandoffUrl(
   save: CreatureSaveData,
   activeCoop?: ActiveCoopHandoffInfo,
-  originOverride?: string
+  originOverride?: string,
+  selectedSquadIds?: readonly string[]
 ): string {
   const fromUrl = originOverride || getSafeWindowOrigin();
-  const payload = buildStage2ToSpacePayload(save, activeCoop, fromUrl);
+  const payload = buildStage2ToSpacePayload(save, activeCoop, fromUrl, selectedSquadIds);
   const encoded = encodeBase64UrlUtf8(JSON.stringify(payload));
   return `${STAGE3_URL}/?from=${encodeURIComponent(fromUrl)}#dna=${encoded}`;
 }
 
 /**
  * Persists the live campaign save (with exact live dnaPoints & normalized progression) first,
- * then navigates to Stage 3 ("Космос").
+ * saves the boarded squad IDs in localStorage, then navigates to Stage 3 ("Космос").
  */
 export function launchToStage3(
   save: CreatureSaveData,
   activeCoop?: ActiveCoopHandoffInfo,
-  liveDnaPoints?: number
+  liveDnaPoints?: number,
+  selectedSquadIds?: readonly string[]
 ): string {
   const freshSave: CreatureSaveData = {
     ...save,
@@ -345,7 +467,9 @@ export function launchToStage3(
     progression: normalizeProgression(save.progression),
   };
   saveCreatureToStorage(freshSave);
-  const targetUrl = buildStage3HandoffUrl(freshSave, activeCoop);
+  const exportedSquad = normalizeSquadExport(freshSave.squad?.members ?? [], selectedSquadIds);
+  saveBoardedSquadIds(exportedSquad.map((m) => m.id));
+  const targetUrl = buildStage3HandoffUrl(freshSave, activeCoop, undefined, selectedSquadIds);
   if (typeof window !== 'undefined') {
     window.location.href = targetUrl;
   }
@@ -498,6 +622,10 @@ export function parseSpaceMissionPayload(rawInput: string): SpaceToAdventureMiss
     rawReserve !== undefined ? Math.round(clampNum(rawReserve, 0, 0, 10000000)) : undefined;
   const xp = rawXp !== undefined ? Math.round(clampNum(rawXp, 0, 0, 1000000)) : undefined;
 
+  const rawShipCap = obj.shipCrewCapacity !== undefined ? obj.shipCrewCapacity : undefined;
+  const shipCrewCapacity =
+    rawShipCap !== undefined ? clampShipCrewCapacity(rawShipCap) : undefined;
+
   return {
     mode,
     missionInstanceId: cleanStr(obj.missionInstanceId, `mis_${Date.now()}`, 64),
@@ -526,6 +654,7 @@ export function parseSpaceMissionPayload(rawInput: string): SpaceToAdventureMiss
     ...(dnaPoints !== undefined ? { dnaPoints } : {}),
     ...(stage2DnaReserve !== undefined ? { stage2DnaReserve } : {}),
     ...(xp !== undefined ? { xp } : {}),
+    ...(shipCrewCapacity !== undefined ? { shipCrewCapacity } : {}),
     ...(obj.homeSyncApplied ? { homeSyncApplied: true } : {}),
     isLocalDevTest: Boolean(obj.isLocalDevTest),
   };
@@ -545,52 +674,79 @@ export interface HomeVisitSyncResult {
 /**
  * Carefully syncs orbital casualties and space loot into the existing Home Island save
  * when `mode === 'home_visit'` arrives from Stage 3 — preserving city, eras, buildings, and resources!
+ * When `boardedIds` is provided, casualties are checked ONLY among warriors who actually boarded
+ * the ship; warriors who stayed behind on the home planet are kept completely untouched.
  */
 export function syncHomeSaveFromSpaceVisit(
   homeSave: CreatureSaveData,
-  mission: SpaceToAdventureMission
+  mission: SpaceToAdventureMission,
+  boardedIds?: readonly string[] | null
 ): HomeVisitSyncResult {
-  const prevRecruited = homeSave.squad.members.filter((m) => m.recruited);
-  const incomingIds = new Set(mission.squad.map((m) => m.id));
+  const hasBoardedList = Array.isArray(boardedIds);
+  const boardedSet = hasBoardedList ? new Set(boardedIds) : null;
+  const incomingById = new Map(mission.squad.map((m) => [m.id, m]));
+  const handledIncomingIds = new Set<string>();
 
-  // Count how many previously recruited home warriors did not return from space
   let fallenCount = 0;
-  for (const prev of prevRecruited) {
-    if (!incomingIds.has(prev.id)) {
+  const updatedMembers: SquadMemberRecord[] = [];
+
+  for (const prev of homeSave.squad.members) {
+    const returned = incomingById.get(prev.id);
+    if (returned) {
+      handledIncomingIds.add(prev.id);
+      updatedMembers.push({
+        id: returned.id,
+        name: returned.name,
+        role: returned.role,
+        recruited: true,
+        level: Math.max(prev.level ?? 1, returned.level),
+        xp: prev.xp ?? 0,
+        nextXp: prev.nextXp ?? 80 + Math.max(1, returned.level) * 35,
+        hp: Math.max(40, Math.round(returned.maxHp)),
+        maxHp: Math.max(40, Math.round(returned.maxHp)),
+        isCommander: Boolean(returned.isCommander),
+        customColor: returned.customColor ?? prev.customColor,
+        upgradeTier: Math.max(prev.upgradeTier ?? 0, returned.upgradeTier ?? 0),
+        originFactionId: prev.originFactionId,
+        vassalFactionId: prev.vassalFactionId,
+        reviveTimer: 0,
+      });
+      continue;
+    }
+
+    if (!prev.recruited) {
+      updatedMembers.push({ ...prev });
+      continue;
+    }
+
+    // Recruited home warrior not present in orbital squad:
+    // If we know who boarded the ship and this warrior stayed home, KEEP them intact!
+    const wasBoarded = boardedSet ? boardedSet.has(prev.id) : true;
+    if (!wasBoarded) {
+      updatedMembers.push({ ...prev });
+    } else {
       fallenCount += 1;
     }
   }
 
-  // Keep unrecruited template slots untouched if present, and replace recruited warriors strictly with orbital survivors
-  const existingById = new Map(homeSave.squad.members.map((m) => [m.id, m]));
-  const updatedMembers: SquadMemberRecord[] = [];
-
+  // Append any new warrior returned from space that was not previously in homeSave.squad.members
   for (const item of mission.squad) {
-    const prev = existingById.get(item.id);
+    if (handledIncomingIds.has(item.id)) continue;
     updatedMembers.push({
       id: item.id,
       name: item.name,
       role: item.role,
       recruited: true,
-      level: Math.max(prev?.level ?? 1, item.level),
-      xp: prev?.xp ?? 0,
-      nextXp: prev?.nextXp ?? 80 + Math.max(1, item.level) * 35,
+      level: Math.max(1, item.level),
+      xp: 0,
+      nextXp: 80 + Math.max(1, item.level) * 35,
       hp: Math.max(40, Math.round(item.maxHp)),
       maxHp: Math.max(40, Math.round(item.maxHp)),
       isCommander: Boolean(item.isCommander),
-      customColor: item.customColor ?? prev?.customColor,
-      upgradeTier: Math.max(prev?.upgradeTier ?? 0, item.upgradeTier ?? 0),
-      originFactionId: prev?.originFactionId,
-      vassalFactionId: prev?.vassalFactionId,
+      customColor: item.customColor,
+      upgradeTier: Math.max(0, Math.min(3, Math.round(item.upgradeTier ?? 0))),
       reviveTimer: 0,
     });
-  }
-
-  // Preserve any unrecruited non-duplicate placeholder entries so home recruitment UI stays clean
-  for (const m of homeSave.squad.members) {
-    if (!m.recruited && !incomingIds.has(m.id)) {
-      updatedMembers.push({ ...m });
-    }
   }
 
   const hasReserve =
@@ -637,7 +793,8 @@ export function syncHomeSaveFromSpaceVisit(
  */
 export function buildHomeResupplyResult(
   save: CreatureSaveData,
-  mission: Pick<SpaceToAdventureMission, 'missionInstanceId' | 'planetId'>
+  mission: Pick<SpaceToAdventureMission, 'missionInstanceId' | 'planetId'>,
+  selectedSquadIds?: readonly string[]
 ): AdventureToSpaceResult {
   const appearance = normalizeAppearance(save.appearance, {
     primaryColor: save.palette.primary,
@@ -656,7 +813,7 @@ export function buildHomeResupplyResult(
     relics: [],
     capturedCreatures: [],
     planetConquered: false,
-    squadSurvivors: normalizeSquadExport(save.squad?.members ?? []),
+    squadSurvivors: normalizeSquadExport(save.squad?.members ?? [], selectedSquadIds),
     hero: {
       species: save.species,
       diet: save.diet,

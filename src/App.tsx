@@ -43,9 +43,12 @@ import {
   clearAdventureSession,
   extractMissionFromUrl,
   loadAdventureSession,
+  loadBoardedSquadIds,
   navigateToSpaceUrl,
   parseSpaceMissionPayload,
   saveAdventureSession,
+  saveBoardedSquadIds,
+  saveShipCrewCapacity,
   syncHomeSaveFromSpaceVisit,
 } from './core/spaceBridge';
 import {
@@ -93,11 +96,19 @@ export default function App() {
       parsedUrlMission ?? loadAdventureSession();
 
     if (activeSpaceMission && activeSpaceMission.mode === 'home_visit') {
+      if (typeof activeSpaceMission.shipCrewCapacity === 'number') {
+        saveShipCrewCapacity(activeSpaceMission.shipCrewCapacity);
+      }
       const baseHomeSave = loadCreatureFromStorage() ?? createPresetSave('amphibian');
       let syncedHomeSave = baseHomeSave;
       let storedVisitMission = activeSpaceMission;
       if (!activeSpaceMission.homeSyncApplied) {
-        syncedHomeSave = syncHomeSaveFromSpaceVisit(baseHomeSave, activeSpaceMission).save;
+        const boardedIds = loadBoardedSquadIds();
+        syncedHomeSave = syncHomeSaveFromSpaceVisit(
+          baseHomeSave,
+          activeSpaceMission,
+          boardedIds
+        ).save;
         saveCreatureToStorage(syncedHomeSave);
         storedVisitMission = { ...activeSpaceMission, homeSyncApplied: true };
         saveAdventureSession(storedVisitMission);
@@ -481,8 +492,12 @@ export default function App() {
       const parsed = parseSpaceMissionPayload(rawUrlMission);
       if (!parsed) return;
       if (parsed.mode === 'home_visit') {
+        if (typeof parsed.shipCrewCapacity === 'number') {
+          saveShipCrewCapacity(parsed.shipCrewCapacity);
+        }
         const baseHome = loadCreatureFromStorage() ?? createPresetSave('amphibian');
-        const synced = syncHomeSaveFromSpaceVisit(baseHome, parsed).save;
+        const boardedIds = loadBoardedSquadIds();
+        const synced = syncHomeSaveFromSpaceVisit(baseHome, parsed, boardedIds).save;
         saveCreatureToStorage(synced);
         const stamped: SpaceToAdventureMission = { ...parsed, homeSyncApplied: true };
         saveAdventureSession(stamped);
@@ -998,11 +1013,12 @@ export default function App() {
   }, []);
 
   const handleReturnFromHomeVisit = useCallback(
-    (currentSave: CreatureSaveData) => {
+    (currentSave: CreatureSaveData, selectedSquadIds?: string[]) => {
       saveCreatureToStorage(currentSave);
       setActiveSave(currentSave);
       if (!homeVisitMission) return;
-      const result = buildHomeResupplyResult(currentSave, homeVisitMission);
+      const result = buildHomeResupplyResult(currentSave, homeVisitMission, selectedSquadIds);
+      saveBoardedSquadIds(result.squadSurvivors.map((m) => m.id));
       const url = buildAdventureResultUrl(homeVisitMission, result);
       clearAdventureSession();
       setHomeVisitMission(null);
