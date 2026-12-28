@@ -268,7 +268,7 @@ import {
 } from '../three/terrain';
 import { VehicleRig, buildVehicleRig } from '../three/vehicleMesh';
 import { WorldEventRig, buildWorldEventRig } from '../three/worldEventMesh';
-import { buildWorldProps } from '../three/worldProps';
+import { buildWorldProps, createEmptyWorldPropsBundle } from '../three/worldProps';
 import {
   RAID_TACTICS_CATALOG,
   RaidTacticKind,
@@ -1128,7 +1128,9 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
 
     const terrain = buildTerrainMesh();
     const water = buildWaterMesh(isSoftwareGl);
-    const worldProps = buildWorldProps({ compact: false, includeStaticNest: false });
+    const worldProps = isAdventure
+      ? createEmptyWorldPropsBundle()
+      : buildWorldProps({ compact: false, includeStaticNest: false });
     if (!isAdventure) {
       scene.add(terrain);
       scene.add(water.mesh);
@@ -1194,7 +1196,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       squadFormation: saveRef.current.squad.formation as SquadFormation,
       squadCombatStance: (saveRef.current.squad.combatStance ?? 'melee') as SquadCombatStance,
       tacticalOrder: null as TacticalOrderState | null,
-      factions: saveRef.current.factions.map((f) => ({ ...f })) as FactionCampState[],
+      factions: (isAdventure ? [] : saveRef.current.factions.map((f) => ({ ...f }))) as FactionCampState[],
       activeVehicleId: null as VehicleId | null,
       selectedVehicleId: null as VehicleId | null,
       vehicles: normalizeVehicleFleet(saveRef.current.vehicles) as VehicleFleetState,
@@ -6369,13 +6371,14 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
 
     const performInteract = () => {
       if (gameStateRef.current !== 'playing' || state.respawn.active || state.sleepTimer > 0) return;
-      if (adventureLayer) {
-        const advRes = adventureLayer.tryInteract(playerPos);
-        if (advRes.evacuateStatus) {
-          evacuateAdventureRef.current(advRes.evacuateStatus);
-          return;
+      if (isAdventure) {
+        if (adventureLayer) {
+          const advRes = adventureLayer.tryInteract(playerPos);
+          if (advRes.evacuateStatus) {
+            evacuateAdventureRef.current(advRes.evacuateStatus);
+          }
         }
-        if (advRes.handled) return;
+        return;
       }
       const cargoMult = getCargoMultiplier();
 
@@ -6711,6 +6714,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
     };
 
     const mountOrDismountVehicle = (vehicleId: VehicleId | null): boolean => {
+      if (isAdventure) return false;
       if (!vehicleId) {
         const prevId = state.activeVehicleId;
         if (activeVehicleRig) {
@@ -6927,6 +6931,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
     // Wire imperative HUD & Dev Panel actions
     actionsRef.current = {
       setSquadCommand: (cmd) => {
+        if (isAdventure && cmd === 'gather') return;
         state.squadCommand = cmd;
         if (cmd !== 'gather') {
           state.gatherMenuOpen = false;
@@ -6934,10 +6939,10 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         if (cmd === 'hold') {
           state.tacticalOrder = {
             kind: 'guard',
-            x: homeCampPos.x,
-            z: homeCampPos.z,
+            x: isAdventure ? playerPos.x : homeCampPos.x,
+            z: isAdventure ? playerPos.z : homeCampPos.z,
             targetId: null,
-            targetLabel: 'Замок',
+            targetLabel: isAdventure ? 'Позиция' : 'Замок',
           };
         } else if (cmd !== 'follow' && cmd !== 'attack') {
           state.tacticalOrder = null;
@@ -6951,13 +6956,16 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           follow: 'Отряд: Следовать за вожаком (F1 — указать цель)',
           attack: 'Отряд: В атаку! (F3 — штурм по прицелу)',
           gather: 'Отряд: Добыча ресурсов',
-          hold: 'Отряд: Защита замка (F2 — точка обороны по прицелу)',
-          heal: 'Отряд: Лечиться (кусты / лагерь)',
+          hold: isAdventure
+            ? 'Отряд: Удерживать позицию (F2 — точка обороны по прицелу)'
+            : 'Отряд: Защита замка (F2 — точка обороны по прицелу)',
+          heal: isAdventure ? 'Отряд: Перегруппировка и восстановление' : 'Отряд: Лечиться (кусты / лагерь)',
         };
         showToast(names[cmd]);
         syncHudQuick();
       },
       pressGatherKey: () => {
+        if (isAdventure) return;
         if (state.squadCommand !== 'gather') {
           state.squadCommand = 'gather';
           state.tacticalOrder = null;
@@ -6977,6 +6985,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         syncHudQuick();
       },
       selectGatherFocus: (focus) => {
+        if (isAdventure) return;
         state.squadCommand = 'gather';
         state.tacticalOrder = null;
         state.gatherFocus = focus;
@@ -7258,6 +7267,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         syncHudQuick();
       },
       sleepAtNest: () => {
+        if (isAdventure) return;
         if (state.respawn.active) return;
         if (Math.hypot(playerPos.x - homeCampPos.x, playerPos.z - homeCampPos.z) > 22) {
           showToast('Для отдыха вернитесь в свой лагерь');
@@ -7281,6 +7291,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         soundEngine.play('sleep');
       },
       drinkReserve: () => {
+        if (isAdventure) return;
         if (state.respawn.active) return;
         const res = applyWaterEffect(state.needs, 'drink_reserve');
         state.needs = res.needs;
@@ -7391,6 +7402,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       },
       selectVehicle: mountOrDismountVehicle,
       repairVehicle: (vehicleId) => {
+        if (isAdventure) return;
         const rep = repairDamagedVehicle(state.vehicles, vehicleId, state.campResources);
         if (!rep.ok) {
           showToast(rep.message, 3.0);
@@ -7523,6 +7535,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         showToast('Характеристика повышена!');
       },
       advanceEra: () => {
+        if (isAdventure) return;
         if (state.eraResearch && state.eraResearch.remainingSeconds > 0) {
           showToast(
             `Уже идёт переход: ${state.eraResearch.targetTitle} (осталось ${formatDurationMMSS(state.eraResearch.remainingSeconds)})`,
@@ -7575,6 +7588,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         syncHudQuick();
       },
       factionTrade: (offerId) => {
+        if (isAdventure) return;
         const offer = NEUTRAL_TRADE_OFFERS.find((o) => o.id === offerId);
         if (!offer) return;
         if (
@@ -7602,6 +7616,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         showToast(`Обмен: ${offer.getLabel}`);
       },
       factionAlliance: (factionId) => {
+        if (isAdventure) return;
         const fac = state.factions.find((f) => f.id === factionId);
         if (!fac || state.dnaPoints < 35) {
           showToast('Нужно 35 ДНК для союза');
@@ -7615,6 +7630,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         showToast(`Союз с «${fac.name}»!`);
       },
       factionTribute: (factionId) => {
+        if (isAdventure) return;
         const idx = state.factions.findIndex((f) => f.id === factionId);
         if (idx < 0) return;
         const res = collectFactionTribute(state.factions[idx]);
@@ -7632,11 +7648,13 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         syncHudQuick();
       },
       factionHire: (factionId, role) => {
+        if (isAdventure) return;
         actionsRef.current.recruitAlly(role);
         const fac = state.factions.find((f) => f.id === factionId);
         if (fac) fac.reputation = Math.min(100, fac.reputation + 5);
       },
       hireTribeMercenary: (factionId) => {
+        if (isAdventure) return;
         const sqProg = getSquadProg();
         const recruited = allies.filter((a) => a.recruited).length + state.recruitQueue.length;
         if (recruited >= sqProg.maxSquadSize) {
@@ -7679,6 +7697,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         syncHudQuick();
       },
       summonVassalLevy: (factionId) => {
+        if (isAdventure) return;
         const fac = state.factions.find((f) => f.id === factionId);
         if (!fac) return;
         const sqProg = getSquadProg();
@@ -7739,6 +7758,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         syncHudQuick();
       },
       factionAttack: (factionId) => {
+        if (isAdventure) return;
         const fac = state.factions.find((f) => f.id === factionId);
         if (!fac) return;
         const wasAllyOrVassal = fac.relation === 'vassal' || fac.relation === 'allied';
@@ -7753,6 +7773,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         showToast(`Штурм «${fac.name}»! Сначала сломайте ворота или стену, затем Главное здание!`);
       },
       conquestChoice: (factionId, choice) => {
+        if (isAdventure) return;
         const idx = state.factions.findIndex((f) => f.id === factionId);
         if (idx < 0) return;
         const fac = state.factions[idx];
@@ -8199,7 +8220,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         }
         if (code === 'KeyX' && isNewPress) triggerGuardShield();
         if (code === 'KeyC' && isNewPress) actionsRef.current.eatBestFood();
-        if (code === 'KeyR' && isNewPress) actionsRef.current.sleepAtNest();
+        if (!isAdventure && code === 'KeyR' && isNewPress) actionsRef.current.sleepAtNest();
         if (code === 'KeyQ' && isNewPress) performRangedAttack();
         if (code === 'KeyF' && isNewPress) performMeleeAttack();
         if (code === 'KeyB' && isNewPress) {
@@ -8212,7 +8233,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       }
       if (code === 'Digit1' && isNewPress) actionsRef.current.setSquadCommand('follow');
       if (code === 'Digit2' && isNewPress) actionsRef.current.setSquadCommand('attack');
-      if (code === 'Digit3' && isNewPress) actionsRef.current.pressGatherKey();
+      if (!isAdventure && code === 'Digit3' && isNewPress) actionsRef.current.pressGatherKey();
       if (code === 'Digit4' && isNewPress) actionsRef.current.setSquadCommand('hold');
       if (code === 'Digit5' && isNewPress) actionsRef.current.setSquadCommand('heal');
       if (code === 'Digit6' && isNewPress) actionsRef.current.cycleFormation();
@@ -9912,7 +9933,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         }
       }
 
-      // 2. NEEDS TICKING
+      // 2. NEEDS TICKING (freeze hunger, thirst & fatigue during planetary adventures while keeping stamina/HP regen!)
       if (state.sleepTimer <= 0 && !state.respawn.active) {
         state.needs = tickNeeds(state.needs, dt, m.derived, {
           isSprinting: !activeVehDef && wantSprint && hasMoveInput && !isFlyingActive && !isGlidingActive,
@@ -9922,17 +9943,20 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           isGliding: isGlidingActive,
           isAirborne: !isGrounded && !isSwimming && !activeVehDef,
           isDaytime: state.timeOfDay >= 0.24 && state.timeOfDay <= 0.76,
+          freezeSurvivalNeeds: isAdventure,
         });
-        // Returning to your own city automatically refills water (thirst) to 100%!
-        const homeRefillR = Math.max(14.5, getSettlementRingSpec(state.eraIndex, state.eraSubStage).wallRadius + 1.6);
-        if (Math.hypot(playerPos.x - homeCampPos.x, playerPos.z - homeCampPos.z) <= homeRefillR) {
-          if (state.needs.thirst < 99.5) {
-            const wasLow = state.needs.thirst < 94;
-            state.needs.thirst = 100;
-            if (wasLow) {
-              soundEngine.play('drink');
-              spawnParticles(playerPos.clone().add(new THREE.Vector3(0, 0.9, 0)), 8, '#38bdf8', 2.8, 0.7);
-              showToast('Вода в городе автоматически пополнена до 100%!', 2.6);
+        if (!isAdventure) {
+          // Returning to your own city automatically refills water (thirst) to 100%!
+          const homeRefillR = Math.max(14.5, getSettlementRingSpec(state.eraIndex, state.eraSubStage).wallRadius + 1.6);
+          if (Math.hypot(playerPos.x - homeCampPos.x, playerPos.z - homeCampPos.z) <= homeRefillR) {
+            if (state.needs.thirst < 99.5) {
+              const wasLow = state.needs.thirst < 94;
+              state.needs.thirst = 100;
+              if (wasLow) {
+                soundEngine.play('drink');
+                spawnParticles(playerPos.clone().add(new THREE.Vector3(0, 0.9, 0)), 8, '#38bdf8', 2.8, 0.7);
+                showToast('Вода в городе автоматически пополнена до 100%!', 2.6);
+              }
             }
           }
         }
@@ -10092,8 +10116,8 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           ally.rig.root.rotation.y = ally.yaw;
           continue;
         }
-        // Food-only ally need (NO thirst/sleep for allies!): auto-eats near camp or under Heal order
-        if (ally.recruited) {
+        // Food-only ally need (NO thirst/sleep for allies! Frozen on quest planets): auto-eats near camp or under Heal order
+        if (!isAdventure && ally.recruited) {
           const nearHomeCampForFood =
             Math.hypot(ally.pos.x - homeCampPos.x, ally.pos.z - homeCampPos.z) < 22;
           const campHasFood = state.inventory.fruits > 0 || state.inventory.fish > 0;
@@ -10259,9 +10283,15 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
               }
             }
           } else if (state.squadCommand === 'heal') {
-            // Injured squad members go eat from a nearby ripe fruit bush or rest back at home camp!
+            // Injured squad members go eat from a nearby ripe fruit bush or rest back at home camp (on quest planets: regroup & recover near player)
             const needsHeal = ally.hp < ally.maxHp * 0.92;
-            if (needsHeal) {
+            if (isAdventure) {
+              goalX = playerPos.x + formOffset.dx;
+              goalZ = playerPos.z + formOffset.dz;
+              if (needsHeal && Math.hypot(ally.pos.x - playerPos.x, ally.pos.z - playerPos.z) < 12) {
+                ally.hp = Math.min(ally.maxHp, ally.hp + 3.5 * dt);
+              }
+            } else if (needsHeal) {
               let bestBush: (typeof worldProps.fruitNodes)[number] | null = null;
               let bestBushD = 45;
               for (const fn of worldProps.fruitNodes) {
@@ -10297,10 +10327,12 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
               goalZ = playerPos.z + formOffset.dz;
             }
           } else if (state.squadCommand === 'hold') {
-            // Enhanced 4 / F2: Defend pointed position OR home castle!
-            const guardX = tac && tac.kind === 'guard' ? tac.x : homeCampPos.x;
-            const guardZ = tac && tac.kind === 'guard' ? tac.z : homeCampPos.z;
-            const isDefendingHome = Math.hypot(guardX - homeCampPos.x, guardZ - homeCampPos.z) < 14;
+            // Enhanced 4 / F2: Defend pointed position OR home castle (or player spot on quest planets)!
+            const defaultGuardX = isAdventure ? playerPos.x : homeCampPos.x;
+            const defaultGuardZ = isAdventure ? playerPos.z : homeCampPos.z;
+            const guardX = tac && tac.kind === 'guard' ? tac.x : defaultGuardX;
+            const guardZ = tac && tac.kind === 'guard' ? tac.z : defaultGuardZ;
+            const isDefendingHome = !isAdventure && Math.hypot(guardX - homeCampPos.x, guardZ - homeCampPos.z) < 14;
             const guardRadius = isDefendingHome ? 34 : 24;
 
             chaseFactionW =
@@ -10448,7 +10480,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
                 goalZ = playerPos.z + formOffset.dz;
               }
             }
-          } else if (state.squadCommand === 'gather') {
+          } else if (!isAdventure && state.squadCommand === 'gather') {
             if (isAllyCarrySatchelFull(ally.carrying, allyCarryCap)) {
               // Gatherers carry up to 10 items per trip; all other warrior classes carry 5 items!
               goalX = homeCampPos.x;
@@ -12925,42 +12957,44 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           );
         }
 
-        // Inspect Nearby Resources, Fruits, Stones, Fish ONLY when looking at or standing right next to them!
-        for (const r of worldProps.resourceNodes) {
-          if (r.collected) continue;
-          considerLook(r.position.x, r.position.y + 0.65, r.position.z, 12, 0.24, {
-            title: r.kind === 'wood' ? 'Древесина' : 'Горная руда',
-            subtitle: r.kind === 'wood' ? 'Ресурс леса' : 'Ресурс гор',
-            interactKey: 'E',
-            color: r.kind === 'wood' ? '#fcd34d' : '#fdba74',
-          });
-        }
-        for (const n of worldProps.fruitNodes) {
-          if (!n.hasFruit) continue;
-          considerLook(n.position.x, n.position.y + 0.8, n.position.z, 11, 0.24, {
-            title: 'Фруктовый куст',
-            subtitle: 'Еда и ДНК',
-            interactKey: 'E',
-            color: '#f472b6',
-          });
-        }
-        for (const s of worldProps.stoneNodes) {
-          if (s.collected) continue;
-          considerLook(s.position.x, s.position.y + 0.35, s.position.z, 10, 0.25, {
-            title: 'Камни',
-            subtitle: 'Снаряды и стройка',
-            interactKey: 'E',
-            color: '#cbd5e1',
-          });
-        }
-        for (const f of worldProps.fishAgents) {
-          if (!f.alive) continue;
-          considerLook(f.x, f.y, f.z, 13, 0.22, {
-            title: f.isDeepSea ? 'Крупная морская рыба' : 'Рыба',
-            subtitle: f.isDeepSea ? '+25 ДНК' : '+8 ДНК',
-            interactKey: 'E',
-            color: '#38bdf8',
-          });
+        // Inspect Nearby Resources, Fruits, Stones, Fish ONLY on Home Island (never on quest planets!)
+        if (!isAdventure) {
+          for (const r of worldProps.resourceNodes) {
+            if (r.collected) continue;
+            considerLook(r.position.x, r.position.y + 0.65, r.position.z, 12, 0.24, {
+              title: r.kind === 'wood' ? 'Древесина' : 'Горная руда',
+              subtitle: r.kind === 'wood' ? 'Ресурс леса' : 'Ресурс гор',
+              interactKey: 'E',
+              color: r.kind === 'wood' ? '#fcd34d' : '#fdba74',
+            });
+          }
+          for (const n of worldProps.fruitNodes) {
+            if (!n.hasFruit) continue;
+            considerLook(n.position.x, n.position.y + 0.8, n.position.z, 11, 0.24, {
+              title: 'Фруктовый куст',
+              subtitle: 'Еда и ДНК',
+              interactKey: 'E',
+              color: '#f472b6',
+            });
+          }
+          for (const s of worldProps.stoneNodes) {
+            if (s.collected) continue;
+            considerLook(s.position.x, s.position.y + 0.35, s.position.z, 10, 0.25, {
+              title: 'Камни',
+              subtitle: 'Снаряды и стройка',
+              interactKey: 'E',
+              color: '#cbd5e1',
+            });
+          }
+          for (const f of worldProps.fishAgents) {
+            if (!f.alive) continue;
+            considerLook(f.x, f.y, f.z, 13, 0.22, {
+              title: f.isDeepSea ? 'Крупная морская рыба' : 'Рыба',
+              subtitle: f.isDeepSea ? '+25 ДНК' : '+8 ДНК',
+              interactKey: 'E',
+              color: '#38bdf8',
+            });
+          }
         }
 
         // Floating Damage numbers
@@ -12979,7 +13013,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           }
         }
 
-        // Compact Top-Center Compass Markers
+        // Compact Top-Center Compass Markers (Home Island only — disabled on quest planets)
         const { campDetectRange, enemyDetectRange } = computeCompassDetectionRange(
           vision.effectiveRangeMeters,
           m.core.intellect
@@ -13009,122 +13043,124 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         };
 
         const compassMarkers: CompassMarker[] = [];
-        addCompassMarker(
-          compassMarkers,
-          'own_camp',
-          homeSlot.name,
-          'own_camp',
-          homeCampPos.x,
-          homeCampPos.z,
-          '#2dd4bf',
-          500
-        );
         const humanClaimedMap = getAllHumanClaimedSettlementIds();
-        for (const f of state.factions) {
-          if (f.id === homeSettlementId) continue;
-          const range = f.discovered || humanClaimedMap.has(f.id) ? 500 : campDetectRange;
-          const col = humanClaimedMap.has(f.id)
-            ? '#38bdf8'
-            : f.relation === 'captured'
-              ? '#4ade80'
-              : f.relation === 'allied'
-                ? '#38bdf8'
-                : f.relation === 'hostile'
-                  ? '#fb7185'
-                  : f.primaryColor;
+        const mapEntities: MapMarkerEntity[] = [];
+        if (!isAdventure) {
           addCompassMarker(
             compassMarkers,
-            f.id,
-            f.name,
-            f.relation === 'captured' ? 'captured_camp' : f.relation === 'hostile' ? 'hostile_camp' : 'neutral_camp',
-            f.posX,
-            f.posZ,
-            col,
-            range
-          );
-        }
-        for (const b of bossEntries) {
-          if (b.state.state === 'dead') continue;
-          addCompassMarker(
-            compassMarkers,
-            b.state.def.id,
-            b.state.def.name,
-            'boss',
-            b.state.x,
-            b.state.z,
-            b.state.def.isAquatic ? '#22d3ee' : '#ef4444',
+            'own_camp',
+            homeSlot.name,
+            'own_camp',
+            homeCampPos.x,
+            homeCampPos.z,
+            '#2dd4bf',
             500
           );
-        }
-        const nearPred = wildActors
-          .filter(
-            (w) =>
-              w.state !== 'ko' &&
-              (w.archetype === 'predator' || w.archetype === 'colossus_predator' || w.isAquatic)
-          )
-          .sort((a, b) => a.pos.distanceToSquared(playerPos) - b.pos.distanceToSquared(playerPos))[0];
-        if (nearPred) {
-          addCompassMarker(
-            compassMarkers,
-            nearPred.id,
-            nearPred.name,
-            'enemy',
-            nearPred.pos.x,
-            nearPred.pos.z,
-            nearPred.isAquatic ? '#38bdf8' : '#f97316',
-            enemyDetectRange
-          );
-        }
+          for (const f of state.factions) {
+            if (f.id === homeSettlementId) continue;
+            const range = f.discovered || humanClaimedMap.has(f.id) ? 500 : campDetectRange;
+            const col = humanClaimedMap.has(f.id)
+              ? '#38bdf8'
+              : f.relation === 'captured'
+                ? '#4ade80'
+                : f.relation === 'allied'
+                  ? '#38bdf8'
+                  : f.relation === 'hostile'
+                    ? '#fb7185'
+                    : f.primaryColor;
+            addCompassMarker(
+              compassMarkers,
+              f.id,
+              f.name,
+              f.relation === 'captured' ? 'captured_camp' : f.relation === 'hostile' ? 'hostile_camp' : 'neutral_camp',
+              f.posX,
+              f.posZ,
+              col,
+              range
+            );
+          }
+          for (const b of bossEntries) {
+            if (b.state.state === 'dead') continue;
+            addCompassMarker(
+              compassMarkers,
+              b.state.def.id,
+              b.state.def.name,
+              'boss',
+              b.state.x,
+              b.state.z,
+              b.state.def.isAquatic ? '#22d3ee' : '#ef4444',
+              500
+            );
+          }
+          const nearPred = wildActors
+            .filter(
+              (w) =>
+                w.state !== 'ko' &&
+                (w.archetype === 'predator' || w.archetype === 'colossus_predator' || w.isAquatic)
+            )
+            .sort((a, b) => a.pos.distanceToSquared(playerPos) - b.pos.distanceToSquared(playerPos))[0];
+          if (nearPred) {
+            addCompassMarker(
+              compassMarkers,
+              nearPred.id,
+              nearPred.name,
+              'enemy',
+              nearPred.pos.x,
+              nearPred.pos.z,
+              nearPred.isAquatic ? '#38bdf8' : '#f97316',
+              enemyDetectRange
+            );
+          }
 
-        // Map Entities for M World Map (Squad, Fauna, ALL 5 Bosses [3 land + 2 aquatic], Online Co-op Players)
-        const mapEntities: MapMarkerEntity[] = [];
-        for (const a of allies) {
-          if (!a.recruited) continue;
-          mapEntities.push({ x: a.pos.x, z: a.pos.z, kind: 'ally', label: a.name, color: '#4ade80' });
-        }
-        for (const b of bossEntries) {
-          const shortBossName =
-            b.state.def.id === 'kraken_crab'
-              ? 'Краб'
-              : b.state.def.id === 'forest_golem'
-                ? 'Голем'
-                : b.state.def.id === 'volcanic_colossus'
-                  ? 'Колосс'
-                  : b.state.def.id === 'abyssal_leviathan'
-                    ? 'Левиафан'
-                    : b.state.def.id === 'reef_megalodon'
-                      ? 'Мегалодон'
-                      : b.state.def.name;
-          mapEntities.push({
-            x: b.state.x,
-            z: b.state.z,
-            kind: 'boss',
-            label: shortBossName,
-            color: b.state.def.isAquatic ? '#06b6d4' : '#dc2626',
-            isAquatic: Boolean(b.state.def.isAquatic),
-            defeated: b.state.state === 'dead',
-          });
-        }
-        if (coopSettingsRef.current.showTeammatesOnMap) {
-          for (const rp of remotePlayers.values()) {
+          // Map Entities for M World Map (Squad, Fauna, ALL 5 Bosses [3 land + 2 aquatic], Online Co-op Players)
+          for (const a of allies) {
+            if (!a.recruited) continue;
+            mapEntities.push({ x: a.pos.x, z: a.pos.z, kind: 'ally', label: a.name, color: '#4ade80' });
+          }
+          for (const b of bossEntries) {
+            const shortBossName =
+              b.state.def.id === 'kraken_crab'
+                ? 'Краб'
+                : b.state.def.id === 'forest_golem'
+                  ? 'Голем'
+                  : b.state.def.id === 'volcanic_colossus'
+                    ? 'Колосс'
+                    : b.state.def.id === 'abyssal_leviathan'
+                      ? 'Левиафан'
+                      : b.state.def.id === 'reef_megalodon'
+                        ? 'Мегалодон'
+                        : b.state.def.name;
             mapEntities.push({
-              x: rp.curPos.x,
-              z: rp.curPos.z,
-              kind: 'coop_player',
-              label: rp.state.name,
-              color: '#38bdf8',
+              x: b.state.x,
+              z: b.state.z,
+              kind: 'boss',
+              label: shortBossName,
+              color: b.state.def.isAquatic ? '#06b6d4' : '#dc2626',
+              isAquatic: Boolean(b.state.def.isAquatic),
+              defeated: b.state.state === 'dead',
             });
           }
-        }
+          if (coopSettingsRef.current.showTeammatesOnMap) {
+            for (const rp of remotePlayers.values()) {
+              mapEntities.push({
+                x: rp.curPos.x,
+                z: rp.curPos.z,
+                kind: 'coop_player',
+                label: rp.state.name,
+                color: '#38bdf8',
+              });
+            }
+          }
 
-        if (activeWorldEvent && !activeWorldEvent.completed) {
-          mapEntities.push({
-            x: activeWorldEvent.x,
-            z: activeWorldEvent.z,
-            kind: 'event',
-            label: activeWorldEvent.shortLabel,
-            color: activeWorldEvent.color,
-          });
+          if (activeWorldEvent && !activeWorldEvent.completed) {
+            mapEntities.push({
+              x: activeWorldEvent.x,
+              z: activeWorldEvent.z,
+              kind: 'event',
+              label: activeWorldEvent.shortLabel,
+              color: activeWorldEvent.color,
+            });
+          }
         }
 
         // Closest engaged or nearby Colossal Boss for Boss Health Bar + Telegraph Warning
@@ -13200,20 +13236,22 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
 
         // Context prompt ONLY when right next to interactable!
         let contextHint: string | null = null;
-        const nearNest = Math.hypot(playerPos.x - homeCampPos.x, playerPos.z - homeCampPos.z) < 15.5;
+        const nearNest = !isAdventure && Math.hypot(playerPos.x - homeCampPos.x, playerPos.z - homeCampPos.z) < 15.5;
         let nearSpaceport = false;
-        if (state.eraIndex === 6) {
+        if (!isAdventure && state.eraIndex === 6) {
           const spWallR = getSettlementRingSpec(6, state.eraSubStage).wallRadius;
           const spWorldX = homeCampPos.x - 1.5;
           const spWorldZ = homeCampPos.z - (spWallR + 5.6);
           nearSpaceport = Math.hypot(playerPos.x - spWorldX, playerPos.z - spWorldZ) < 11.5;
         }
         let nearFactionId: FactionId | null = null;
-        for (const f of state.factions) {
-          if (humanClaimedMap.has(f.id)) continue;
-          if (Math.hypot(playerPos.x - f.posX, playerPos.z - f.posZ) < 16.5) {
-            nearFactionId = f.id;
-            break;
+        if (!isAdventure) {
+          for (const f of state.factions) {
+            if (humanClaimedMap.has(f.id)) continue;
+            if (Math.hypot(playerPos.x - f.posX, playerPos.z - f.posZ) < 16.5) {
+              nearFactionId = f.id;
+              break;
+            }
           }
         }
 
@@ -13293,11 +13331,13 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           setAdventureHud(advHudSnap);
         }
 
-        const nearbyDrop = bossLootDrops.find((d) => !d.collected && d.pos.distanceTo(playerPos) < 7.0);
+        const nearbyDrop = !isAdventure
+          ? bossLootDrops.find((d) => !d.collected && d.pos.distanceTo(playerPos) < 7.0)
+          : undefined;
         if (state.respawn.active) {
           contextHint = null;
-        } else if (advHudSnap) {
-          contextHint = advHudSnap.contextHint;
+        } else if (isAdventure) {
+          contextHint = advHudSnap?.contextHint ?? null;
         } else if (nearbyDrop) {
           contextHint = `E — Подобрать трофей: ${nearbyDrop.partLabel}`;
         } else if (downedTeammateNearbyName) {
@@ -13809,12 +13849,13 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         metrics={metrics}
         hud={hud}
         gameState={gameState}
-        campModalOpen={campModalOpen}
-        diplomacyFactionId={diplomacyFactionId}
-        conquestFaction={conquestFaction}
-        mapOpen={mapOpen}
-        vehicleMenuOpen={vehicleMenuOpen}
+        campModalOpen={isAdventure ? false : campModalOpen}
+        diplomacyFactionId={isAdventure ? null : diplomacyFactionId}
+        conquestFaction={isAdventure ? null : conquestFaction}
+        mapOpen={isAdventure ? false : mapOpen}
+        vehicleMenuOpen={isAdventure ? false : vehicleMenuOpen}
         onSetVehicleMenuOpen={(open) => {
+          if (isAdventure) return;
           vehicleMenuOpenRef.current = open;
           setVehicleMenuOpen(open);
           if (open) {
@@ -13832,7 +13873,10 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         onTogglePause={() =>
           setGameState((g) => (g === 'playing' ? 'paused' : g === 'paused' ? 'playing' : g))
         }
-        onToggleMap={() => setMapOpen((prev) => !prev)}
+        onToggleMap={() => {
+          if (isAdventure) return;
+          setMapOpen((prev) => !prev);
+        }}
         onToggleFocusMode={() => setFocusMode((f) => !f)}
         onToggleFullscreen={handleToggleFullscreen}
         onResume={() => setGameState('playing')}
@@ -13859,9 +13903,10 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         onCycleMeleeWeapon={() => actionsRef.current.cycleMeleeWeapon()}
         onTriggerInteract={() => actionsRef.current.interact()}
         onSpendStatPoint={(st) => actionsRef.current.spendStat(st)}
-        onOpenCampModal={setCampModalOpen}
+        onOpenCampModal={isAdventure ? () => {} : setCampModalOpen}
         onAdvanceEra={() => actionsRef.current.advanceEra()}
         onSelectVehicle={(vid) => {
+          if (isAdventure) return;
           const ok = actionsRef.current.selectVehicle(vid);
           if (ok) {
             vehicleMenuOpenRef.current = false;
@@ -13876,7 +13921,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         onToggleAutoAim={handleToggleAutoAim}
         onCraftWoodAmmo={(t) => actionsRef.current.craftWoodAmmo(t)}
         onResupplyAmmoAtBase={(t) => actionsRef.current.resupplyAmmoAtBase(t)}
-        onOpenDiplomacy={setDiplomacyFactionId}
+        onOpenDiplomacy={isAdventure ? () => {} : setDiplomacyFactionId}
         onFactionTrade={(id) => actionsRef.current.factionTrade(id)}
         onFactionAlliance={(id) => actionsRef.current.factionAlliance(id)}
         onFactionTribute={(id) => actionsRef.current.factionTribute(id)}
@@ -13885,7 +13930,10 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         onSummonVassalLevy={(id) => actionsRef.current.summonVassalLevy(id)}
         onFactionAttack={(id) => actionsRef.current.factionAttack(id)}
         onConquestChoice={(id, choice) => actionsRef.current.conquestChoice(id, choice)}
-        onOpenConquest={(id) => actionsRef.current.openPendingConquest(id)}
+        onOpenConquest={(id) => {
+          if (isAdventure) return;
+          actionsRef.current.openPendingConquest(id);
+        }}
         onCloseConquest={() => setConquestFaction(null)}
         onDevAddDna={() => actionsRef.current.devAddDna()}
         onDevAddResourcesXp={() => actionsRef.current.devAddResourcesXp()}
@@ -13930,6 +13978,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         graphicsSettings={graphicsSettings}
         onChangeGraphicsSettings={setGraphicsSettings}
         adventureHud={adventureHud}
+        isAdventureMode={isAdventure}
         isLocalDevAdventure={Boolean(adventureMission?.isLocalDevTest)}
         homeVisitActive={isHomeVisit}
         onEvacuateAdventure={isAdventure ? (status) => evacuateAdventureRef.current(status) : undefined}

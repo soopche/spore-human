@@ -868,6 +868,7 @@ export function tickNeeds(
     isGliding?: boolean;
     isAirborne?: boolean;
     isDaytime?: boolean;
+    freezeSurvivalNeeds?: boolean;
   }
 ): NeedsState {
   const activityMult = opts.isFlying
@@ -892,12 +893,18 @@ export function tickNeeds(
   const fatigueMult = derived.fatigueDrainMult ?? 1;
   const underwaterMult = derived.underwaterStaminaMult ?? 1;
 
-  let hunger = Math.max(0, needs.hunger - dt * 0.68 * activityMult * hungerMult);
-  if (photoActive) {
+  let hunger = opts.freezeSurvivalNeeds
+    ? needs.hunger
+    : Math.max(0, needs.hunger - dt * 0.68 * activityMult * hungerMult);
+  if (!opts.freezeSurvivalNeeds && photoActive) {
     hunger = Math.min(100, hunger + dt * 0.55);
   }
-  const thirst = Math.max(0, needs.thirst - dt * 0.38 * activityMult * thirstMult);
-  const fatigue = Math.min(100, needs.fatigue + dt * 0.26 * activityMult * fatigueMult);
+  const thirst = opts.freezeSurvivalNeeds
+    ? needs.thirst
+    : Math.max(0, needs.thirst - dt * 0.38 * activityMult * thirstMult);
+  const fatigue = opts.freezeSurvivalNeeds
+    ? needs.fatigue
+    : Math.min(100, needs.fatigue + dt * 0.26 * activityMult * fatigueMult);
 
   const effMaxStamina = getEffectiveMaxStamina(derived.maxStamina, fatigue);
   let stamina = needs.stamina;

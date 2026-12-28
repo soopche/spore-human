@@ -39,7 +39,13 @@ import {
   createTargetedTestMission,
   generateAdventureArenaLayout,
 } from './adventureMode';
-import { awardPlayerXp, getNextXpForLevel, normalizeProgression } from './stats';
+import {
+  awardPlayerXp,
+  computeCreatureStats,
+  getNextXpForLevel,
+  normalizeProgression,
+  tickNeeds,
+} from './stats';
 import {
   ADVENTURE_BOSS_ARCHETYPES,
   applyDamageToAdventureBoss,
@@ -998,6 +1004,68 @@ test('Targeted Patch: shipCrewCapacity (3..6), selective boarding export, and sa
   );
   assert.equal(soloVisit.summary.fallenCount, 0);
   assert.equal(soloVisit.save.squad.members.filter((m) => m.recruited).length, 6);
+});
+
+test('Adventure Mode isolation: tickNeeds freezes hunger, thirst, and fatigue while keeping stamina & HP regen active', () => {
+  const save = createPresetSave('amphibian');
+  const metrics = computeCreatureStats(save.parts, save.diet);
+  const initialNeeds = {
+    hp: 60,
+    stamina: 80,
+    hunger: 75,
+    thirst: 68,
+    waterReserve: 100,
+    fatigue: 22,
+    foodHealBuffer: 15,
+    eatCooldown: 0,
+  };
+
+  // Adventure Mode (freezeSurvivalNeeds: true) while sprinting
+  const advSprint = tickNeeds(initialNeeds, 2.0, metrics.derived, {
+    isSprinting: true,
+    isSwimming: false,
+    isUnderwater: false,
+    isFlying: false,
+    isGliding: false,
+    isAirborne: false,
+    isDaytime: true,
+    freezeSurvivalNeeds: true,
+  });
+  assert.equal(advSprint.hunger, 75, 'Adventure Mode must freeze hunger completely');
+  assert.equal(advSprint.thirst, 68, 'Adventure Mode must freeze thirst completely');
+  assert.equal(advSprint.fatigue, 22, 'Adventure Mode must freeze fatigue completely');
+  assert.ok(advSprint.stamina < 80, 'Stamina must still drain while sprinting in Adventure Mode');
+  assert.ok(advSprint.hp > 60, 'Passive + foodHealBuffer HP regen must still work in Adventure Mode');
+
+  // Adventure Mode idle regenerates stamina while keeping survival needs frozen
+  const advIdle = tickNeeds({ ...advSprint }, 2.0, metrics.derived, {
+    isSprinting: false,
+    isSwimming: false,
+    isUnderwater: false,
+    isFlying: false,
+    isGliding: false,
+    isAirborne: false,
+    isDaytime: true,
+    freezeSurvivalNeeds: true,
+  });
+  assert.equal(advIdle.hunger, 75);
+  assert.equal(advIdle.thirst, 68);
+  assert.equal(advIdle.fatigue, 22);
+  assert.ok(advIdle.stamina > advSprint.stamina, 'Stamina must still recover when idle in Adventure Mode');
+
+  // Home Island default (freezeSurvivalNeeds omitted/false) must still drain hunger/thirst/fatigue normally
+  const homeTick = tickNeeds(initialNeeds, 10.0, metrics.derived, {
+    isSprinting: true,
+    isSwimming: false,
+    isUnderwater: false,
+    isFlying: false,
+    isGliding: false,
+    isAirborne: false,
+    isDaytime: true,
+  });
+  assert.ok(homeTick.hunger < 75, 'Home Island must still drain hunger normally');
+  assert.ok(homeTick.thirst < 68, 'Home Island must still drain thirst normally');
+  assert.ok(homeTick.fatigue > 22, 'Home Island must still accumulate fatigue normally');
 });
 
 
