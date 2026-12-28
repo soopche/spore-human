@@ -37,19 +37,16 @@ import { StartScreen } from './components/StartScreen';
 import type { CoopReconnectRestoreTarget } from './components/WorldScene';
 import {
   SpaceToAdventureMission,
-  buildAdventureResultUrl,
   buildCleanUrlAfterMissionHandoff,
-  buildHomeResupplyResult,
   clearAdventureSession,
   extractMissionFromUrl,
   hasAppliedHomeVisitId,
+  launchToSpace,
   loadAdventureSession,
   loadBoardedSquadIds,
   markAppliedHomeVisitId,
-  navigateToSpaceUrl,
   parseSpaceMissionPayload,
   saveAdventureSession,
-  saveBoardedSquadIds,
   saveShipCrewCapacity,
   syncHomeSaveFromSpaceVisit,
 } from './core/spaceBridge';
@@ -1050,37 +1047,18 @@ export default function App() {
 
   const handleReturnFromHomeVisit = useCallback(
     (currentSave: CreatureSaveData, selectedSquadIds?: string[], liveDnaPoints?: number) => {
-      const liveDna = Math.max(
-        0,
-        Math.round(
-          typeof liveDnaPoints === 'number' && Number.isFinite(liveDnaPoints)
-            ? liveDnaPoints
-            : currentSave.dnaPoints ?? 0
-        )
-      );
-      const freshSave: CreatureSaveData = {
-        ...currentSave,
-        dnaPoints: liveDna,
-      };
-      saveCreatureToStorage(freshSave);
-      setActiveSave(freshSave);
       if (!homeVisitMission) return;
-      const result = buildHomeResupplyResult(freshSave, homeVisitMission, selectedSquadIds, liveDna);
-      saveBoardedSquadIds(result.squadSurvivors.map((m) => m.id));
-      console.log('[DNA-SYNC Stage2]', {
-        event: 'home_resupply_launch',
-        missionInstanceId: result.missionInstanceId,
-        resupplyId: result.resupplyId,
-        liveDna,
-        absoluteDna: result.absoluteDna,
-        dnaPoints: result.dnaPoints,
-        dnaLoot: result.dnaLoot,
-        squadCount: result.squadSurvivors.length,
+      launchToSpace({
+        mode: 'home_resupply',
+        save: currentSave,
+        liveDna: liveDnaPoints ?? currentSave.dnaPoints,
+        selectedSquadIds,
+        homeVisitMission,
+        onBeforeNavigate: (freshSave) => {
+          setActiveSave(freshSave);
+          setHomeVisitMission(null);
+        },
       });
-      const url = buildAdventureResultUrl(homeVisitMission, result);
-      clearAdventureSession();
-      setHomeVisitMission(null);
-      navigateToSpaceUrl(url);
     },
     [homeVisitMission]
   );

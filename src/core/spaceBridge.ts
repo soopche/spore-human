@@ -198,6 +198,47 @@ function normalizeSquadExport(
     }));
 }
 
+/**
+ * Packs heroPartsSnapshot compactly (strictly slot, partId, attachment, scale)
+ * so Stage 2 -> Stage 3 URL hashes stay short and never exceed browser URL limits.
+ */
+export function compactHeroPartsSnapshot(parts: readonly EquippedPart[] | undefined): EquippedPart[] {
+  if (!Array.isArray(parts)) return [];
+  return parts.map((p) => ({
+    slot: p.slot,
+    partId: p.partId,
+    attachment: p.attachment,
+    scale: Number((typeof p.scale === 'number' && Number.isFinite(p.scale) ? p.scale : 1).toFixed(2)),
+  }));
+}
+
+function normalizeSpaceBaseUrl(rawUrl: unknown): string {
+  const sanitized = sanitizeExternalHttpUrl(rawUrl);
+  if (!sanitized) return STAGE3_URL;
+  try {
+    const parsed = new URL(sanitized);
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    return `${parsed.origin}${cleanPath}`;
+  } catch {
+    return STAGE3_URL;
+  }
+}
+
+function sanitizeSpaceNavigationUrl(rawUrl: unknown): string {
+  if (typeof rawUrl !== 'string') return STAGE3_URL;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > MAX_MISSION_PAYLOAD_CHARS) return STAGE3_URL;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return STAGE3_URL;
+    }
+    return parsed.toString();
+  } catch {
+    return STAGE3_URL;
+  }
+}
+
 export function clampShipCrewCapacity(raw: unknown): number {
   return Math.round(
     clampNum(raw, DEFAULT_SHIP_CREW_CAPACITY, MIN_SHIP_CREW_CAPACITY, MAX_SHIP_CREW_CAPACITY)
@@ -434,12 +475,12 @@ export function buildStage2ToSpacePayload(
     isHost: Boolean(activeCoop?.isHost ?? save.stage1Session?.isHost),
     playerName,
     fromUrl,
-    heroPartsSnapshot: (save.parts ?? []).map((p) => ({ ...p })),
+    heroPartsSnapshot: compactHeroPartsSnapshot(save.parts),
   };
 }
 
 /**
- * Encodes Stage2ToSpacePayload via encodeBase64UrlUtf8 and builds the Stage 3 launch URL.
+ * Encodes Stage2ToSpacePayload via encodeBase64UrlUtf8 and builds `${STAGE3_URL}/#dna=${encoded}`.
  */
 export function buildStage3HandoffUrl(
   save: CreatureSaveData,
@@ -450,12 +491,87 @@ export function buildStage3HandoffUrl(
   const fromUrl = originOverride || getSafeWindowOrigin();
   const payload = buildStage2ToSpacePayload(save, activeCoop, fromUrl, selectedSquadIds);
   const encoded = encodeBase64UrlUtf8(JSON.stringify(payload));
-  return `${STAGE3_URL}/?from=${encodeURIComponent(fromUrl)}#dna=${encoded}`;
+  return `${STAGE3_URL}/#dna=${encoded}`;
+}
+
+export interface LaunchToSpaceOptions {
+  mode: 'launch' | 'home_resupply';
+  save: CreatureSaveData;
+  liveDna?: number;
+  selectedSquadIds?: readonly string[];
+  activeCoop?: ActiveCoopHandoffInfo;
+  homeVisitMission?: Pick<SpaceToAdventureMission, 'missionInstanceId' | 'planetId' | 'returnUrl'> | null;
+  onBeforeNavigate?: (freshSave: CreatureSaveData) => void;
 }
 
 /**
- * Persists the live campaign save (with exact live dnaPoints & normalized progression) first,
- * saves the boarded squad IDs in localStorage, then navigates to Stage 3 ("Космос").
+ * Single unified Stage 2 -> Stage 3 transition function used by EVERY exit-to-space button.
+ * Persists live HUD DNA into localStorage, saves boarded squad IDs, builds a guaranteed
+ * `#dna=` or `#result=` URL (never bare STAGE3_URL), logs diagnostics, and navigates.
+ */
+export function launchToSpace(opts: LaunchToSpaceOptions): string {
+  const liveDna = Math.max(
+    0,
+    Math.round(
+      typeof opts.liveDna === 'number' && Number.isFinite(opts.liveDna)
+        ? opts.liveDna
+        : opts.save.dnaPoints ?? 0
+    )
+  );
+  const freshSave: CreatureSaveData = {
+    ...opts.save,
+    dnaPoints: liveDna,
+    progression: normalizeProgression(opts.save.progression),
+  };
+  saveCreatureToStorage(freshSave);
+  opts.onBeforeNavigate?.(freshSave);
+
+  const exportedSquad = normalizeSquadExport(freshSave.squad?.members ?? [], opts.selectedSquadIds);
+  saveBoardedSquadIds(exportedSquad.map((m) => m.id));
+
+  let targetUrl: string;
+  if (opts.mode === 'home_resupply' && opts.homeVisitMission) {
+    const result = buildHomeResupplyResult(
+      freshSave,
+      opts.homeVisitMission,
+      opts.selectedSquadIds,
+      liveDna
+    );
+    targetUrl = buildAdventureResultUrl(opts.homeVisitMission, result);
+    clearAdventureSession();
+  } else {
+    targetUrl = buildStage3HandoffUrl(freshSave, opts.activeCoop, undefined, opts.selectedSquadIds);
+  }
+
+  const hashIdx = targetUrl.indexOf('#');
+  console.log('[Stage2 -> Stage3]', {
+    mode: opts.mode,
+    liveDna,
+    urlLen: targetUrl.length,
+    hashPrefix: hashIdx >= 0 ? targetUrl.slice(hashIdx, hashIdx + 24) : '',
+  });
+  console.log('[DNA-SYNC Stage2]', {
+    event: opts.mode === 'home_resupply' ? 'home_resupply_launch' : 'launch_to_space',
+    mode: opts.mode,
+    liveDna,
+    absoluteDna: liveDna,
+    dnaPoints: liveDna,
+    squadCount: exportedSquad.length,
+    urlLen: targetUrl.length,
+  });
+
+  if (typeof window !== 'undefined') {
+    try {
+      window.location.href = targetUrl;
+    } catch {
+      // Ignore sandboxed navigation errors
+    }
+  }
+  return targetUrl;
+}
+
+/**
+ * Legacy alias delegating to the unified launchToSpace(...) transition.
  */
 export function launchToStage3(
   save: CreatureSaveData,
@@ -463,45 +579,24 @@ export function launchToStage3(
   liveDnaPoints?: number,
   selectedSquadIds?: readonly string[]
 ): string {
-  const liveDna = Math.max(
-    0,
-    Math.round(
-      typeof liveDnaPoints === 'number' && Number.isFinite(liveDnaPoints)
-        ? liveDnaPoints
-        : save.dnaPoints ?? 0
-    )
-  );
-  const freshSave: CreatureSaveData = {
-    ...save,
-    dnaPoints: liveDna,
-    progression: normalizeProgression(save.progression),
-  };
-  saveCreatureToStorage(freshSave);
-  const exportedSquad = normalizeSquadExport(freshSave.squad?.members ?? [], selectedSquadIds);
-  saveBoardedSquadIds(exportedSquad.map((m) => m.id));
-  const targetUrl = buildStage3HandoffUrl(freshSave, activeCoop, undefined, selectedSquadIds);
-  console.log('[DNA-SYNC Stage2]', {
-    event: 'launch_to_space',
-    mode: 'dna',
-    liveDna,
-    absoluteDna: liveDna,
-    dnaPoints: liveDna,
-    squadCount: exportedSquad.length,
+  return launchToSpace({
+    mode: 'launch',
+    save,
+    liveDna: liveDnaPoints,
+    selectedSquadIds,
+    activeCoop,
   });
-  if (typeof window !== 'undefined') {
-    window.location.href = targetUrl;
-  }
-  return targetUrl;
 }
 
 /**
- * Encodes AdventureToSpaceResult via encodeBase64UrlUtf8 and builds the return URL to Stage 3.
+ * Encodes AdventureToSpaceResult via encodeBase64UrlUtf8 and builds `${returnUrl}/#result=${encoded}`
+ * with zero extra query parameters before or inside the hash.
  */
 export function buildAdventureResultUrl(
   mission: Pick<SpaceToAdventureMission, 'returnUrl'>,
   result: AdventureToSpaceResult
 ): string {
-  const baseUrl = (sanitizeExternalHttpUrl(mission.returnUrl) || STAGE3_URL).replace(/\/+$/, '');
+  const baseUrl = normalizeSpaceBaseUrl(mission.returnUrl);
   const encoded = encodeBase64UrlUtf8(JSON.stringify(result));
   return `${baseUrl}/#result=${encoded}`;
 }
@@ -838,9 +933,12 @@ export function buildHomeResupplyResult(
     )
   );
 
+  const resupplyId = `res_${Date.now()}`;
+
   return {
-    missionInstanceId: mission.missionInstanceId,
-    planetId: mission.planetId || 'home_planet',
+    missionInstanceId: resupplyId,
+    resupplyId,
+    planetId: mission.planetId || 'home',
     status: 'home_resupply',
     xpGained: 0,
     dnaLoot: 0,
@@ -855,11 +953,10 @@ export function buildHomeResupplyResult(
       appearance,
       heroLevel: Math.max(1, Math.round(save.progression?.level ?? 1)),
       stats: { ...save.stats },
-      heroPartsSnapshot: (save.parts ?? []).map((p) => ({ ...p })),
+      heroPartsSnapshot: compactHeroPartsSnapshot(save.parts),
     },
     absoluteDna: liveDna,
     dnaPoints: liveDna,
-    resupplyId: `resupply_${Date.now()}`,
     pearls: Math.max(0, Math.round(save.inventory?.pearls ?? 0)),
   };
 }
@@ -924,10 +1021,17 @@ export function clearAdventureSession(): void {
 }
 
 /**
- * Safely navigates the browser (or top-level window when not sandboxed) back to Stage 3 Space URL.
+ * Safely navigates the browser back to Stage 3 Space URL without truncating or stripping
+ * `#dna=` / `#result=` hashes (unlike MAX_STAGE1_URL_CHARS=2048).
  */
 export function navigateToSpaceUrl(url: string): void {
-  const safe = sanitizeExternalHttpUrl(url) ?? STAGE3_URL;
+  const safe = sanitizeSpaceNavigationUrl(url);
+  const hashIdx = safe.indexOf('#');
+  console.log('[Stage2 -> Stage3]', {
+    mode: 'adventure_result',
+    urlLen: safe.length,
+    hashPrefix: hashIdx >= 0 ? safe.slice(hashIdx, hashIdx + 24) : '',
+  });
   if (typeof window === 'undefined') return;
   try {
     window.location.href = safe;

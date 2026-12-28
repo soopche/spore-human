@@ -83,7 +83,7 @@ import {
   clampShipCrewCapacity,
   clearAdventureSession,
   computeDefaultBoardedSquadSelection,
-  launchToStage3,
+  launchToSpace,
   loadBoardedSquadIds,
   loadShipCrewCapacity,
   navigateToSpaceUrl,
@@ -13799,8 +13799,20 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
     setBoardingModal(null);
     const { save: freshSave, liveDna } = captureFreshLaunchSave();
     if (mode === 'home_resupply') {
-      onReturnFromHomeVisit?.(freshSave, selectedIds, liveDna);
-      return;
+      if (onReturnFromHomeVisit) {
+        onReturnFromHomeVisit(freshSave, selectedIds, liveDna);
+        return;
+      }
+      if (homeVisitMission) {
+        launchToSpace({
+          mode: 'home_resupply',
+          save: freshSave,
+          liveDna,
+          selectedSquadIds: selectedIds,
+          homeVisitMission,
+        });
+        return;
+      }
     }
     const activeCoop = mqttClient
       ? {
@@ -13815,8 +13827,14 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
             playerName: coopSessionRef.current.playerName,
           }
         : undefined;
-    launchToStage3(freshSave, activeCoop, liveDna, selectedIds);
-  }, [boardingModal, captureFreshLaunchSave, mqttClient, onReturnFromHomeVisit]);
+    launchToSpace({
+      mode: 'launch',
+      save: freshSave,
+      liveDna,
+      selectedSquadIds: selectedIds,
+      activeCoop,
+    });
+  }, [boardingModal, captureFreshLaunchSave, homeVisitMission, mqttClient, onReturnFromHomeVisit]);
 
   const handleReturnFromHomeVisit = useCallback(() => {
     openShipBoardingModal('home_resupply');

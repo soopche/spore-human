@@ -19,8 +19,10 @@ import {
   buildStage2ToSpacePayload,
   buildStage3HandoffUrl,
   clampShipCrewCapacity,
+  compactHeroPartsSnapshot,
   computeDefaultBoardedSquadSelection,
   extractMissionFromUrl,
+  launchToSpace,
   parseSpaceMissionPayload,
   syncHomeSaveFromSpaceVisit,
 } from './spaceBridge';
@@ -151,10 +153,13 @@ test('buildStage3HandoffUrl encodes exact Stage2ToSpacePayload via Base64URL wit
     { room: '42', isHost: true, playerName: 'Капитан' },
     'https://stage2.example.com'
   );
-  assert.ok(url.startsWith(`${STAGE3_URL}/?from=${encodeURIComponent('https://stage2.example.com')}#dna=`));
+  assert.ok(url.startsWith(`${STAGE3_URL}/#dna=`));
   const encodedPart = url.split('#dna=')[1];
   const decoded = JSON.parse(decodeBase64UrlUtf8(encodedPart));
   assert.equal(decoded.species, 'Звёздный Прыгун');
+  assert.equal(decoded.absoluteDna, 777);
+  assert.equal(decoded.dnaPoints, 777);
+  assert.equal(decoded.fromUrl, 'https://stage2.example.com');
   assert.equal(decoded.squad.length, 2);
   assert.equal(decoded.eraIndex, 6);
 });
@@ -467,23 +472,26 @@ test('mode: home_visit parses cleanly, syncs orbital casualties + DNA/XP without
 
   const receipt = buildHomeResupplyResult(synced, parsed);
   assert.equal(receipt.status, 'home_resupply');
-  assert.equal(receipt.missionInstanceId, 'visit_42');
+  assert.ok(receipt.resupplyId?.startsWith('res_'));
+  assert.equal(receipt.missionInstanceId, receipt.resupplyId);
   assert.equal(receipt.squadSurvivors.length, 2);
   assert.equal(receipt.dnaPoints, 400);
   assert.equal(receipt.absoluteDna, 400);
   assert.equal(receipt.dnaLoot, 0);
-  assert.ok(receipt.resupplyId?.startsWith('resupply_'));
   assert.ok(receipt.hero);
   assert.equal(receipt.hero?.species, 'Земноводный Владыка');
 
   const returnUrl = buildAdventureResultUrl(parsed, receipt);
+  assert.ok(returnUrl.startsWith('https://spore-space.vercel.app/#result='));
+  assert.equal(returnUrl.includes('?'), false, 'home_resupply return URL must have zero query parameters');
   const decoded = JSON.parse(decodeBase64UrlUtf8(returnUrl.split('#result=')[1]));
   assert.equal(decoded.status, 'home_resupply');
   assert.equal(decoded.squadSurvivors.length, 2);
   assert.equal(decoded.absoluteDna, 400);
   assert.equal(decoded.dnaPoints, 400);
   assert.equal(decoded.dnaLoot, 0);
-  assert.ok(String(decoded.resupplyId).startsWith('resupply_'));
+  assert.ok(String(decoded.resupplyId).startsWith('res_'));
+  assert.equal(decoded.missionInstanceId, decoded.resupplyId);
   assert.equal(decoded.hero.species, 'Земноводный Владыка');
 });
 
@@ -1166,14 +1174,55 @@ test('DNA-SYNC Stage2: launch & home_resupply emit exact absoluteDna/dnaPoints/r
   assert.equal(parsedZero.absoluteDna, 0);
   assert.equal(syncHomeSaveFromSpaceVisit(homeSave, parsedZero).save.dnaPoints, 0);
 
-  // 4) home_resupply receipt overrides stale save.dnaPoints with liveDnaPoints, keeps dnaLoot=0, and adds resupplyId
+  // 4) home_resupply receipt overrides stale save.dnaPoints with liveDnaPoints, keeps dnaLoot=0, and adds res_ resupplyId
   const staleSave = { ...homeSave, dnaPoints: 200 };
   const resupply = buildHomeResupplyResult(staleSave, parsedAbs, undefined, 1780);
   assert.equal(resupply.status, 'home_resupply');
   assert.equal(resupply.dnaLoot, 0);
   assert.equal(resupply.absoluteDna, 1780);
   assert.equal(resupply.dnaPoints, 1780);
-  assert.ok(typeof resupply.resupplyId === 'string' && resupply.resupplyId.startsWith('resupply_'));
+  assert.ok(typeof resupply.resupplyId === 'string' && resupply.resupplyId.startsWith('res_'));
+  assert.equal(resupply.missionInstanceId, resupply.resupplyId);
+
+  // 5) compactHeroPartsSnapshot strips extra morph keys so URL stays compact
+  const compact = compactHeroPartsSnapshot([
+    { slot: 'body', partId: 'body_amphibian_3', attachment: 'mid', scale: 1.1234, length: 1.4, width: 1.2, posY: 0.1, posZ: -0.2 },
+  ]);
+  assert.deepEqual(Object.keys(compact[0]).sort(), ['attachment', 'partId', 'scale', 'slot']);
+  assert.equal(compact[0].scale, 1.12);
+
+  // 6) unified launchToSpace builds clean #dna= and #result= URLs with live DNA and never strips hash
+  const launchOutUrl = launchToSpace({
+    mode: 'launch',
+    save: staleSave,
+    liveDna: 2450,
+  });
+  assert.ok(launchOutUrl.startsWith(`${STAGE3_URL}/#dna=`));
+  const launchJson = JSON.parse(decodeBase64UrlUtf8(launchOutUrl.split('#dna=')[1]));
+  assert.equal(launchJson.absoluteDna, 2450);
+  assert.equal(launchJson.dnaPoints, 2450);
+  assert.deepEqual(Object.keys(launchJson.heroPartsSnapshot[0]).sort(), ['attachment', 'partId', 'scale', 'slot']);
+
+  const resupplyOutUrl = launchToSpace({
+    mode: 'home_resupply',
+    save: staleSave,
+    liveDna: 3120,
+    homeVisitMission: {
+      missionInstanceId: 'old_visit_9',
+      planetId: 'home',
+      returnUrl: 'https://spore-space.vercel.app/?stale=1#old',
+    },
+  });
+  assert.ok(resupplyOutUrl.startsWith('https://spore-space.vercel.app/#result='));
+  assert.equal(resupplyOutUrl.includes('?'), false, 'returnUrl query params must be stripped before #result=');
+  const resupplyJson = JSON.parse(decodeBase64UrlUtf8(resupplyOutUrl.split('#result=')[1]));
+  assert.equal(resupplyJson.status, 'home_resupply');
+  assert.equal(resupplyJson.absoluteDna, 3120);
+  assert.equal(resupplyJson.dnaPoints, 3120);
+  assert.equal(resupplyJson.dnaLoot, 0);
+  assert.ok(String(resupplyJson.resupplyId).startsWith('res_'));
+  assert.equal(resupplyJson.missionInstanceId, resupplyJson.resupplyId);
+  assert.deepEqual(Object.keys(resupplyJson.hero.heroPartsSnapshot[0]).sort(), ['attachment', 'partId', 'scale', 'slot']);
 });
 
 
