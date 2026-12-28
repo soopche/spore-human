@@ -9,6 +9,7 @@ import {
 } from './dnaContract';
 import {
   ADVENTURE_SESSION_STORAGE_KEY,
+  APPLIED_HOME_VISIT_ID_STORAGE_KEY,
   BOARDED_SQUAD_IDS_STORAGE_KEY,
   STAGE3_URL,
   SpaceToAdventureMission,
@@ -454,7 +455,8 @@ test('mode: home_visit parses cleanly, syncs orbital casualties + DNA/XP without
   assert.equal(syncOut.summary.survivingCount, 2);
   assert.equal(synced.eraIndex, 6, 'home era must stay intact');
   assert.deepEqual(synced.campResources, { wood: 180, stone: 140, ore: 95 }, 'home city resources must stay intact');
-  assert.equal(synced.dnaPoints, 550, 'incoming orbital DNA must be added');
+  assert.equal(synced.dnaPoints, 400, 'home_visit without absoluteDna/stage2DnaReserve must keep save.dnaPoints unchanged (NEVER +=)');
+  assert.equal(syncOut.summary.addedDna, 0, 'home_visit must never add DNA with +=');
   assert.ok(
     synced.progression.level > homeSave.progression.level || synced.progression.xp > homeSave.progression.xp,
     'incoming orbital XP must be applied'
@@ -467,7 +469,10 @@ test('mode: home_visit parses cleanly, syncs orbital casualties + DNA/XP without
   assert.equal(receipt.status, 'home_resupply');
   assert.equal(receipt.missionInstanceId, 'visit_42');
   assert.equal(receipt.squadSurvivors.length, 2);
-  assert.equal(receipt.dnaPoints, 550);
+  assert.equal(receipt.dnaPoints, 400);
+  assert.equal(receipt.absoluteDna, 400);
+  assert.equal(receipt.dnaLoot, 0);
+  assert.ok(receipt.resupplyId?.startsWith('resupply_'));
   assert.ok(receipt.hero);
   assert.equal(receipt.hero?.species, 'Земноводный Владыка');
 
@@ -475,6 +480,10 @@ test('mode: home_visit parses cleanly, syncs orbital casualties + DNA/XP without
   const decoded = JSON.parse(decodeBase64UrlUtf8(returnUrl.split('#result=')[1]));
   assert.equal(decoded.status, 'home_resupply');
   assert.equal(decoded.squadSurvivors.length, 2);
+  assert.equal(decoded.absoluteDna, 400);
+  assert.equal(decoded.dnaPoints, 400);
+  assert.equal(decoded.dnaLoot, 0);
+  assert.ok(String(decoded.resupplyId).startsWith('resupply_'));
   assert.equal(decoded.hero.species, 'Земноводный Владыка');
 });
 
@@ -1066,6 +1075,105 @@ test('Adventure Mode isolation: tickNeeds freezes hunger, thirst, and fatigue wh
   assert.ok(homeTick.hunger < 75, 'Home Island must still drain hunger normally');
   assert.ok(homeTick.thirst < 68, 'Home Island must still drain thirst normally');
   assert.ok(homeTick.fatigue > 22, 'Home Island must still accumulate fatigue normally');
+});
+
+test('DNA-SYNC Stage2: launch & home_resupply emit exact absoluteDna/dnaPoints/resupplyId/dnaLoot=0, and home_visit uses strict assignment (=) without doubling', () => {
+  assert.equal(APPLIED_HOME_VISIT_ID_STORAGE_KEY, 'evo_shore_applied_home_visit_id');
+
+  const homeSave = createPresetSave('amphibian');
+  homeSave.eraIndex = 6;
+  homeSave.dnaPoints = 1350;
+
+  // 1) Launch to Stage 3 (#dna=) carries BOTH absoluteDna and dnaPoints with exact live value
+  const payload = buildStage2ToSpacePayload(homeSave);
+  assert.equal(payload.absoluteDna, 1350);
+  assert.equal(payload.dnaPoints, 1350);
+
+  const launchUrl = buildStage3HandoffUrl(homeSave);
+  const launchDecoded = JSON.parse(decodeBase64UrlUtf8(launchUrl.split('#dna=')[1]));
+  assert.equal(launchDecoded.absoluteDna, 1350);
+  assert.equal(launchDecoded.dnaPoints, 1350);
+
+  // 2) home_visit with absoluteDna assigns (=) strictly and NEVER doubles even if legacy dnaPoints is also set
+  const rawVisitAbs = encodeBase64UrlUtf8(
+    JSON.stringify({
+      mode: 'home_visit',
+      missionInstanceId: 'visit_abs_100',
+      returnUrl: 'https://spore-space.vercel.app',
+      planetId: 'home_planet',
+      planetName: 'Родной Остров',
+      seed: 1,
+      biome: 'lush',
+      gravity: 1,
+      skyColor: '#87ceeb',
+      questType: 'labyrinth',
+      difficulty: 1,
+      absoluteDna: 1350,
+      stage2DnaReserve: 900,
+      dnaPoints: 1350,
+      hero: {
+        species: homeSave.species,
+        diet: homeSave.diet,
+        appearance: homeSave.appearance,
+        heroLevel: 6,
+        stats: homeSave.stats,
+        heroPartsSnapshot: [],
+      },
+      squad: [],
+    })
+  );
+  const parsedAbs = parseSpaceMissionPayload(rawVisitAbs);
+  assert.ok(parsedAbs);
+  assert.equal(parsedAbs.absoluteDna, 1350);
+  assert.equal(parsedAbs.stage2DnaReserve, 900);
+
+  const syncedAbs = syncHomeSaveFromSpaceVisit(homeSave, parsedAbs).save;
+  assert.equal(
+    syncedAbs.dnaPoints,
+    1350,
+    'absoluteDna takes priority and assigns (=) 1350 instead of doubling to 2700'
+  );
+
+  // 3) home_visit with explicit absoluteDna: 0 assigns 0 strictly
+  const parsedZero = parseSpaceMissionPayload(
+    encodeBase64UrlUtf8(
+      JSON.stringify({
+        mode: 'home_visit',
+        missionInstanceId: 'visit_zero_101',
+        returnUrl: 'https://spore-space.vercel.app',
+        planetId: 'home_planet',
+        planetName: 'Родной Остров',
+        seed: 1,
+        biome: 'lush',
+        gravity: 1,
+        skyColor: '#87ceeb',
+        questType: 'labyrinth',
+        difficulty: 1,
+        absoluteDna: 0,
+        hero: {
+          species: homeSave.species,
+          diet: homeSave.diet,
+          appearance: homeSave.appearance,
+          heroLevel: 6,
+          stats: homeSave.stats,
+          heroPartsSnapshot: [],
+        },
+        squad: [],
+      })
+    )
+  );
+  assert.ok(parsedZero);
+  assert.equal(parsedZero.absoluteDna, 0);
+  assert.equal(syncHomeSaveFromSpaceVisit(homeSave, parsedZero).save.dnaPoints, 0);
+
+  // 4) home_resupply receipt overrides stale save.dnaPoints with liveDnaPoints, keeps dnaLoot=0, and adds resupplyId
+  const staleSave = { ...homeSave, dnaPoints: 200 };
+  const resupply = buildHomeResupplyResult(staleSave, parsedAbs, undefined, 1780);
+  assert.equal(resupply.status, 'home_resupply');
+  assert.equal(resupply.dnaLoot, 0);
+  assert.equal(resupply.absoluteDna, 1780);
+  assert.equal(resupply.dnaPoints, 1780);
+  assert.ok(typeof resupply.resupplyId === 'string' && resupply.resupplyId.startsWith('resupply_'));
 });
 
 

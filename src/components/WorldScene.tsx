@@ -346,7 +346,11 @@ interface WorldSceneProps {
   adventurePlanet?: AdventurePlanetDefinition | null;
   homeVisitMission?: SpaceToAdventureMission | null;
   onExitLocalDevTest?: () => void;
-  onReturnFromHomeVisit?: (currentSave: CreatureSaveData, selectedSquadIds?: string[]) => void;
+  onReturnFromHomeVisit?: (
+    currentSave: CreatureSaveData,
+    selectedSquadIds?: string[],
+    liveDnaPoints?: number
+  ) => void;
 }
 
 interface WildActor {
@@ -665,6 +669,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
   } | null>(null);
   const saveRef = useRef<CreatureSaveData>(save);
   saveRef.current = save;
+  const liveDnaRef = useRef<number>(Math.max(0, Math.round(save.dnaPoints ?? 0)));
   const coopSessionRef = useRef<CoopSessionConfig | null>(coopSession);
   coopSessionRef.current = coopSession;
   const mqttStatusRef = useRef<MqttRoomStatusSnapshot | null>(mqttStatus);
@@ -960,6 +965,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
     touchJump: () => void;
     triggerGuard: () => void;
     flushSave: () => CreatureSaveData;
+    getLiveDnaPoints: () => number;
   }>({
     setSquadCommand: () => {},
     pressGatherKey: () => {},
@@ -1018,6 +1024,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
     touchJump: () => {},
     triggerGuard: () => {},
     flushSave: () => saveRef.current,
+    getLiveDnaPoints: () => liveDnaRef.current,
   });
   const openEditorRef = useRef<() => void>(() => {});
 
@@ -1242,6 +1249,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       hudSyncTimer = 1;
       const ramCarrier = allies.find((a) => a.recruited && a.hasBatteringRam) ?? null;
       const sqProg = getSquadProg();
+      liveDnaRef.current = Math.max(0, Math.round(state.dnaPoints));
       setHud((prev) => ({
         ...prev,
         hp: state.needs.hp,
@@ -3521,13 +3529,15 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
 
     const buildCurrentSave = (): CreatureSaveData => {
       const m = metricsRef.current;
+      const liveDna = Math.max(0, Math.round(state.dnaPoints));
+      liveDnaRef.current = liveDna;
       return {
         ...saveRef.current,
         version: 3,
         diet: m.derived.diet,
         stats: m.core,
         needs: { ...state.needs },
-        dnaPoints: state.dnaPoints,
+        dnaPoints: liveDna,
         unlockedParts: [...state.unlockedParts],
         eraIndex: state.eraIndex,
         eraSubStage: state.eraSubStage,
@@ -8077,6 +8087,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       },
       triggerGuard: triggerGuardShield,
       flushSave: buildCurrentSave,
+      getLiveDnaPoints: () => Math.max(0, Math.round(state.dnaPoints)),
     };
 
     // Scene is ready — immediately apply claimed settlement or 10-min reconnect restore if already present!
@@ -13388,7 +13399,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           thirst: state.needs.thirst,
           waterReserve: state.needs.waterReserve,
           fatigue: state.needs.fatigue,
-          dnaPoints: state.dnaPoints,
+          dnaPoints: (liveDnaRef.current = Math.max(0, Math.round(state.dnaPoints))),
           stones: state.ammo.stones,
           fruits: state.inventory.fruits,
           fish: state.inventory.fish,
@@ -13709,11 +13720,33 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
     onBackToMenu(snap);
   }, [isAdventure, adventureMission?.isLocalDevTest, onExitLocalDevTest, onBackToMenu, onSyncSave]);
 
+  const captureFreshLaunchSave = useCallback((): { save: CreatureSaveData; liveDna: number } => {
+    const rawLiveDna = actionsRef.current.getLiveDnaPoints();
+    const liveDna = Math.max(
+      0,
+      Math.round(Number.isFinite(rawLiveDna) ? rawLiveDna : liveDnaRef.current)
+    );
+    liveDnaRef.current = liveDna;
+    const baseSnap = actionsRef.current.flushSave();
+    const freshSave: CreatureSaveData = {
+      ...baseSnap,
+      dnaPoints: liveDna,
+    };
+    saveRef.current = freshSave;
+    saveCreatureToStorage(freshSave);
+    onSyncSave(freshSave);
+    return { save: freshSave, liveDna };
+  }, [onSyncSave]);
+
   const openShipBoardingModal = useCallback(
     (mode: 'launch' | 'home_resupply') => {
-      const snap = actionsRef.current.flushSave();
-      saveCreatureToStorage(snap);
-      onSyncSave(snap);
+      const { save: snap, liveDna } = captureFreshLaunchSave();
+      console.log('[DNA-SYNC Stage2]', {
+        event: 'boarding_modal_open',
+        mode,
+        liveDna,
+        hudDna: hud.dnaPoints,
+      });
       const capacity =
         typeof homeVisitMission?.shipCrewCapacity === 'number'
           ? clampShipCrewCapacity(homeVisitMission.shipCrewCapacity)
@@ -13737,7 +13770,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         selectedIds: defaultSelected,
       });
     },
-    [homeVisitMission, isHomeVisit, onSyncSave]
+    [captureFreshLaunchSave, homeVisitMission, hud.dnaPoints, isHomeVisit]
   );
 
   const handleToggleBoardingMember = useCallback((memberId: string) => {
@@ -13762,15 +13795,13 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
 
   const handleConfirmBoardingLaunch = useCallback(() => {
     if (!boardingModal) return;
-    const { mode, saveSnapshot, selectedIds } = boardingModal;
+    const { mode, selectedIds } = boardingModal;
     setBoardingModal(null);
+    const { save: freshSave, liveDna } = captureFreshLaunchSave();
     if (mode === 'home_resupply') {
-      saveCreatureToStorage(saveSnapshot);
-      onSyncSave(saveSnapshot);
-      onReturnFromHomeVisit?.(saveSnapshot, selectedIds);
+      onReturnFromHomeVisit?.(freshSave, selectedIds, liveDna);
       return;
     }
-    onSyncSave(saveSnapshot);
     const activeCoop = mqttClient
       ? {
           room: mqttClient.roomCode,
@@ -13784,8 +13815,8 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
             playerName: coopSessionRef.current.playerName,
           }
         : undefined;
-    launchToStage3(saveSnapshot, activeCoop, saveSnapshot.dnaPoints, selectedIds);
-  }, [boardingModal, mqttClient, onReturnFromHomeVisit, onSyncSave]);
+    launchToStage3(freshSave, activeCoop, liveDna, selectedIds);
+  }, [boardingModal, captureFreshLaunchSave, mqttClient, onReturnFromHomeVisit]);
 
   const handleReturnFromHomeVisit = useCallback(() => {
     openShipBoardingModal('home_resupply');

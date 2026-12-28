@@ -42,8 +42,10 @@ import {
   buildHomeResupplyResult,
   clearAdventureSession,
   extractMissionFromUrl,
+  hasAppliedHomeVisitId,
   loadAdventureSession,
   loadBoardedSquadIds,
+  markAppliedHomeVisitId,
   navigateToSpaceUrl,
   parseSpaceMissionPayload,
   saveAdventureSession,
@@ -102,7 +104,10 @@ export default function App() {
       const baseHomeSave = loadCreatureFromStorage() ?? createPresetSave('amphibian');
       let syncedHomeSave = baseHomeSave;
       let storedVisitMission = activeSpaceMission;
-      if (!activeSpaceMission.homeSyncApplied) {
+      const alreadyApplied =
+        Boolean(activeSpaceMission.homeSyncApplied) ||
+        hasAppliedHomeVisitId(activeSpaceMission.missionInstanceId);
+      if (!alreadyApplied) {
         const boardedIds = loadBoardedSquadIds();
         syncedHomeSave = syncHomeSaveFromSpaceVisit(
           baseHomeSave,
@@ -110,8 +115,22 @@ export default function App() {
           boardedIds
         ).save;
         saveCreatureToStorage(syncedHomeSave);
+        markAppliedHomeVisitId(activeSpaceMission.missionInstanceId);
         storedVisitMission = { ...activeSpaceMission, homeSyncApplied: true };
         saveAdventureSession(storedVisitMission);
+        console.log('[DNA-SYNC Stage2]', {
+          event: 'home_visit_landed',
+          missionInstanceId: activeSpaceMission.missionInstanceId,
+          prevDna: baseHomeSave.dnaPoints,
+          incomingDna: activeSpaceMission.absoluteDna ?? activeSpaceMission.stage2DnaReserve ?? null,
+          finalDna: syncedHomeSave.dnaPoints,
+        });
+      } else {
+        console.log('[DNA-SYNC Stage2]', {
+          event: 'home_visit_skipped_duplicate',
+          missionInstanceId: activeSpaceMission.missionInstanceId,
+          currentDna: baseHomeSave.dnaPoints,
+        });
       }
 
       const visitRoom = isValidMqttRoomCode(storedVisitMission.room)
@@ -496,9 +515,26 @@ export default function App() {
           saveShipCrewCapacity(parsed.shipCrewCapacity);
         }
         const baseHome = loadCreatureFromStorage() ?? createPresetSave('amphibian');
-        const boardedIds = loadBoardedSquadIds();
-        const synced = syncHomeSaveFromSpaceVisit(baseHome, parsed, boardedIds).save;
-        saveCreatureToStorage(synced);
+        let synced = baseHome;
+        if (!hasAppliedHomeVisitId(parsed.missionInstanceId)) {
+          const boardedIds = loadBoardedSquadIds();
+          synced = syncHomeSaveFromSpaceVisit(baseHome, parsed, boardedIds).save;
+          saveCreatureToStorage(synced);
+          markAppliedHomeVisitId(parsed.missionInstanceId);
+          console.log('[DNA-SYNC Stage2]', {
+            event: 'home_visit_landed_hash',
+            missionInstanceId: parsed.missionInstanceId,
+            prevDna: baseHome.dnaPoints,
+            incomingDna: parsed.absoluteDna ?? parsed.stage2DnaReserve ?? null,
+            finalDna: synced.dnaPoints,
+          });
+        } else {
+          console.log('[DNA-SYNC Stage2]', {
+            event: 'home_visit_skipped_duplicate_hash',
+            missionInstanceId: parsed.missionInstanceId,
+            currentDna: baseHome.dnaPoints,
+          });
+        }
         const stamped: SpaceToAdventureMission = { ...parsed, homeSyncApplied: true };
         saveAdventureSession(stamped);
         setAdventureMission(null);
@@ -1013,12 +1049,34 @@ export default function App() {
   }, []);
 
   const handleReturnFromHomeVisit = useCallback(
-    (currentSave: CreatureSaveData, selectedSquadIds?: string[]) => {
-      saveCreatureToStorage(currentSave);
-      setActiveSave(currentSave);
+    (currentSave: CreatureSaveData, selectedSquadIds?: string[], liveDnaPoints?: number) => {
+      const liveDna = Math.max(
+        0,
+        Math.round(
+          typeof liveDnaPoints === 'number' && Number.isFinite(liveDnaPoints)
+            ? liveDnaPoints
+            : currentSave.dnaPoints ?? 0
+        )
+      );
+      const freshSave: CreatureSaveData = {
+        ...currentSave,
+        dnaPoints: liveDna,
+      };
+      saveCreatureToStorage(freshSave);
+      setActiveSave(freshSave);
       if (!homeVisitMission) return;
-      const result = buildHomeResupplyResult(currentSave, homeVisitMission, selectedSquadIds);
+      const result = buildHomeResupplyResult(freshSave, homeVisitMission, selectedSquadIds, liveDna);
       saveBoardedSquadIds(result.squadSurvivors.map((m) => m.id));
+      console.log('[DNA-SYNC Stage2]', {
+        event: 'home_resupply_launch',
+        missionInstanceId: result.missionInstanceId,
+        resupplyId: result.resupplyId,
+        liveDna,
+        absoluteDna: result.absoluteDna,
+        dnaPoints: result.dnaPoints,
+        dnaLoot: result.dnaLoot,
+        squadCount: result.squadSurvivors.length,
+      });
       const url = buildAdventureResultUrl(homeVisitMission, result);
       clearAdventureSession();
       setHomeVisitMission(null);

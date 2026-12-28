@@ -19,6 +19,7 @@ export const STAGE3_URL = (
 ).replace(/\/+$/, '');
 
 export const ADVENTURE_SESSION_STORAGE_KEY = 'evo_shore_adventure_session_v1';
+export const APPLIED_HOME_VISIT_ID_STORAGE_KEY = 'evo_shore_applied_home_visit_id';
 export const BOARDED_SQUAD_IDS_STORAGE_KEY = 'evo_shore_boarded_squad_ids_v1';
 export const SHIP_CREW_CAPACITY_STORAGE_KEY = 'evo_shore_ship_crew_capacity_v1';
 
@@ -56,6 +57,7 @@ export interface Stage2ToSpacePayload {
   appearance: CreatureAppearance;
   heroLevel: number;
   stats: CoreStats;
+  absoluteDna: number;
   dnaPoints: number;
   pearls: number;
   eraIndex: EraIndex;
@@ -97,8 +99,10 @@ export interface SpaceToAdventureMission {
   room: string | null;
   isHost: boolean;
   playerName: string | null;
-  /** Optional DNA & XP brought back from space when mode === 'home_visit' */
+  /** Optional DNA brought back from space (legacy field; NEVER added with += on home_visit) */
   dnaPoints?: number;
+  /** Optional authoritative absolute DNA value synced from Stage 3 on home_visit */
+  absoluteDna?: number;
   /** Optional remaining Stage 2 DNA reserve synced from Stage 3 (after space DNA exchanges) */
   stage2DnaReserve?: number;
   xp?: number;
@@ -125,7 +129,9 @@ export interface AdventureToSpaceResult {
   squadSurvivors: Stage2SquadExportItem[];
   /** Updated hero snapshot returned on home_resupply so Stage 3 refreshes creature & crew without resetting galaxy */
   hero?: SpaceAdventureHeroPayload;
+  absoluteDna?: number;
   dnaPoints?: number;
+  resupplyId?: string;
   pearls?: number;
 }
 
@@ -409,6 +415,8 @@ export function buildStage2ToSpacePayload(
   );
   const fromUrl = originOverride || getSafeWindowOrigin();
 
+  const liveDna = Math.max(0, Math.round(save.dnaPoints ?? 0));
+
   return {
     source: 'evo_shore_stage2',
     version: save.version,
@@ -417,7 +425,8 @@ export function buildStage2ToSpacePayload(
     appearance,
     heroLevel: Math.max(1, Math.round(save.progression?.level ?? 1)),
     stats: { ...save.stats },
-    dnaPoints: Math.max(0, Math.round(save.dnaPoints ?? 0)),
+    absoluteDna: liveDna,
+    dnaPoints: liveDna,
     pearls: Math.max(0, Math.round(save.inventory?.pearls ?? 0)),
     eraIndex: save.eraIndex,
     squad: normalizeSquadExport(save.squad?.members ?? [], selectedSquadIds),
@@ -454,22 +463,31 @@ export function launchToStage3(
   liveDnaPoints?: number,
   selectedSquadIds?: readonly string[]
 ): string {
+  const liveDna = Math.max(
+    0,
+    Math.round(
+      typeof liveDnaPoints === 'number' && Number.isFinite(liveDnaPoints)
+        ? liveDnaPoints
+        : save.dnaPoints ?? 0
+    )
+  );
   const freshSave: CreatureSaveData = {
     ...save,
-    dnaPoints: Math.max(
-      0,
-      Math.round(
-        typeof liveDnaPoints === 'number' && Number.isFinite(liveDnaPoints)
-          ? liveDnaPoints
-          : save.dnaPoints ?? 0
-      )
-    ),
+    dnaPoints: liveDna,
     progression: normalizeProgression(save.progression),
   };
   saveCreatureToStorage(freshSave);
   const exportedSquad = normalizeSquadExport(freshSave.squad?.members ?? [], selectedSquadIds);
   saveBoardedSquadIds(exportedSquad.map((m) => m.id));
   const targetUrl = buildStage3HandoffUrl(freshSave, activeCoop, undefined, selectedSquadIds);
+  console.log('[DNA-SYNC Stage2]', {
+    event: 'launch_to_space',
+    mode: 'dna',
+    liveDna,
+    absoluteDna: liveDna,
+    dnaPoints: liveDna,
+    squadCount: exportedSquad.length,
+  });
   if (typeof window !== 'undefined') {
     window.location.href = targetUrl;
   }
@@ -613,13 +631,18 @@ export function parseSpaceMissionPayload(rawInput: string): SpaceToAdventureMiss
   };
 
   const planetTemplateId = cleanOptionalStr(obj.planetTemplateId, 64) ?? undefined;
+  const parseNonNegativeInt = (rawVal: unknown): number | undefined => {
+    if (rawVal === undefined || rawVal === null || rawVal === '') return undefined;
+    const n = typeof rawVal === 'number' ? rawVal : typeof rawVal === 'string' ? Number(rawVal) : NaN;
+    if (!Number.isFinite(n) || n < 0) return undefined;
+    return Math.round(Math.min(10000000, n));
+  };
   const rawDna =
     obj.dnaPoints !== undefined ? obj.dnaPoints : obj.dnaLoot !== undefined ? obj.dnaLoot : undefined;
-  const rawReserve = obj.stage2DnaReserve !== undefined ? obj.stage2DnaReserve : undefined;
+  const dnaPoints = parseNonNegativeInt(rawDna);
+  const absoluteDna = parseNonNegativeInt(obj.absoluteDna);
+  const stage2DnaReserve = parseNonNegativeInt(obj.stage2DnaReserve);
   const rawXp = obj.xp !== undefined ? obj.xp : obj.xpGained !== undefined ? obj.xpGained : undefined;
-  const dnaPoints = rawDna !== undefined ? Math.round(clampNum(rawDna, 0, 0, 1000000)) : undefined;
-  const stage2DnaReserve =
-    rawReserve !== undefined ? Math.round(clampNum(rawReserve, 0, 0, 10000000)) : undefined;
   const xp = rawXp !== undefined ? Math.round(clampNum(rawXp, 0, 0, 1000000)) : undefined;
 
   const rawShipCap = obj.shipCrewCapacity !== undefined ? obj.shipCrewCapacity : undefined;
@@ -652,6 +675,7 @@ export function parseSpaceMissionPayload(rawInput: string): SpaceToAdventureMiss
     isHost: Boolean(obj.isHost),
     playerName: cleanOptionalStr(obj.playerName, 32),
     ...(dnaPoints !== undefined ? { dnaPoints } : {}),
+    ...(absoluteDna !== undefined ? { absoluteDna } : {}),
     ...(stage2DnaReserve !== undefined ? { stage2DnaReserve } : {}),
     ...(xp !== undefined ? { xp } : {}),
     ...(shipCrewCapacity !== undefined ? { shipCrewCapacity } : {}),
@@ -749,12 +773,13 @@ export function syncHomeSaveFromSpaceVisit(
     });
   }
 
-  const hasReserve =
-    typeof mission.stage2DnaReserve === 'number' && Number.isFinite(mission.stage2DnaReserve);
-  const addedDna = hasReserve ? 0 : Math.max(0, Math.round(mission.dnaPoints ?? 0));
-  const nextDnaPoints = hasReserve
-    ? Math.max(0, Math.round(mission.stage2DnaReserve!))
-    : Math.max(0, Math.round((homeSave.dnaPoints ?? 0) + addedDna));
+  // STRICT ASSIGNMENT (=) ONLY — NEVER add (+=) DNA from space tickets!
+  const incomingDna = mission.absoluteDna ?? mission.stage2DnaReserve;
+  const hasIncomingDna =
+    typeof incomingDna === 'number' && Number.isFinite(incomingDna) && incomingDna >= 0;
+  const nextDnaPoints = hasIncomingDna
+    ? Math.round(incomingDna)
+    : Math.max(0, Math.round(homeSave.dnaPoints ?? 0));
 
   // Preserve native homeSave.progression (level, xp, nextXp, unspentStatPoints, bonusStats)
   // and guard against any corrupted/reset nextXp below getNextXpForLevel(level).
@@ -780,7 +805,7 @@ export function syncHomeSaveFromSpaceVisit(
     summary: {
       survivingCount: mission.squad.length,
       fallenCount,
-      addedDna,
+      addedDna: 0,
       addedXp,
       leveledUp: xpOut.leveledUp,
     },
@@ -789,12 +814,14 @@ export function syncHomeSaveFromSpaceVisit(
 
 /**
  * Builds the `#result=` receipt when returning to Stage 3 orbit after resupplying on the Home Planet.
- * Sends `status: 'home_resupply'`, refreshed hero snapshot, and updated squad so Stage 3 preserves galaxy progress!
+ * Sends `status: 'home_resupply'`, refreshed hero snapshot, exact absoluteDna/dnaPoints, dnaLoot: 0,
+ * fresh resupplyId, and updated squad so Stage 3 preserves galaxy progress without ever doubling DNA!
  */
 export function buildHomeResupplyResult(
   save: CreatureSaveData,
   mission: Pick<SpaceToAdventureMission, 'missionInstanceId' | 'planetId'>,
-  selectedSquadIds?: readonly string[]
+  selectedSquadIds?: readonly string[],
+  liveDnaPoints?: number
 ): AdventureToSpaceResult {
   const appearance = normalizeAppearance(save.appearance, {
     primaryColor: save.palette.primary,
@@ -802,6 +829,14 @@ export function buildHomeResupplyResult(
     patternColor: save.palette.patternColor ?? save.palette.secondary,
     pattern: save.appearance?.pattern ?? 'solid',
   });
+  const liveDna = Math.max(
+    0,
+    Math.round(
+      typeof liveDnaPoints === 'number' && Number.isFinite(liveDnaPoints)
+        ? liveDnaPoints
+        : save.dnaPoints ?? 0
+    )
+  );
 
   return {
     missionInstanceId: mission.missionInstanceId,
@@ -822,9 +857,36 @@ export function buildHomeResupplyResult(
       stats: { ...save.stats },
       heroPartsSnapshot: (save.parts ?? []).map((p) => ({ ...p })),
     },
-    dnaPoints: Math.max(0, Math.round(save.dnaPoints ?? 0)),
+    absoluteDna: liveDna,
+    dnaPoints: liveDna,
+    resupplyId: `resupply_${Date.now()}`,
     pearls: Math.max(0, Math.round(save.inventory?.pearls ?? 0)),
   };
+}
+
+/**
+ * Tracks the last applied home_visit missionInstanceId in sessionStorage so F5 / duplicate hash events
+ * never re-apply DNA or squad sync twice for the same visit.
+ */
+export function hasAppliedHomeVisitId(missionInstanceId: string): boolean {
+  if (!missionInstanceId) return false;
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return false;
+    return window.sessionStorage.getItem(APPLIED_HOME_VISIT_ID_STORAGE_KEY) === missionInstanceId;
+  } catch {
+    return false;
+  }
+}
+
+export function markAppliedHomeVisitId(missionInstanceId: string): void {
+  if (!missionInstanceId) return;
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.setItem(APPLIED_HOME_VISIT_ID_STORAGE_KEY, missionInstanceId);
+    }
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 /**
