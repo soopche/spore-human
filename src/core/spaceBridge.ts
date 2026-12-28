@@ -29,15 +29,6 @@ export const DEFAULT_SHIP_CREW_CAPACITY = 3;
 
 const MAX_MISSION_PAYLOAD_CHARS = 96000;
 
-export type AdventureBiome = 'lush' | 'volcanic' | 'ice' | 'desert' | 'toxic' | 'crystal';
-
-export type AdventureQuestType =
-  | 'labyrinth'
-  | 'super_boss'
-  | 'puzzle_ruins'
-  | 'base_assault'
-  | 'safari_capture';
-
 export interface Stage2SquadExportItem {
   id: string;
   name: string;
@@ -78,7 +69,7 @@ export interface SpaceAdventureHeroPayload {
   heroPartsSnapshot: EquippedPart[];
 }
 
-export type SpaceMissionMode = 'adventure' | 'home_visit';
+export type SpaceMissionMode = 'home_visit';
 
 export interface SpaceToAdventureMission {
   mode: SpaceMissionMode;
@@ -86,14 +77,6 @@ export interface SpaceToAdventureMission {
   returnUrl: string;
   planetId: string;
   planetName: string;
-  /** Optional explicit handcrafted planet template ID from src/adventures/planetRegistry.ts */
-  planetTemplateId?: string;
-  seed: number;
-  biome: AdventureBiome;
-  gravity: number;
-  skyColor: string;
-  questType: AdventureQuestType;
-  difficulty: number;
   hero: SpaceAdventureHeroPayload;
   squad: Stage2SquadExportItem[];
   room: string | null;
@@ -110,11 +93,9 @@ export interface SpaceToAdventureMission {
   shipCrewCapacity?: number;
   /** Session-only guard so refreshing during home_visit does not double-grant DNA/XP */
   homeSyncApplied?: boolean;
-  /** Optional local-only flag set when launched via Dev Panel test button */
-  isLocalDevTest?: boolean;
 }
 
-export type AdventureResultStatus = 'victory' | 'evacuated' | 'defeat' | 'home_resupply';
+export type AdventureResultStatus = 'home_resupply';
 
 export interface AdventureToSpaceResult {
   missionInstanceId: string;
@@ -141,14 +122,6 @@ export interface ActiveCoopHandoffInfo {
   playerName?: string | null;
 }
 
-const VALID_BIOMES: AdventureBiome[] = ['lush', 'volcanic', 'ice', 'desert', 'toxic', 'crystal'];
-const VALID_QUEST_TYPES: AdventureQuestType[] = [
-  'labyrinth',
-  'super_boss',
-  'puzzle_ruins',
-  'base_assault',
-  'safari_capture',
-];
 const VALID_ROLES: SquadClass[] = ['infantry', 'archer', 'gatherer', 'guardian', 'flier'];
 
 function clampNum(value: unknown, fallback: number, min: number, max: number): number {
@@ -693,39 +666,13 @@ export function parseSpaceMissionPayload(rawInput: string): SpaceToAdventureMiss
 
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
   const obj = parsed as Record<string, unknown>;
-  const mode: SpaceMissionMode | null =
-    obj.mode === 'adventure' ? 'adventure' : obj.mode === 'home_visit' ? 'home_visit' : null;
-  if (!mode) return null;
-
-  const biomeRaw = typeof obj.biome === 'string' ? obj.biome.trim().toLowerCase() : 'lush';
-  const biome: AdventureBiome = VALID_BIOMES.includes(biomeRaw as AdventureBiome)
-    ? (biomeRaw as AdventureBiome)
-    : 'lush';
-
-  const questRaw = typeof obj.questType === 'string' ? obj.questType.trim().toLowerCase() : 'labyrinth';
-  const questType: AdventureQuestType = VALID_QUEST_TYPES.includes(questRaw as AdventureQuestType)
-    ? (questRaw as AdventureQuestType)
-    : 'labyrinth';
+  // Stage 2 handles ONLY home_visit tickets (alien planet quests moved to Stage 4).
+  if (obj.mode !== 'home_visit') return null;
 
   const heroObj = (
     obj.hero && typeof obj.hero === 'object' && !Array.isArray(obj.hero) ? obj.hero : {}
   ) as Record<string, unknown>;
 
-  const skyRaw =
-    typeof obj.skyColor === 'string' && /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(obj.skyColor.trim())
-      ? obj.skyColor.trim()
-      : '';
-
-  const defaultSkyByBiome: Record<AdventureBiome, string> = {
-    lush: '#67c8c5',
-    volcanic: '#5a241c',
-    ice: '#8ecae6',
-    desert: '#d99a5b',
-    toxic: '#4d6b3c',
-    crystal: '#3b2d6b',
-  };
-
-  const planetTemplateId = cleanOptionalStr(obj.planetTemplateId, 64) ?? undefined;
   const parseNonNegativeInt = (rawVal: unknown): number | undefined => {
     if (rawVal === undefined || rawVal === null || rawVal === '') return undefined;
     const n = typeof rawVal === 'number' ? rawVal : typeof rawVal === 'string' ? Number(rawVal) : NaN;
@@ -745,18 +692,11 @@ export function parseSpaceMissionPayload(rawInput: string): SpaceToAdventureMiss
     rawShipCap !== undefined ? clampShipCrewCapacity(rawShipCap) : undefined;
 
   return {
-    mode,
+    mode: 'home_visit',
     missionInstanceId: cleanStr(obj.missionInstanceId, `mis_${Date.now()}`, 64),
     returnUrl: sanitizeExternalHttpUrl(obj.returnUrl) ?? STAGE3_URL,
-    planetId: cleanStr(obj.planetId, mode === 'home_visit' ? 'home_planet' : 'planet_unknown', 64),
-    planetName: cleanStr(obj.planetName, mode === 'home_visit' ? 'Родная планета' : 'Неизведанная планета', 48),
-    ...(planetTemplateId ? { planetTemplateId } : {}),
-    seed: Math.floor(clampNum(obj.seed, 1337, 1, 2147483640)),
-    biome,
-    gravity: Number(clampNum(obj.gravity, 1.0, 0.55, 1.35).toFixed(2)),
-    skyColor: skyRaw || defaultSkyByBiome[biome],
-    questType,
-    difficulty: Math.round(clampNum(obj.difficulty, 1, 1, 10)),
+    planetId: cleanStr(obj.planetId, 'home_planet', 64),
+    planetName: cleanStr(obj.planetName, 'Родная планета', 48),
     hero: {
       species: cleanStr(heroObj.species, 'Звёздный Следопыт', 32),
       diet: normalizeDietValue(heroObj.diet),
@@ -775,7 +715,6 @@ export function parseSpaceMissionPayload(rawInput: string): SpaceToAdventureMiss
     ...(xp !== undefined ? { xp } : {}),
     ...(shipCrewCapacity !== undefined ? { shipCrewCapacity } : {}),
     ...(obj.homeSyncApplied ? { homeSyncApplied: true } : {}),
-    isLocalDevTest: Boolean(obj.isLocalDevTest),
   };
 }
 

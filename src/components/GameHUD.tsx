@@ -135,8 +135,6 @@ import {
 } from '../net/mqttRoom';
 import { MapMarkerEntity, WorldMapModal } from './WorldMapModal';
 import { HudActionIcon, HudActionIconKind, ResourceIcon, ResourceIconKind } from './GameIcons';
-import type { AdventureHudSnapshot } from '../three/adventureWorldLayer';
-import type { AdventureResultStatus } from '../core/spaceBridge';
 
 export interface CompassMarker {
   id: string;
@@ -420,10 +418,6 @@ interface GameHUDProps {
   onJumpFreeCamToBase?: () => void;
   onDevAdvanceEscalation?: () => void;
   onLaunchToStage3?: () => void;
-  onDevTestAdventure?: () => void;
-  onDevTestAdventureMode?: (
-    mode: 'boss' | 'boss5' | 'fortress' | 'labyrinth' | 'ruins' | 'safari' | 'sky'
-  ) => void;
   onOpenCoopModal: () => void;
   onLeaveCoop: () => void;
   onSendCoopChat: (text: string) => void;
@@ -445,12 +439,7 @@ interface GameHUDProps {
   onTouchRise?: (held: boolean) => void;
   graphicsSettings?: GraphicsSettings;
   onChangeGraphicsSettings?: (next: GraphicsSettings) => void;
-  adventureHud?: AdventureHudSnapshot | null;
-  isAdventureMode?: boolean;
-  isLocalDevAdventure?: boolean;
   homeVisitActive?: boolean;
-  onEvacuateAdventure?: (status?: AdventureResultStatus) => void;
-  onExitLocalDevTest?: () => void;
   onReturnFromHomeVisit?: () => void;
 }
 
@@ -536,8 +525,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onJumpFreeCamToBase,
   onDevAdvanceEscalation,
   onLaunchToStage3,
-  onDevTestAdventure,
-  onDevTestAdventureMode,
   onOpenCoopModal,
   onLeaveCoop,
   onSendCoopChat,
@@ -558,15 +545,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onTouchRise,
   graphicsSettings: externalGraphicsSettings,
   onChangeGraphicsSettings,
-  adventureHud = null,
-  isAdventureMode = false,
-  isLocalDevAdventure = false,
   homeVisitActive = false,
-  onEvacuateAdventure,
-  onExitLocalDevTest,
   onReturnFromHomeVisit,
 }) => {
-  const isAdventureUi = Boolean(isAdventureMode || adventureHud);
   const [devOpen, setDevOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [campTab, setCampTab] = useState<'era' | 'weapons' | 'squad'>('era');
@@ -1089,218 +1070,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       )}
 
-      {/* PLANETARY ADVENTURE QUEST TRACKER, 3-PHASE SUPER-BOSS BAR & VICTORY BANNER */}
-      {adventureHud && gameState === 'playing' && !modalOpen && (
-        <div
-          data-testid="adventure-quest-hud"
-          className="fixed top-2.5 left-1/2 -translate-x-1/2 z-20 w-[330px] sm:w-[440px] space-y-1.5 pointer-events-none"
-        >
-          <div className="rounded-xl bg-[#071822]/94 border border-sky-400/45 px-3 py-2 shadow-2xl">
-            <div className="flex items-center justify-between gap-2 text-[11px]">
-              <span className="font-display font-extrabold text-sky-200 truncate">
-                {adventureHud.planetTitle}
-              </span>
-              <span className="shrink-0 font-mono-num text-[10px] font-bold text-amber-200">
-                {adventureHud.gravity.toFixed(2)}g · Ур.{adventureHud.difficulty}
-              </span>
-            </div>
-            <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px] text-slate-200">
-              <span className="truncate font-semibold">{adventureHud.objectiveLabel}</span>
-              <span className="shrink-0 font-mono-num text-[10px] text-sky-300">
-                {adventureHud.objectiveProgress}/{adventureHud.objectiveTarget} · До корабля: {Math.round(adventureHud.distToDropship)}м
-              </span>
-            </div>
-            {adventureHud.mechanicsTag && (
-              <div className="mt-0.5 text-[9px] font-semibold text-sky-300/80 truncate">
-                {adventureHud.mechanicsTag}
-              </div>
-            )}
-          </div>
-
-          {adventureHud.bossHud && (
-            <div
-              data-testid="adventure-boss-bar"
-              className={`rounded-xl bg-[#180a0d]/95 border px-3 py-2 shadow-2xl ${
-                adventureHud.bossHud.phase === 3
-                  ? 'border-rose-400/95'
-                  : adventureHud.bossHud.phase === 2
-                    ? 'border-amber-400/85'
-                    : 'border-rose-500/60'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2 text-[11px] mb-0.5">
-                <span className="inline-flex items-center gap-1.5 font-display font-bold text-amber-200 truncate">
-                  <Skull className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                  <span className="truncate">{adventureHud.bossHud.name}</span>
-                  <span className="shrink-0 rounded bg-amber-400 px-1.5 py-0.5 text-[9px] font-extrabold uppercase text-slate-950">
-                    ФАЗА {adventureHud.bossHud.phase}/{adventureHud.bossHud.maxPhases}
-                  </span>
-                </span>
-                <span className="shrink-0 font-mono-num tabular-nums text-[10px] font-bold text-rose-200">
-                  {adventureHud.bossHud.hp} / {adventureHud.bossHud.maxHp}
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-1.5 text-[9px] text-rose-200/90 mb-1">
-                <span className="truncate">{adventureHud.bossHud.roleBadgeRu}</span>
-                {adventureHud.bossHud.meleeShieldActive && (
-                  <span className="shrink-0 rounded bg-cyan-500/25 border border-cyan-300/60 px-1.5 py-0.5 text-[9px] font-extrabold text-cyan-100">
-                    🛡 ЩИТ -40%
-                  </span>
-                )}
-              </div>
-              <div className="relative h-2.5 w-full rounded-full bg-black/65 overflow-hidden border border-white/10">
-                <div
-                  className={`h-full rounded-full transition-all duration-150 ${
-                    adventureHud.bossHud.phase === 3
-                      ? 'bg-rose-500'
-                      : adventureHud.bossHud.phase === 2
-                        ? 'bg-amber-500'
-                        : 'bg-rose-600'
-                  }`}
-                  style={{
-                    width: `${Math.max(
-                      0,
-                      Math.min(
-                        100,
-                        (adventureHud.bossHud.hp / Math.max(1, adventureHud.bossHud.maxHp)) * 100
-                      )
-                    )}%`,
-                  }}
-                />
-                {adventureHud.bossHud.maxPhases === 2 && (
-                  <span
-                    aria-hidden="true"
-                    data-testid="boss-phase-tick-50"
-                    className="absolute top-0 bottom-0 left-[50%] w-[2px] bg-white/80"
-                  />
-                )}
-                {adventureHud.bossHud.maxPhases >= 3 && (
-                  <>
-                    <span
-                      aria-hidden="true"
-                      data-testid="boss-phase-tick-33"
-                      className="absolute top-0 bottom-0 left-[33.33%] w-[2px] bg-white/80"
-                    />
-                    <span
-                      aria-hidden="true"
-                      data-testid="boss-phase-tick-66"
-                      className="absolute top-0 bottom-0 left-[66.66%] w-[2px] bg-white/80"
-                    />
-                  </>
-                )}
-              </div>
-              {adventureHud.bossHud.warning && (
-                <div
-                  data-testid="adventure-boss-warning"
-                  className="mt-1.5 rounded-lg bg-rose-600/95 border border-amber-300/70 px-2.5 py-1 text-center text-[11px] font-extrabold text-white shadow-md"
-                >
-                  {adventureHud.bossHud.warning}
-                </div>
-              )}
-            </div>
-          )}
-
-          {adventureHud.safariWaveHud && (
-            <div
-              data-testid="adventure-safari-wave-hud"
-              className="rounded-xl bg-[#1a1207]/94 border border-amber-400/55 px-3 py-1.5 shadow-xl flex items-center justify-between gap-2 text-[11px]"
-            >
-              <span className="font-extrabold text-amber-200">
-                Волна врагов #{adventureHud.safariWaveHud.waveNumber} · Осталось:{' '}
-                <span className="font-mono-num text-rose-300">
-                  {adventureHud.safariWaveHud.aliveCount}
-                </span>
-              </span>
-              <span className="font-mono-num text-[10px] font-bold text-amber-100/90 shrink-0">
-                След. волна: {Math.max(0, Math.ceil(adventureHud.safariWaveHud.nextWaveInSec))}с
-              </span>
-            </div>
-          )}
-
-          {(hud.playerStunTimer ?? 0) > 0.05 && (
-            <div
-              data-testid="adventure-stun-badge"
-              className="rounded-xl bg-amber-500/95 border border-yellow-200 px-3 py-1.5 text-center text-xs font-extrabold text-slate-950 shadow-2xl animate-pulse"
-            >
-              ⚡ ОГЛУШЁН · {(hud.playerStunTimer ?? 0).toFixed(1)}с
-            </div>
-          )}
-
-          {adventureHud.objectiveCompleted && onEvacuateAdventure && (
-            <div
-              data-testid="adventure-victory-banner"
-              className="pointer-events-auto rounded-xl bg-emerald-950/95 border border-emerald-400/75 px-3 py-2 shadow-2xl flex items-center justify-between gap-2"
-            >
-              <span className="text-[11px] font-extrabold text-emerald-200">
-                Миссия выполнена! Вернитесь к кораблю [E]
-              </span>
-              <button
-                type="button"
-                data-testid="adventure-instant-orbit-btn"
-                onClick={() => onEvacuateAdventure('victory')}
-                className="rounded-lg bg-emerald-400 hover:bg-emerald-300 px-2.5 py-1 text-[11px] font-extrabold text-slate-950 cursor-pointer shrink-0"
-              >
-                На орбиту сейчас
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* LABYRINTH FOG-OF-WAR MINIMAP (Adventure Labyrinth Only) */}
-      {adventureHud?.labyrinthMinimap && gameState === 'playing' && !modalOpen && (
-        <div
-          data-testid="adventure-labyrinth-minimap"
-          className="fixed bottom-16 right-3 z-20 rounded-xl bg-[#07131c]/94 border border-sky-400/45 p-2 shadow-2xl pointer-events-none"
-        >
-          <div className="flex items-center justify-between gap-2 text-[9px] font-bold text-sky-200 mb-1">
-            <span>Карта лабиринта</span>
-            <span className="font-mono-num text-amber-200">
-              {adventureHud.labyrinthMinimap.exploredCount}/{adventureHud.labyrinthMinimap.totalOpenCells}
-            </span>
-          </div>
-          <div
-            className="grid gap-[1px] bg-slate-950 p-[2px] rounded-md border border-white/10"
-            style={{
-              gridTemplateColumns: `repeat(${adventureHud.labyrinthMinimap.gridSize}, 8px)`,
-              gridTemplateRows: `repeat(${adventureHud.labyrinthMinimap.gridSize}, 8px)`,
-            }}
-          >
-            {Array.from(adventureHud.labyrinthMinimap.cells).map((cell, idx) => {
-              const gSize = adventureHud.labyrinthMinimap!.gridSize;
-              const cx = idx % gSize;
-              const rz = Math.floor(idx / gSize);
-              const isPlayer =
-                cx === adventureHud.labyrinthMinimap!.playerCol &&
-                rz === adventureHud.labyrinthMinimap!.playerRow;
-              let bg = 'bg-slate-950/90';
-              if (cell === '#') bg = 'bg-slate-600/90';
-              else if (cell === '.') bg = 'bg-sky-900/80';
-              else if (cell === 'K') bg = 'bg-amber-400';
-              else if (cell === 'V') bg = 'bg-cyan-400';
-              else if (cell === 'D') bg = 'bg-emerald-400';
-              return (
-                <div
-                  key={`${cx}_${rz}`}
-                  className={`w-[8px] h-[8px] rounded-[1px] ${isPlayer ? 'bg-white ring-1 ring-rose-400' : bg}`}
-                />
-              );
-            })}
-          </div>
-          <div className="mt-1 flex items-center justify-between text-[8px] text-slate-300">
-            <span className="inline-flex items-center gap-1">
-              <span className="w-1.5 h-1.5 rounded-full bg-white inline-block" />Вы
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="w-1.5 h-1.5 rounded-sm bg-amber-400 inline-block" />Ключ
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="w-1.5 h-1.5 rounded-sm bg-cyan-400 inline-block" />Зал
-            </span>
-          </div>
-        </div>
-      )}
-
       {/* ACTIVE BOSS HEALTH BAR & DODGEABLE TELEGRAPH WARNING */}
       {hud.activeBoss && !hud.isRespawning && gameState === 'playing' && !modalOpen && (
         <div
@@ -1371,7 +1140,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       )}
 
       {/* ACTIVE AI TRIBE RAID WARNING BANNER */}
-      {!isAdventureUi && hud.activeRaid && gameState === 'playing' && !modalOpen && (
+      {hud.activeRaid && gameState === 'playing' && !modalOpen && (
         <div
           data-testid="raid-alert-banner"
           className="fixed top-28 left-1/2 -translate-x-1/2 z-20 rounded-xl bg-rose-950/92 border px-3.5 py-1.5 text-xs font-bold text-rose-100 shadow-xl flex items-center gap-2"
@@ -1386,7 +1155,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       )}
 
       {/* ACTIVE DYNAMIC WORLD EVENT BANNER (with clear description & live capture countdown) */}
-      {!isAdventureUi && hud.activeWorldEvent && !hud.activeBoss && !hud.isRespawning && gameState === 'playing' && !modalOpen && (
+      {hud.activeWorldEvent && !hud.activeBoss && !hud.isRespawning && gameState === 'playing' && !modalOpen && (
         <div
           data-testid="world-event-banner"
           className="fixed top-3 left-1/2 -translate-x-1/2 z-20 w-[330px] sm:w-[400px] rounded-xl bg-[#07181d]/94 border px-3.5 py-2 shadow-xl"
@@ -1445,7 +1214,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       )}
 
       {/* FALLEN MAIN HALL PENDING CONQUEST RECOVERY BANNER */}
-      {!isAdventureUi && hud.pendingConquestFactionId && !conquestFaction && gameState === 'playing' && !modalOpen && (() => {
+      {hud.pendingConquestFactionId && !conquestFaction && gameState === 'playing' && !modalOpen && (() => {
         const pendingFac = hud.factions.find((f) => f.id === hud.pendingConquestFactionId);
         if (!pendingFac) return null;
         return (
@@ -1539,43 +1308,41 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
         {!focusMode && (
           <>
-            {!isAdventureUi && (
-              <div
-                data-testid="hud-survival-needs-row"
-                className="mt-2 grid grid-cols-3 gap-1 text-[9px] font-mono-num text-center"
+            <div
+              data-testid="hud-survival-needs-row"
+              className="mt-2 grid grid-cols-3 gap-1 text-[9px] font-mono-num text-center"
+            >
+              <button
+                type="button"
+                onClick={onEatBestFood}
+                title="Голод — поесть (C)"
+                className="rounded bg-white/8 hover:bg-white/15 py-0.5 text-orange-300 cursor-pointer flex items-center justify-center gap-0.5"
               >
-                <button
-                  type="button"
-                  onClick={onEatBestFood}
-                  title="Голод — поесть (C)"
-                  className="rounded bg-white/8 hover:bg-white/15 py-0.5 text-orange-300 cursor-pointer flex items-center justify-center gap-0.5"
-                >
-                  <ResourceIcon kind="food" size={11} />
-                  <span>{Math.round(hud.hunger)}%</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={onDrinkReserve}
-                  title="Жажда — попить"
-                  className="rounded bg-white/8 hover:bg-white/15 py-0.5 text-sky-300 cursor-pointer flex items-center justify-center gap-0.5"
-                >
-                  <span className="w-2 h-2 rounded-full bg-sky-400 inline-block" />
-                  <span>{Math.round(hud.thirst)}%</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={onSleep}
-                  title="Бодрость — сон (R)"
-                  className="rounded bg-white/8 hover:bg-white/15 py-0.5 text-violet-300 cursor-pointer flex items-center justify-center gap-0.5"
-                >
-                  <HudActionIcon kind="star" size={10} className="text-violet-300" />
-                  <span>{Math.round(100 - hud.fatigue)}%</span>
-                </button>
-              </div>
-            )}
+                <ResourceIcon kind="food" size={11} />
+                <span>{Math.round(hud.hunger)}%</span>
+              </button>
+              <button
+                type="button"
+                onClick={onDrinkReserve}
+                title="Жажда — попить"
+                className="rounded bg-white/8 hover:bg-white/15 py-0.5 text-sky-300 cursor-pointer flex items-center justify-center gap-0.5"
+              >
+                <span className="w-2 h-2 rounded-full bg-sky-400 inline-block" />
+                <span>{Math.round(hud.thirst)}%</span>
+              </button>
+              <button
+                type="button"
+                onClick={onSleep}
+                title="Бодрость — сон (R)"
+                className="rounded bg-white/8 hover:bg-white/15 py-0.5 text-violet-300 cursor-pointer flex items-center justify-center gap-0.5"
+              >
+                <HudActionIcon kind="star" size={10} className="text-violet-300" />
+                <span>{Math.round(100 - hud.fatigue)}%</span>
+              </button>
+            </div>
 
-            {/* Quick Action Row: Eat [C] + Sleep [R] (Sleep hidden in Adventure Mode) */}
-            <div className={`mt-1.5 grid ${isAdventureUi ? 'grid-cols-1' : 'grid-cols-2'} gap-1`}>
+            {/* Quick Action Row: Eat [C] + Sleep [R] */}
+            <div className="mt-1.5 grid grid-cols-2 gap-1">
               <button
                 type="button"
                 data-testid="hud-eat-heal-btn"
@@ -1598,25 +1365,23 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 <span className="font-mono-num text-[9px]">{totalFoodCount}</span>
               </button>
 
-              {!isAdventureUi && (
-                <button
-                  type="button"
-                  data-testid="hud-sleep-btn"
-                  onClick={onSleep}
-                  title="Сон / отдых (R)"
-                  className={`rounded-lg border px-1.5 py-1 text-[10px] font-bold flex items-center justify-between transition cursor-pointer ${
-                    hud.fatigue > 60
-                      ? 'bg-indigo-500/30 border-indigo-300/60 text-indigo-100 hover:bg-indigo-500/40'
-                      : 'bg-indigo-500/16 border-indigo-400/35 text-indigo-200 hover:bg-indigo-500/28'
-                  }`}
-                >
-                  <span className="inline-flex items-center gap-1 truncate">
-                    <Moon className="w-3 h-3 text-indigo-300 shrink-0" />
-                    <span>Сон</span>
-                  </span>
-                  <span className="font-mono-num text-[9px] text-indigo-200">[R]</span>
-                </button>
-              )}
+              <button
+                type="button"
+                data-testid="hud-sleep-btn"
+                onClick={onSleep}
+                title="Сон / отдых (R)"
+                className={`rounded-lg border px-1.5 py-1 text-[10px] font-bold flex items-center justify-between transition cursor-pointer ${
+                  hud.fatigue > 60
+                    ? 'bg-indigo-500/30 border-indigo-300/60 text-indigo-100 hover:bg-indigo-500/40'
+                    : 'bg-indigo-500/16 border-indigo-400/35 text-indigo-200 hover:bg-indigo-500/28'
+                }`}
+              >
+                <span className="inline-flex items-center gap-1 truncate">
+                  <Moon className="w-3 h-3 text-indigo-300 shrink-0" />
+                  <span>Сон</span>
+                </span>
+                <span className="font-mono-num text-[9px] text-indigo-200">[R]</span>
+              </button>
             </div>
 
             {/* 1s Full Invulnerability Shield [X] with 6s Cooldown */}
@@ -1721,32 +1486,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           </button>
         )}
 
-        {/* Planetary Adventure: quick orbital evacuation */}
-        {adventureHud && onEvacuateAdventure && (
-          <button
-            type="button"
-            data-testid="adventure-evac-btn"
-            onClick={() => onEvacuateAdventure(adventureHud.objectiveCompleted ? 'victory' : 'evacuated')}
-            className="flex items-center gap-1 rounded-xl bg-sky-950/92 hover:bg-sky-900 border border-sky-400/60 px-2.5 py-1.5 text-[11px] font-extrabold text-sky-100 shadow-lg cursor-pointer transition"
-          >
-            <Rocket className="w-3.5 h-3.5 shrink-0 text-sky-300" />
-            <span>{adventureHud.objectiveCompleted ? 'На орбиту (Победа)' : 'Эвакуация'}</span>
-          </button>
-        )}
-
-        {adventureHud && isLocalDevAdventure && onExitLocalDevTest && (
-          <button
-            type="button"
-            data-testid="adventure-dev-exit-btn"
-            onClick={onExitLocalDevTest}
-            className="rounded-xl bg-amber-500/20 hover:bg-amber-500/35 border border-amber-300/50 px-2 py-1.5 text-[11px] font-bold text-amber-100 shadow-lg cursor-pointer transition"
-          >
-            Домой (Тест)
-          </button>
-        )}
-
         {/* Compact DNA chip -> Click to expand Time, Biome, Era, Vision & Resources */}
-        {!focusMode && !isAdventureUi && (
+        {!focusMode && (
           <button
             type="button"
             data-testid="hud-details-toggle"
@@ -1765,7 +1506,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         )}
 
         {/* Co-op Micro-Chip (when in a room) OR Compact Co-op Icon (when solo) */}
-        {!focusMode && !isAdventureUi && hud.coopRoom ? (
+        {!focusMode && hud.coopRoom ? (
           <button
             type="button"
             data-testid="coop-hud-pill"
@@ -1790,7 +1531,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             <span className="font-mono-num">{hud.coopRoom.playerCount}</span>
           </button>
         ) : (
-          !focusMode && !isAdventureUi && (
+          !focusMode && (
             <button
               type="button"
               data-testid="hud-open-coop-btn"
@@ -1805,7 +1546,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         )}
 
         {/* Map Icon Button (M) */}
-        {!focusMode && !isAdventureUi && (
+        {!focusMode && (
           <button
             type="button"
             data-testid="map-toggle-btn"
@@ -2393,76 +2134,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                       <span>Взлететь в космос (Этап 3)</span>
                     </button>
                   )}
-                  {onDevTestAdventure && (
-                    <button
-                      type="button"
-                      data-testid="dev-test-adventure-btn"
-                      onClick={onDevTestAdventure}
-                      className="col-span-2 rounded-lg bg-emerald-500/25 hover:bg-emerald-500/40 border border-emerald-400/50 py-1.5 text-[10px] font-extrabold text-emerald-100 cursor-pointer"
-                    >
-                      Тест высадки (случайный квест)
-                    </button>
-                  )}
-                  {onDevTestAdventureMode && (
-                    <div className="col-span-2 grid grid-cols-3 gap-1">
-                      <button
-                        type="button"
-                        data-testid="dev-test-boss-btn"
-                        onClick={() => onDevTestAdventureMode('boss')}
-                        className="rounded-lg bg-rose-500/25 hover:bg-rose-500/40 border border-rose-400/50 py-1 text-[9px] font-extrabold text-rose-100 cursor-pointer"
-                      >
-                        Босс Ур.1
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="dev-test-boss5-btn"
-                        onClick={() => onDevTestAdventureMode('boss5')}
-                        className="rounded-lg bg-rose-600/35 hover:bg-rose-600/55 border border-rose-300/60 py-1 text-[9px] font-extrabold text-rose-100 cursor-pointer"
-                      >
-                        Босс Ур.5
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="dev-test-fortress-btn"
-                        onClick={() => onDevTestAdventureMode('fortress')}
-                        className="rounded-lg bg-lime-500/25 hover:bg-lime-500/40 border border-lime-400/50 py-1 text-[9px] font-extrabold text-lime-100 cursor-pointer"
-                      >
-                        Крепость
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="dev-test-labyrinth-btn"
-                        onClick={() => onDevTestAdventureMode('labyrinth')}
-                        className="rounded-lg bg-amber-500/25 hover:bg-amber-500/40 border border-amber-400/50 py-1 text-[9px] font-extrabold text-amber-100 cursor-pointer"
-                      >
-                        Лабиринт
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="dev-test-ruins-btn"
-                        onClick={() => onDevTestAdventureMode('ruins')}
-                        className="rounded-lg bg-purple-500/25 hover:bg-purple-500/40 border border-purple-400/50 py-1 text-[9px] font-extrabold text-purple-100 cursor-pointer"
-                      >
-                        Руины
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="dev-test-safari-btn"
-                        onClick={() => onDevTestAdventureMode('safari')}
-                        className="rounded-lg bg-cyan-500/25 hover:bg-cyan-500/40 border border-cyan-400/50 py-1 text-[9px] font-extrabold text-cyan-100 cursor-pointer"
-                      >
-                        Охота
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="dev-test-sky-btn"
-                        onClick={() => onDevTestAdventureMode('sky')}
-                        className="col-span-3 rounded-lg bg-sky-500/25 hover:bg-sky-500/40 border border-sky-400/50 py-1 text-[9px] font-extrabold text-sky-100 cursor-pointer"
-                      >
-                        Парящие острова (11 остр. + потоки ветра)
-                      </button>
-                    </div>
-                  )}
                 </div>
                 <div>
                   <div className="text-[9px] text-stone-400 mb-1">Эпоха (0–6):</div>
@@ -2497,7 +2168,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       )}
 
-      {!isAdventureUi && hud.nearSpaceport && hud.eraIndex === 6 && !modalOpen && (onReturnFromHomeVisit || onLaunchToStage3) && (
+      {hud.nearSpaceport && hud.eraIndex === 6 && !modalOpen && (onReturnFromHomeVisit || onLaunchToStage3) && (
         <button
           type="button"
           data-testid="spaceport-launch-btn"
@@ -2520,7 +2191,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       )}
 
       {/* CENTERED VEHICLE SELECTION MODAL (V Key — frees mouse immediately, auto re-locks on choice/close) */}
-      {!isAdventureUi && vehicleMenuOpen && gameState === 'playing' && (
+      {vehicleMenuOpen && gameState === 'playing' && (
         <div
           data-testid="vehicle-menu-backdrop"
           onClick={() => onSetVehicleMenuOpen(false)}
@@ -2919,7 +2590,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             {commands.map((c) => {
               const active = hud.squadCommand === c.id;
               if (c.id === 'gather') {
-                if (isAdventureUi) return null;
                 return (
                   <button
                     key={c.id}
@@ -3024,39 +2694,37 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             })()}
           </div>
 
-          {/* Vehicle Dock Button (V — quick toggle chosen vehicle; Alt — open switcher; hidden in Adventure Mode) */}
-          {!isAdventureUi && (
-            <button
-              type="button"
-              data-testid="vehicle-toggle-btn"
-              onClick={() => onSetVehicleMenuOpen(!vehicleMenuOpen)}
-              title="V — вызвать / убрать транспорт · Alt + клик (или Alt+V) — выбрать другой"
-              className={`rounded-xl border px-2.5 py-1.5 text-[10px] font-bold shadow-lg cursor-pointer flex items-center gap-1 transition whitespace-nowrap shrink-0 font-mono-num tabular-nums ${
-                hud.cursorFree
-                  ? 'bg-amber-400 text-slate-950 border-amber-200 ring-2 ring-amber-300/50'
-                  : activeVehicleDef
-                    ? 'bg-sky-400 text-slate-950 border-sky-200'
-                    : buildingVehicle
-                      ? 'bg-amber-400/90 text-slate-950 border-amber-200'
-                      : selectedVehicleDef && selectedVehicleStatus?.crafted && !selectedVehicleStatus.broken
-                        ? 'bg-[#0c2730]/92 border-emerald-400/45 text-emerald-200 hover:bg-[#133844]'
-                        : 'bg-[#0a1e24]/88 border-white/15 text-sky-200 hover:bg-[#13323b]'
-              }`}
-            >
-              <Car className="w-3.5 h-3.5 shrink-0" />
-              <span>
-                {hud.cursorFree
-                  ? 'Сменить трансп.'
-                  : activeVehicleDef
-                    ? `V ${activeVehicleDef.shortName} ${Math.round(activeVehicleState?.hp ?? activeVehicleDef.maxHp)}/${activeVehicleDef.maxHp}`
-                    : buildingVehicle
-                      ? `${buildingVehicle.def.shortName} ${Math.ceil(buildingVehicle.buildingRemainingSec)}с`
-                      : selectedVehicleDef && selectedVehicleStatus?.crafted && !selectedVehicleStatus.broken
-                        ? `V ${selectedVehicleDef.shortName}`
-                        : 'V Трансп.'}
-              </span>
-            </button>
-          )}
+          {/* Vehicle Dock Button (V — quick toggle chosen vehicle; Alt — open switcher) */}
+          <button
+            type="button"
+            data-testid="vehicle-toggle-btn"
+            onClick={() => onSetVehicleMenuOpen(!vehicleMenuOpen)}
+            title="V — вызвать / убрать транспорт · Alt + клик (или Alt+V) — выбрать другой"
+            className={`rounded-xl border px-2.5 py-1.5 text-[10px] font-bold shadow-lg cursor-pointer flex items-center gap-1 transition whitespace-nowrap shrink-0 font-mono-num tabular-nums ${
+              hud.cursorFree
+                ? 'bg-amber-400 text-slate-950 border-amber-200 ring-2 ring-amber-300/50'
+                : activeVehicleDef
+                  ? 'bg-sky-400 text-slate-950 border-sky-200'
+                  : buildingVehicle
+                    ? 'bg-amber-400/90 text-slate-950 border-amber-200'
+                    : selectedVehicleDef && selectedVehicleStatus?.crafted && !selectedVehicleStatus.broken
+                      ? 'bg-[#0c2730]/92 border-emerald-400/45 text-emerald-200 hover:bg-[#133844]'
+                      : 'bg-[#0a1e24]/88 border-white/15 text-sky-200 hover:bg-[#13323b]'
+            }`}
+          >
+            <Car className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              {hud.cursorFree
+                ? 'Сменить трансп.'
+                : activeVehicleDef
+                  ? `V ${activeVehicleDef.shortName} ${Math.round(activeVehicleState?.hp ?? activeVehicleDef.maxHp)}/${activeVehicleDef.maxHp}`
+                  : buildingVehicle
+                    ? `${buildingVehicle.def.shortName} ${Math.ceil(buildingVehicle.buildingRemainingSec)}с`
+                    : selectedVehicleDef && selectedVehicleStatus?.crafted && !selectedVehicleStatus.broken
+                      ? `V ${selectedVehicleDef.shortName}`
+                      : 'V Трансп.'}
+            </span>
+          </button>
 
           {/* Universal Top-Down / Overhead Camera Toggle (B) — works on foot, running, in combat, flying & in vehicles! */}
           <button
@@ -3078,7 +2746,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
       {/* INTERACTIVE 4-BIOME WORLD MAP (M) */}
       <WorldMapModal
-        open={!isAdventureUi && mapOpen}
+        open={mapOpen}
         onClose={onToggleMap}
         playerX={hud.playerX}
         playerZ={hud.playerZ}
@@ -3093,7 +2761,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       />
 
       {/* CAMP ARMORY, SQUAD CLASSES & ERA PROGRESSION MODAL */}
-      {!isAdventureUi && campModalOpen && gameState === 'playing' && (
+      {campModalOpen && gameState === 'playing' && (
         <div
           data-testid="camp-modal"
           className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-[#061317]/80 p-3 sm:p-4"
@@ -3950,7 +3618,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       )}
 
       {/* DIPLOMACY & TRADE MODAL */}
-      {!isAdventureUi && activeDiplomacyFaction && gameState === 'playing' && (
+      {activeDiplomacyFaction && gameState === 'playing' && (
         <div
           data-testid="diplomacy-modal"
           className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-[#061317]/78 p-4"
@@ -4165,7 +3833,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       )}
 
       {/* SETTLEMENT CONQUEST CHOICE MODAL (2-step selection + confirmation + accidental-click guard!) */}
-      {!isAdventureUi && conquestFaction && gameState === 'playing' && (() => {
+      {conquestFaction && gameState === 'playing' && (() => {
         const nextLootNum = (conquestFaction.lootCount ?? 0) + 1;
         const willDestroy = nextLootNum >= 2;
         const tribPay = computeTributePayout(conquestFaction.eraIndex);

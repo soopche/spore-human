@@ -73,32 +73,6 @@ export interface WorldPropsBundle {
   dispose: () => void;
 }
 
-export function createEmptyWorldPropsBundle(): WorldPropsBundle {
-  const dummyGeo = new THREE.BufferGeometry();
-  const dummyMat = new THREE.MeshBasicMaterial({ visible: false });
-  const emptyFish = new THREE.InstancedMesh(dummyGeo, dummyMat, 0);
-  const emptyFishTail = new THREE.InstancedMesh(dummyGeo, dummyMat, 0);
-  return {
-    group: new THREE.Group(),
-    fruitNodes: [],
-    stoneNodes: [],
-    resourceNodes: [],
-    fishAgents: [],
-    fishMesh: emptyFish,
-    fishTailMesh: emptyFishTail,
-    markFruitCollected: () => {},
-    markStoneCollected: () => {},
-    markResourceCollected: () => {},
-    updateFish: () => {},
-    updateFlora: () => {},
-    setDecorVisible: () => {},
-    dispose: () => {
-      dummyGeo.dispose();
-      dummyMat.dispose();
-    },
-  };
-}
-
 function isInsideSettlementClearance(x: number, z: number): boolean {
   for (const pad of SETTLEMENT_PADS) {
     const clearR = pad.flatRadius + 1.6;

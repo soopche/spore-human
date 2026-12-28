@@ -38,7 +38,6 @@ import type { CoopReconnectRestoreTarget } from './components/WorldScene';
 import {
   SpaceToAdventureMission,
   buildCleanUrlAfterMissionHandoff,
-  clearAdventureSession,
   extractMissionFromUrl,
   hasAppliedHomeVisitId,
   launchToSpace,
@@ -50,13 +49,6 @@ import {
   saveShipCrewCapacity,
   syncHomeSaveFromSpaceVisit,
 } from './core/spaceBridge';
-import {
-  buildAdventureTempSave,
-  createRandomTestMission,
-  createTargetedTestMission,
-} from './core/adventureMode';
-import type { AdventurePlanetDefinition } from './adventures/planetTypes';
-import { loadAdventurePlanet } from './adventures/planetRegistry';
 const CoopLobbyModal = lazy(() =>
   import('./components/CoopLobbyModal').then((m) => ({ default: m.CoopLobbyModal }))
 );
@@ -79,13 +71,12 @@ function ScreenLoadingFallback({ label }: { label: string }) {
   );
 }
 
-type AppScreen = 'title' | 'editor' | 'world' | 'adventure';
+type AppScreen = 'title' | 'editor' | 'world';
 
 export default function App() {
   const boot = useMemo(() => {
-    // 0) CRITICAL: Check Stage 3 -> Stage 2 Mission (#mission= / ?mission= or sessionStorage)
-    // - mode === 'adventure': NEVER touch localStorage['evo_shore_pack_save_v1']!
-    // - mode === 'home_visit': load home planet save, sync orbital squad/DNA/XP once, and enter home world.
+    // 0) Check Stage 3 -> Stage 2 home_visit ticket (#mission= / ?mission= or sessionStorage)
+    // Load home planet save, sync orbital squad/DNA/XP once, and enter home world.
     const rawUrlMission = extractMissionFromUrl(window.location.search, window.location.hash);
     const parsedUrlMission = rawUrlMission ? parseSpaceMissionPayload(rawUrlMission) : null;
     if (parsedUrlMission) {
@@ -155,50 +146,9 @@ export default function App() {
         urlRoomCode: null as string | null,
         stage1BackUrl: null as string | null,
         preferredPlayerName: storedVisitMission.playerName ?? syncedHomeSave.species,
-        adventureMission: null as SpaceToAdventureMission | null,
         homeVisitMission: storedVisitMission,
         homeVisitSave: syncedHomeSave,
-        adventureFromUrl: Boolean(parsedUrlMission),
-        adventureTempSave: null as CreatureSaveData | null,
-      };
-    }
-
-    if (activeSpaceMission) {
-      const adventureTempSave = buildAdventureTempSave(activeSpaceMission);
-      const advRoom = isValidMqttRoomCode(activeSpaceMission.room)
-        ? normalizeMqttRoomCode(activeSpaceMission.room)
-        : null;
-      const initialMqttCoop: MqttCoopSessionConfig | null = advRoom
-        ? {
-            roomCode: advRoom,
-            playerName:
-              activeSpaceMission.playerName ??
-              activeSpaceMission.hero.species ??
-              'Вожак',
-            preferHost: Boolean(activeSpaceMission.isHost),
-          }
-        : null;
-
-      return {
-        autostart: false,
-        handoff: { dnaRaw: null, room: null, name: null, fromUrl: null, isHost: false },
-        importedFromUrl: null as CreatureSaveData | null,
-        initialTransferBanner: null as Stage1TransferSummary | null,
-        urlImportErrorRaw: null as string | null,
-        initialMqttCoop,
-        bootReconnectCp: null as CoopReconnectCheckpoint | null,
-        hadExplicitMqttUrl: Boolean(advRoom),
-        restoredMqtt: false,
-        directUrlRoomCode: null as string | null,
-        urlRoomCode: null as string | null,
-        stage1BackUrl: null as string | null,
-        preferredPlayerName:
-          activeSpaceMission.playerName ?? activeSpaceMission.hero.species,
-        adventureMission: activeSpaceMission,
-        homeVisitMission: null as SpaceToAdventureMission | null,
-        homeVisitSave: null as CreatureSaveData | null,
-        adventureFromUrl: Boolean(parsedUrlMission),
-        adventureTempSave,
+        homeVisitFromUrl: Boolean(parsedUrlMission),
       };
     }
 
@@ -311,17 +261,15 @@ export default function App() {
       urlRoomCode,
       stage1BackUrl,
       preferredPlayerName,
-      adventureMission: null as SpaceToAdventureMission | null,
       homeVisitMission: null as SpaceToAdventureMission | null,
       homeVisitSave: null as CreatureSaveData | null,
-      adventureFromUrl: false,
-      adventureTempSave: null as CreatureSaveData | null,
+      homeVisitFromUrl: false,
     };
   }, []);
 
   // Clean long #mission= / #dna= / ?dna= from the address bar via replaceState
   useEffect(() => {
-    if (boot.adventureFromUrl) {
+    if (boot.homeVisitFromUrl) {
       const cleanUrl = buildCleanUrlAfterMissionHandoff(
         window.location.pathname,
         window.location.search,
@@ -438,33 +386,8 @@ export default function App() {
     return cleanup;
   }, []);
 
-  const [adventureMission, setAdventureMission] = useState<SpaceToAdventureMission | null>(
-    () => boot.adventureMission
-  );
-  const [adventurePlanet, setAdventurePlanet] = useState<AdventurePlanetDefinition | null>(null);
   const [homeVisitMission, setHomeVisitMission] = useState<SpaceToAdventureMission | null>(
     () => boot.homeVisitMission
-  );
-
-  // Lazy-load the selected handcrafted planet module only when an adventure mission is active
-  useEffect(() => {
-    if (!adventureMission) {
-      setAdventurePlanet(null);
-      return;
-    }
-    let cancelled = false;
-    setAdventurePlanet(null);
-    loadAdventurePlanet(adventureMission).then((loaded) => {
-      if (!cancelled) setAdventurePlanet(loaded);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [adventureMission?.missionInstanceId, adventureMission?.planetTemplateId, adventureMission?.seed]);
-
-  const adventureTempSave = useMemo(
-    () => (adventureMission ? buildAdventureTempSave(adventureMission) : null),
-    [adventureMission]
   );
 
   const [existingSave, setExistingSave] = useState<CreatureSaveData | null>(() =>
@@ -473,7 +396,6 @@ export default function App() {
 
   const [activeSave, setActiveSave] = useState<CreatureSaveData>(() => {
     if (boot.homeVisitSave) return boot.homeVisitSave;
-    if (boot.adventureTempSave) return boot.adventureTempSave;
     if (boot.importedFromUrl) return boot.importedFromUrl;
     if (boot.bootReconnectCp) return boot.bootReconnectCp.save;
     const stored = loadCreatureFromStorage();
@@ -489,7 +411,6 @@ export default function App() {
   );
 
   const [screen, setScreen] = useState<AppScreen>(() => {
-    if (boot.adventureMission) return 'adventure';
     if (boot.homeVisitMission) return 'world';
     if (boot.autostart) return 'world';
     if (boot.importedFromUrl) return 'editor';
@@ -500,50 +421,42 @@ export default function App() {
   const screenRef = useRef<AppScreen>(screen);
   screenRef.current = screen;
 
-  // Also handle live same-tab #mission= hash navigation from Stage 3 (both adventure & home_visit!)
+  // Also handle live same-tab #mission= hash navigation from Stage 3 (home_visit)
   useEffect(() => {
     const onHashChange = () => {
       const rawUrlMission = extractMissionFromUrl(window.location.search, window.location.hash);
       if (!rawUrlMission) return;
       const parsed = parseSpaceMissionPayload(rawUrlMission);
-      if (!parsed) return;
-      if (parsed.mode === 'home_visit') {
-        if (typeof parsed.shipCrewCapacity === 'number') {
-          saveShipCrewCapacity(parsed.shipCrewCapacity);
-        }
-        const baseHome = loadCreatureFromStorage() ?? createPresetSave('amphibian');
-        let synced = baseHome;
-        if (!hasAppliedHomeVisitId(parsed.missionInstanceId)) {
-          const boardedIds = loadBoardedSquadIds();
-          synced = syncHomeSaveFromSpaceVisit(baseHome, parsed, boardedIds).save;
-          saveCreatureToStorage(synced);
-          markAppliedHomeVisitId(parsed.missionInstanceId);
-          console.log('[DNA-SYNC Stage2]', {
-            event: 'home_visit_landed_hash',
-            missionInstanceId: parsed.missionInstanceId,
-            prevDna: baseHome.dnaPoints,
-            incomingDna: parsed.absoluteDna ?? parsed.stage2DnaReserve ?? null,
-            finalDna: synced.dnaPoints,
-          });
-        } else {
-          console.log('[DNA-SYNC Stage2]', {
-            event: 'home_visit_skipped_duplicate_hash',
-            missionInstanceId: parsed.missionInstanceId,
-            currentDna: baseHome.dnaPoints,
-          });
-        }
-        const stamped: SpaceToAdventureMission = { ...parsed, homeSyncApplied: true };
-        saveAdventureSession(stamped);
-        setAdventureMission(null);
-        setHomeVisitMission(stamped);
-        setActiveSave(synced);
-        setScreen('world');
-      } else {
-        saveAdventureSession(parsed);
-        setHomeVisitMission(null);
-        setAdventureMission(parsed);
-        setScreen('adventure');
+      if (!parsed || parsed.mode !== 'home_visit') return;
+      if (typeof parsed.shipCrewCapacity === 'number') {
+        saveShipCrewCapacity(parsed.shipCrewCapacity);
       }
+      const baseHome = loadCreatureFromStorage() ?? createPresetSave('amphibian');
+      let synced = baseHome;
+      if (!hasAppliedHomeVisitId(parsed.missionInstanceId)) {
+        const boardedIds = loadBoardedSquadIds();
+        synced = syncHomeSaveFromSpaceVisit(baseHome, parsed, boardedIds).save;
+        saveCreatureToStorage(synced);
+        markAppliedHomeVisitId(parsed.missionInstanceId);
+        console.log('[DNA-SYNC Stage2]', {
+          event: 'home_visit_landed_hash',
+          missionInstanceId: parsed.missionInstanceId,
+          prevDna: baseHome.dnaPoints,
+          incomingDna: parsed.absoluteDna ?? parsed.stage2DnaReserve ?? null,
+          finalDna: synced.dnaPoints,
+        });
+      } else {
+        console.log('[DNA-SYNC Stage2]', {
+          event: 'home_visit_skipped_duplicate_hash',
+          missionInstanceId: parsed.missionInstanceId,
+          currentDna: baseHome.dnaPoints,
+        });
+      }
+      const stamped: SpaceToAdventureMission = { ...parsed, homeSyncApplied: true };
+      saveAdventureSession(stamped);
+      setHomeVisitMission(stamped);
+      setActiveSave(synced);
+      setScreen('world');
       const cleanUrl = buildCleanUrlAfterMissionHandoff(
         window.location.pathname,
         window.location.search,
@@ -585,8 +498,7 @@ export default function App() {
   );
   const [settlementPickerOpen, setSettlementPickerOpen] = useState<boolean>(() =>
     Boolean(
-      !boot.adventureMission &&
-        !boot.homeVisitMission &&
+      !boot.homeVisitMission &&
         boot.initialMqttCoop &&
         !boot.importedFromUrl &&
         !boot.bootReconnectCp
@@ -1012,39 +924,6 @@ export default function App() {
     setCoopSession(null);
   }, [mqttClient]);
 
-  // Dev Panel: launch a handcrafted planetary adventure mission without overwriting home-island localStorage
-  const handleDevTestAdventure = useCallback((currentSave: CreatureSaveData) => {
-    const testMission = createRandomTestMission(currentSave);
-    saveAdventureSession(testMission);
-    setHomeVisitMission(null);
-    setAdventureMission(testMission);
-    setScreen('adventure');
-  }, []);
-
-  const handleDevTestAdventureMode = useCallback(
-    (
-      currentSave: CreatureSaveData,
-      mode: 'boss' | 'boss5' | 'fortress' | 'labyrinth' | 'ruins' | 'safari' | 'sky'
-    ) => {
-      const testMission = createTargetedTestMission(currentSave, mode);
-      saveAdventureSession(testMission);
-      setHomeVisitMission(null);
-      setAdventureMission(testMission);
-      setScreen('adventure');
-    },
-    []
-  );
-
-  const handleExitLocalDevTest = useCallback(() => {
-    clearAdventureSession();
-    setAdventureMission(null);
-    const stored = loadCreatureFromStorage();
-    if (stored) {
-      setActiveSave(stored);
-    }
-    setScreen('world');
-  }, []);
-
   const handleReturnFromHomeVisit = useCallback(
     (currentSave: CreatureSaveData, selectedSquadIds?: string[], liveDnaPoints?: number) => {
       if (!homeVisitMission) return;
@@ -1065,30 +944,6 @@ export default function App() {
 
   return (
     <div className="w-screen h-dvh overflow-hidden bg-[#0e2629]">
-      {screen === 'adventure' && adventureMission && (
-        adventurePlanet && adventureTempSave ? (
-          <Suspense fallback={<ScreenLoadingFallback label="Высадка на планету…" />}>
-            <WorldScene
-              key={`adv_${adventureMission.missionInstanceId}_${adventurePlanet.id}`}
-              save={adventureTempSave}
-              coopSession={null}
-              mqttClient={mqttClient}
-              mqttStatus={mqttStatus}
-              onSyncSave={() => {}}
-              onOpenEditor={() => {}}
-              onBackToMenu={handleExitLocalDevTest}
-              onOpenCoopModal={() => {}}
-              onLeaveCoop={handleLeaveCoop}
-              adventureMission={adventureMission}
-              adventurePlanet={adventurePlanet}
-              onExitLocalDevTest={handleExitLocalDevTest}
-            />
-          </Suspense>
-        ) : (
-          <ScreenLoadingFallback label="Загрузка ландшафта планеты…" />
-        )
-      )}
-
       {screen === 'title' && (
         <StartScreen
           urlDnaRaw={boot.urlImportErrorRaw}
@@ -1141,8 +996,6 @@ export default function App() {
             onBackToMenu={handleBackToMenu}
             onOpenCoopModal={() => setCoopModalOpen(true)}
             onLeaveCoop={handleLeaveCoop}
-            onDevTestAdventure={handleDevTestAdventure}
-            onDevTestAdventureMode={handleDevTestAdventureMode}
             homeVisitMission={homeVisitMission}
             onReturnFromHomeVisit={homeVisitMission ? handleReturnFromHomeVisit : undefined}
           />
