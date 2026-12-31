@@ -75,6 +75,10 @@ export interface DerivedStats {
   dayPhotosynthesis: boolean;
   underwaterStaminaMult: number;
   organDamageMult: number;
+  squadXpMult: number;
+  squadHpMult: number;
+  heroXpMult: number;
+  critChance: number;
   posture: BodyPosture;
   diet: DietType;
 }
@@ -587,6 +591,13 @@ export function computeCreatureStats(
         ? Math.round(Math.max(12, Math.min(28, flightStaminaPerSec * 0.45)) * 10) / 10
         : Math.round(Math.max(28, Math.min(68, flightStaminaPerSec * 0.5)) * 10) / 10;
 
+  const effectiveArmor = armor + Math.floor(Math.max(0, core.physique - 10) * 0.35);
+  foodBenefitMult += Math.max(0, core.health - 10) * 0.012;
+  const squadXpMult = Math.round((1 + Math.max(0, core.leadership - 4) * 0.05) * 1000) / 1000;
+  const squadHpMult = Math.round((1 + Math.min(0.45, Math.max(0, core.leadership - 4) * 0.018)) * 1000) / 1000;
+  const heroXpMult = Math.round((1 + Math.min(0.5, Math.max(0, core.intellect - 6) * 0.02)) * 1000) / 1000;
+  const critChance = Math.round(Math.min(0.25, Math.max(0, core.agility - 10) * 0.006) * 10000) / 10000;
+
   return {
     core,
     derived: {
@@ -601,11 +612,11 @@ export function computeCreatureStats(
       attackSpeedMult,
       jumpForce,
       mass: Math.round(mass * 100) / 100,
-      armor,
+      armor: effectiveArmor,
       armorPierce: Math.min(0.75, armorPierce),
       bleedChance: Math.min(0.85, bleedChance),
       knockbackMult: 1 + knockbackBonus,
-      blockReduction: Math.min(0.55, blockBonus + armor * 0.012),
+      blockReduction: Math.min(0.55, blockBonus + effectiveArmor * 0.012),
       slopeStability: Math.min(1, slopeStability),
       biteRangeBonus: biteRangeBonus + Math.max(0, armLengthBonus),
       harvestBonus,
@@ -629,10 +640,14 @@ export function computeCreatureStats(
       hungerDrainMult: Math.round(hungerDrainMult * 100) / 100,
       thirstDrainMult: Math.round(thirstDrainMult * 100) / 100,
       fatigueDrainMult: Math.round(fatigueDrainMult * 100) / 100,
-      foodBenefitMult: Math.round(foodBenefitMult * 100) / 100,
+      foodBenefitMult: Math.round(foodBenefitMult * 1000) / 1000,
       dayPhotosynthesis,
       underwaterStaminaMult: Math.round(underwaterStaminaMult * 100) / 100,
       organDamageMult: Math.round(organDamageMult * 100) / 100,
+      squadXpMult,
+      squadHpMult,
+      heroXpMult,
+      critChance,
       posture,
       diet,
     },

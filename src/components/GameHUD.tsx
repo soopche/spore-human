@@ -4,6 +4,10 @@ import {
   Anchor,
   Car,
   Check,
+  ChevronDown,
+  ChevronUp,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Copy,
   Crosshair,
   Crown,
@@ -18,6 +22,7 @@ import {
   MapPin,
   Maximize2,
   Minimize2,
+  Minus,
   Moon,
   MousePointer,
   Pause,
@@ -116,6 +121,15 @@ import {
   CoreStats,
   getEffectiveMaxStamina,
 } from '../core/stats';
+import {
+  areVisibleTopBannersCollapsed,
+  buildCoreStatRows,
+  createInitialBannerCollapseState,
+  syncWorldEventIdChange,
+  toggleAllTopBannersCollapse,
+  toggleRaidBannerCollapse,
+  toggleWorldEventBannerCollapse,
+} from '../core/hudStatsHelpers';
 import {
   VEHICLE_BUILD_DURATION_SEC,
   VEHICLES_BY_ID,
@@ -565,6 +579,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       ? 'Свой'
       : GRAPHICS_PRESETS[activeGraphicsSettings.preset].label.split(' · ')[0];
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [statsOpen, setStatsOpen] = useState(false);
+  const [bannerCollapse, setBannerCollapse] = useState(createInitialBannerCollapseState);
   const [coopPanelOpen, setCoopPanelOpen] = useState(false);
   const [coopSettingsOpen, setCoopSettingsOpen] = useState(true);
   const [chatInput, setChatInput] = useState('');
@@ -576,6 +592,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const toggleTouchControls = () => {
     setTouchControlsEnabled((prev) => writeTouchControlsEnabled(!prev));
   };
+
+  useEffect(() => {
+    setBannerCollapse((prev) => syncWorldEventIdChange(prev, hud.activeWorldEvent?.id ?? null));
+  }, [hud.activeWorldEvent?.id]);
 
   useEffect(() => {
     setPendingConquestChoice(null);
@@ -685,14 +705,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     { id: 'heal', key: '5', label: 'Лечиться' },
   ];
 
-  const statButtons: { key: keyof CoreStats; short: string }[] = [
-    { key: 'physique', short: 'Тело' },
-    { key: 'agility', short: 'Ловк' },
-    { key: 'stamina', short: 'Вын' },
-    { key: 'health', short: 'Здор' },
-    { key: 'intellect', short: 'Инт' },
-    { key: 'leadership', short: 'Лид' },
-  ];
+  const coreStatRows = buildCoreStatRows(metrics, hud.vision.effectiveRangeMeters);
 
   const modalOpen =
     campModalOpen ||
@@ -701,6 +714,38 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     mapOpen ||
     vehicleMenuOpen ||
     gameState !== 'playing';
+
+  const showWorldEventBanner = Boolean(
+    hud.activeWorldEvent && !hud.activeBoss && !hud.isRespawning && gameState === 'playing' && !modalOpen
+  );
+  const showRaidAlertBanner = Boolean(hud.activeRaid && gameState === 'playing' && !modalOpen);
+  const allVisibleBannersCollapsed = areVisibleTopBannersCollapsed(bannerCollapse, {
+    hasWorldEvent: showWorldEventBanner,
+    hasRaid: showRaidAlertBanner,
+  });
+
+  useEffect(() => {
+    if (!showWorldEventBanner && !showRaidAlertBanner) return;
+    const onBannerHotkey = (e: KeyboardEvent) => {
+      if (e.code !== 'KeyU' || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      setBannerCollapse((prev) =>
+        toggleAllTopBannersCollapse(prev, {
+          hasWorldEvent: showWorldEventBanner,
+          hasRaid: showRaidAlertBanner,
+        })
+      );
+    };
+    window.addEventListener('keydown', onBannerHotkey);
+    return () => window.removeEventListener('keydown', onBannerHotkey);
+  }, [showWorldEventBanner, showRaidAlertBanner]);
 
   return (
     <div className="pointer-events-none fixed inset-0 z-20 select-none overflow-hidden">
@@ -1139,77 +1184,189 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       )}
 
-      {/* ACTIVE AI TRIBE RAID WARNING BANNER */}
-      {hud.activeRaid && gameState === 'playing' && !modalOpen && (
+      {/* UNIFIED TOP-CENTER COLLAPSIBLE ALERTS STACK (World Event + AI Tribe Raid) */}
+      {(showWorldEventBanner || showRaidAlertBanner) && (
         <div
-          data-testid="raid-alert-banner"
-          className="fixed top-28 left-1/2 -translate-x-1/2 z-20 rounded-xl bg-rose-950/92 border px-3.5 py-1.5 text-xs font-bold text-rose-100 shadow-xl flex items-center gap-2"
-          style={{ borderColor: hud.activeRaid.tacticColor ?? 'rgba(251, 113, 133, 0.6)' }}
+          data-testid="top-alerts-stack"
+          className="pointer-events-none fixed top-3 left-1/2 -translate-x-1/2 z-25 flex flex-col items-center gap-1.5 max-w-[calc(100vw-24px)] sm:max-w-[420px]"
         >
-          <Flame className="w-4 h-4 text-amber-400 shrink-0" />
-          <span>
-            {hud.activeRaid.tacticLabel ?? 'Набег'} «{hud.activeRaid.factionName}» · Врагов:{' '}
-            <span className="font-mono-num tabular-nums">{hud.activeRaid.remainingRaiders}</span>
-          </span>
-        </div>
-      )}
-
-      {/* ACTIVE DYNAMIC WORLD EVENT BANNER (with clear description & live capture countdown) */}
-      {hud.activeWorldEvent && !hud.activeBoss && !hud.isRespawning && gameState === 'playing' && !modalOpen && (
-        <div
-          data-testid="world-event-banner"
-          className="fixed top-3 left-1/2 -translate-x-1/2 z-20 w-[330px] sm:w-[400px] rounded-xl bg-[#07181d]/94 border px-3.5 py-2 shadow-xl"
-          style={{ borderColor: `${hud.activeWorldEvent.color}aa` }}
-        >
-          <div className="flex items-center justify-between gap-2 text-xs">
-            <span className="inline-flex items-center gap-1.5 font-display font-bold text-amber-200 truncate">
-              <Sparkles className="w-3.5 h-3.5 shrink-0" style={{ color: hud.activeWorldEvent.color }} />
-              <span className="truncate">{hud.activeWorldEvent.title}</span>
-            </span>
-            <span className="shrink-0 font-mono-num tabular-nums text-[11px] font-bold text-stone-100">
-              {hud.activeWorldEvent.distanceMeters}м · {formatDurationMMSS(hud.activeWorldEvent.remainingSec)}
-            </span>
-          </div>
-          <p
-            data-testid="world-event-description"
-            className="mt-1 text-[10.5px] leading-snug text-stone-200/95"
-          >
-            {hud.activeWorldEvent.description}
-          </p>
-          <div className="mt-1.5 flex items-center justify-between gap-2 text-[10.5px]">
-            <span className={hud.activeWorldEvent.inZone ? 'font-bold text-emerald-300' : 'text-stone-300'}>
-              {hud.activeWorldEvent.channelSec > 0 ? (
-                <>
-                  {hud.activeWorldEvent.inZone ? 'В зоне · ' : ''}
-                  Удержание:{' '}
-                  <span className="font-mono-num tabular-nums font-bold text-white">
-                    {Math.min(
-                      hud.activeWorldEvent.channelSec,
-                      hud.activeWorldEvent.progress * hud.activeWorldEvent.channelSec
-                    ).toFixed(1)}
-                    /{hud.activeWorldEvent.channelSec}с
-                  </span>
-                  {hud.activeWorldEvent.guardiansAlive > 0 ? ` · Охрана: ${hud.activeWorldEvent.guardiansAlive}` : ''}
-                </>
-              ) : (
-                hud.activeWorldEvent.objectiveHint
-              )}
-            </span>
-            <span className="shrink-0 font-mono-num tabular-nums font-bold text-amber-300">
-              +{hud.activeWorldEvent.dnaReward} ДНК
-            </span>
-          </div>
-          {(hud.activeWorldEvent.channelSec > 0 || hud.activeWorldEvent.progress > 0.01) && (
-            <div className="mt-1.5 h-1.5 w-full rounded-full bg-black/60 overflow-hidden">
+          {/* ACTIVE DYNAMIC WORLD EVENT BANNER */}
+          {showWorldEventBanner && hud.activeWorldEvent && (
+            bannerCollapse.worldEventCollapsed ? (
+              <button
+                type="button"
+                data-testid="world-event-banner"
+                data-collapsed="true"
+                onClick={() => setBannerCollapse((prev) => toggleWorldEventBannerCollapse(prev))}
+                aria-label={`Развернуть событие: ${hud.activeWorldEvent.title}`}
+                title="Развернуть описание мирового события"
+                className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full bg-[#07181d]/92 hover:bg-[#0c262e] border px-3 py-1 text-[11px] font-bold text-amber-200 shadow-lg transition cursor-pointer whitespace-nowrap"
+                style={{ borderColor: `${hud.activeWorldEvent.color}aa` }}
+              >
+                <span style={{ color: hud.activeWorldEvent.color }} aria-hidden="true">★</span>
+                <span className="max-w-[160px] sm:max-w-[200px] truncate">
+                  {hud.activeWorldEvent.shortLabel || hud.activeWorldEvent.title}
+                </span>
+                <span className="text-white/35" aria-hidden="true">·</span>
+                <span className="font-mono-num tabular-nums text-stone-100">
+                  {hud.activeWorldEvent.distanceMeters}м
+                </span>
+                <span className="text-white/35" aria-hidden="true">·</span>
+                <span className="font-mono-num tabular-nums text-stone-200">
+                  {formatDurationMMSS(hud.activeWorldEvent.remainingSec)}
+                </span>
+                <ChevronDown className="w-3.5 h-3.5 text-stone-300 shrink-0" />
+              </button>
+            ) : (
               <div
-                className="h-full rounded-full transition-all duration-150"
-                style={{
-                  width: `${Math.min(100, Math.round(hud.activeWorldEvent.progress * 100))}%`,
-                  backgroundColor: hud.activeWorldEvent.inZone ? '#34d399' : hud.activeWorldEvent.color,
-                }}
-              />
-            </div>
+                data-testid="world-event-banner"
+                data-collapsed="false"
+                className="pointer-events-auto w-[330px] sm:w-[400px] max-w-full rounded-xl bg-[#07181d]/94 border px-3.5 py-2 shadow-xl"
+                style={{ borderColor: `${hud.activeWorldEvent.color}aa` }}
+              >
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="inline-flex items-center gap-1.5 font-display font-bold text-amber-200 truncate">
+                    <Sparkles className="w-3.5 h-3.5 shrink-0" style={{ color: hud.activeWorldEvent.color }} />
+                    <span className="truncate">{hud.activeWorldEvent.title}</span>
+                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className="font-mono-num tabular-nums text-[11px] font-bold text-stone-100">
+                      {hud.activeWorldEvent.distanceMeters}м · {formatDurationMMSS(hud.activeWorldEvent.remainingSec)}
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="world-event-collapse-btn"
+                      onClick={() => setBannerCollapse((prev) => toggleWorldEventBannerCollapse(prev))}
+                      aria-label="Свернуть баннер мирового события"
+                      title="Свернуть баннер события"
+                      className="rounded-md bg-white/8 hover:bg-white/18 border border-white/15 p-0.5 text-stone-200 hover:text-white cursor-pointer transition"
+                    >
+                      <ChevronUp className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+                <p
+                  data-testid="world-event-description"
+                  className="mt-1 text-[10.5px] leading-snug text-stone-200/95"
+                >
+                  {hud.activeWorldEvent.description}
+                </p>
+                <div className="mt-1.5 flex items-center justify-between gap-2 text-[10.5px]">
+                  <span className={hud.activeWorldEvent.inZone ? 'font-bold text-emerald-300' : 'text-stone-300'}>
+                    {hud.activeWorldEvent.channelSec > 0 ? (
+                      <>
+                        {hud.activeWorldEvent.inZone ? 'В зоне · ' : ''}
+                        Удержание:{' '}
+                        <span className="font-mono-num tabular-nums font-bold text-white">
+                          {Math.min(
+                            hud.activeWorldEvent.channelSec,
+                            hud.activeWorldEvent.progress * hud.activeWorldEvent.channelSec
+                          ).toFixed(1)}
+                          /{hud.activeWorldEvent.channelSec}с
+                        </span>
+                        {hud.activeWorldEvent.guardiansAlive > 0 ? ` · Охрана: ${hud.activeWorldEvent.guardiansAlive}` : ''}
+                      </>
+                    ) : (
+                      hud.activeWorldEvent.objectiveHint
+                    )}
+                  </span>
+                  <span className="shrink-0 font-mono-num tabular-nums font-bold text-amber-300">
+                    +{hud.activeWorldEvent.dnaReward} ДНК
+                  </span>
+                </div>
+                {(hud.activeWorldEvent.channelSec > 0 || hud.activeWorldEvent.progress > 0.01) && (
+                  <div className="mt-1.5 h-1.5 w-full rounded-full bg-black/60 overflow-hidden">
+                    <div
+                      className="h-full rounded-full transition-all duration-150"
+                      style={{
+                        width: `${Math.min(100, Math.round(hud.activeWorldEvent.progress * 100))}%`,
+                        backgroundColor: hud.activeWorldEvent.inZone ? '#34d399' : hud.activeWorldEvent.color,
+                      }}
+                    />
+                  </div>
+                )}
+              </div>
+            )
           )}
+
+          {/* ACTIVE AI TRIBE RAID WARNING BANNER */}
+          {showRaidAlertBanner && hud.activeRaid && (
+            bannerCollapse.raidCollapsed ? (
+              <button
+                type="button"
+                data-testid="raid-alert-banner"
+                data-collapsed="true"
+                onClick={() => setBannerCollapse((prev) => toggleRaidBannerCollapse(prev))}
+                aria-label={`Развернуть предупреждение о набеге (${hud.activeRaid.remainingRaiders})`}
+                title="Развернуть предупреждение о набеге"
+                className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full bg-rose-950/92 hover:bg-rose-900/95 border px-3 py-1 text-[11px] font-bold text-rose-100 shadow-lg transition cursor-pointer whitespace-nowrap"
+                style={{ borderColor: hud.activeRaid.tacticColor ?? 'rgba(251, 113, 133, 0.65)' }}
+              >
+                <Flame className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span>
+                  Набег: <span className="font-mono-num tabular-nums">{hud.activeRaid.remainingRaiders}</span>
+                </span>
+                <ChevronDown className="w-3.5 h-3.5 text-rose-200 shrink-0" />
+              </button>
+            ) : (
+              <div
+                data-testid="raid-alert-banner"
+                data-collapsed="false"
+                className="pointer-events-auto rounded-xl bg-rose-950/92 border px-3 py-1.5 text-xs font-bold text-rose-100 shadow-xl flex items-center gap-2"
+                style={{ borderColor: hud.activeRaid.tacticColor ?? 'rgba(251, 113, 133, 0.6)' }}
+              >
+                <Flame className="w-4 h-4 text-amber-400 shrink-0" />
+                <span className="whitespace-nowrap">
+                  {hud.activeRaid.tacticLabel ?? 'Набег'} «{hud.activeRaid.factionName}» · Врагов:{' '}
+                  <span className="font-mono-num tabular-nums">{hud.activeRaid.remainingRaiders}</span>
+                </span>
+                <button
+                  type="button"
+                  data-testid="raid-alert-collapse-btn"
+                  onClick={() => setBannerCollapse((prev) => toggleRaidBannerCollapse(prev))}
+                  aria-label="Свернуть баннер набега"
+                  title="Свернуть баннер набега"
+                  className="rounded-md bg-white/10 hover:bg-white/20 border border-white/15 p-0.5 text-rose-100 hover:text-white cursor-pointer transition shrink-0"
+                >
+                  <Minus className="w-3 h-3" />
+                </button>
+              </div>
+            )
+          )}
+
+          {/* QUICK COLLAPSE / EXPAND ALL BANNERS TOGGLE */}
+          <button
+            type="button"
+            data-testid="banners-collapse-all-btn"
+            onClick={() =>
+              setBannerCollapse((prev) =>
+                toggleAllTopBannersCollapse(prev, {
+                  hasWorldEvent: showWorldEventBanner,
+                  hasRaid: showRaidAlertBanner,
+                })
+              )
+            }
+            aria-label={allVisibleBannersCollapsed ? 'Развернуть верхние баннеры' : 'Свернуть все верхние баннеры'}
+            title={
+              allVisibleBannersCollapsed
+                ? 'Развернуть детали баннеров (клавиша U)'
+                : 'Свернуть все верхние баннеры и сохранять новые свёрнутыми (клавиша U)'
+            }
+            className="pointer-events-auto inline-flex items-center gap-1 rounded-full bg-[#07181d]/82 hover:bg-[#0d2a33]/95 border border-white/15 px-2.5 py-0.5 text-[9.5px] font-semibold text-stone-300 hover:text-white shadow transition cursor-pointer whitespace-nowrap"
+          >
+            {allVisibleBannersCollapsed ? (
+              <>
+                <ChevronsUpDown className="w-3 h-3 text-amber-300 shrink-0" />
+                <span>Развернуть</span>
+              </>
+            ) : (
+              <>
+                <ChevronsDownUp className="w-3 h-3 text-stone-300 shrink-0" />
+                <span>Свернуть всё</span>
+              </>
+            )}
+            <span className="font-mono-num text-[9px] text-stone-400">[U]</span>
+          </button>
         </div>
       )}
 
@@ -1255,8 +1412,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       )}
 
-      {/* SLIM TOP-LEFT VITALS PANEL (Responsive width for Android Phone & Tablet) */}
-      <div className="pointer-events-auto fixed top-2.5 left-2.5 sm:top-3 sm:left-3 w-[144px] sm:w-[186px] rounded-xl bg-[#0a1e24]/85 border border-white/15 p-1.5 sm:p-2 text-stone-100 shadow-lg">
+      {/* SLIM TOP-LEFT VITALS PANEL + COLLAPSIBLE STATS SUBMENU */}
+      <div className="pointer-events-none fixed top-2.5 left-2.5 sm:top-3 sm:left-3 z-25 flex flex-col items-start gap-1.5">
+        <div className="pointer-events-auto w-[144px] sm:w-[186px] rounded-xl bg-[#0a1e24]/85 border border-white/15 p-1.5 sm:p-2 text-stone-100 shadow-lg">
         <div className="space-y-1.5">
           <div>
             <div className="flex justify-between text-[10px] font-semibold">
@@ -1422,6 +1580,58 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               );
             })()}
 
+            {/* Compact Characteristics & Stat Upgrades Toggle Button */}
+            <button
+              type="button"
+              data-testid="hud-stats-toggle"
+              aria-expanded={statsOpen}
+              onClick={() => setStatsOpen((o) => !o)}
+              title={
+                hud.unspentStatPoints > 0
+                  ? `Характеристики: доступно +${hud.unspentStatPoints} очк. улучшения`
+                  : 'Открыть характеристики и текущие бонусы'
+              }
+              className={`mt-1 w-full rounded-lg border px-1.5 py-1 text-[9.5px] font-bold flex items-center justify-between gap-1 transition cursor-pointer ${
+                hud.unspentStatPoints > 0
+                  ? statsOpen
+                    ? 'bg-amber-400 text-slate-950 border-amber-200 shadow-[0_0_12px_rgba(251,191,36,0.35)]'
+                    : 'bg-amber-500/22 hover:bg-amber-500/32 border-amber-400/70 text-amber-100'
+                  : statsOpen
+                    ? 'bg-teal-500/28 border-teal-300/60 text-teal-50'
+                    : 'bg-white/6 hover:bg-white/14 border-white/15 text-stone-200'
+              }`}
+            >
+              <span className="inline-flex items-center gap-1 min-w-0">
+                <Sliders
+                  className={`w-2.5 h-2.5 shrink-0 ${
+                    hud.unspentStatPoints > 0
+                      ? statsOpen
+                        ? 'text-slate-950'
+                        : 'text-amber-300'
+                      : 'text-teal-300'
+                  }`}
+                />
+                <span className="truncate tracking-tight">Характеристики</span>
+              </span>
+              <span className="inline-flex items-center gap-0.5 shrink-0">
+                {hud.unspentStatPoints > 0 && (
+                  <span
+                    data-testid="hud-stats-points-badge"
+                    className={`rounded px-1 py-0.5 font-mono-num tabular-nums text-[8.5px] font-extrabold leading-none whitespace-nowrap ${
+                      statsOpen ? 'bg-slate-950/20 text-slate-950' : 'bg-amber-400 text-slate-950'
+                    }`}
+                  >
+                    +{hud.unspentStatPoints} очк.
+                  </span>
+                )}
+                {statsOpen ? (
+                  <ChevronUp className="w-2.5 h-2.5 shrink-0 opacity-80" />
+                ) : (
+                  <ChevronDown className="w-2.5 h-2.5 shrink-0 opacity-80" />
+                )}
+              </span>
+            </button>
+
             {((hud.playerPoisonTimer ?? 0) > 0.05 || (hud.playerStunTimer ?? 0) > 0.05) && (
               <div className="mt-1 flex flex-col gap-1">
                 {(hud.playerStunTimer ?? 0) > 0.05 && (
@@ -1444,27 +1654,94 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 )}
               </div>
             )}
-
-            {hud.unspentStatPoints > 0 && (
-              <div className="mt-1.5 rounded-lg bg-amber-500/15 border border-amber-400/35 px-1.5 py-1">
-                <div className="flex items-center justify-between text-[9px] font-bold text-amber-300 mb-1">
-                  <span>Ур.{hud.playerLevel} · +{hud.unspentStatPoints} очк.</span>
-                </div>
-                <div className="grid grid-cols-3 gap-1">
-                  {statButtons.map((sb) => (
-                    <button
-                      key={sb.key}
-                      type="button"
-                      onClick={() => onSpendStatPoint(sb.key)}
-                      className="rounded bg-amber-400/20 hover:bg-amber-400/35 px-1 py-0.5 text-[9px] font-semibold text-amber-100 cursor-pointer"
-                    >
-                      +{sb.short}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
           </>
+        )}
+        </div>
+
+        {/* EXPANDABLE 6-STAT BREAKDOWN & UPGRADE SUBMENU */}
+        {statsOpen && !focusMode && gameState === 'playing' && !modalOpen && (
+          <div
+            data-testid="hud-stats-panel"
+            className="pointer-events-auto w-[calc(100vw-20px)] max-w-[368px] sm:w-[364px] max-h-[calc(100vh-236px)] overflow-y-auto rounded-xl bg-[#091c22]/96 border border-white/15 p-2.5 text-stone-100 shadow-2xl"
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-1.5 mb-1">
+              <div className="flex items-center gap-1.5 min-w-0 text-[11px]">
+                <span className="font-display font-bold text-stone-100 whitespace-nowrap">
+                  Характеристики
+                </span>
+                <span className="text-white/30" aria-hidden="true">·</span>
+                <span className="font-mono-num tabular-nums text-[10px] text-stone-400 whitespace-nowrap">
+                  Ур. {hud.playerLevel}
+                </span>
+                <span className="text-white/30" aria-hidden="true">·</span>
+                {hud.unspentStatPoints > 0 ? (
+                  <span className="font-mono-num tabular-nums text-[10px] font-bold text-amber-300 whitespace-nowrap">
+                    +{hud.unspentStatPoints} очк.
+                  </span>
+                ) : (
+                  <span className="font-mono-num tabular-nums text-[10px] text-stone-400 whitespace-nowrap">
+                    0 очк.
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setStatsOpen(false)}
+                aria-label="Закрыть характеристики"
+                className="rounded-md p-0.5 text-stone-400 hover:text-white hover:bg-white/10 cursor-pointer transition"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="divide-y divide-white/8">
+              {coreStatRows.map((row) => {
+                const canUpgrade = hud.unspentStatPoints > 0;
+                return (
+                  <div
+                    key={row.key}
+                    data-testid={`hud-stat-row-${row.key}`}
+                    className="py-1.5 first:pt-1 last:pb-0.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-baseline gap-2 min-w-0">
+                        <span className="text-[11px] font-bold text-stone-100 whitespace-nowrap">
+                          {row.label}
+                        </span>
+                        <span
+                          data-testid={`hud-stat-value-${row.key}`}
+                          className="font-mono-num tabular-nums text-xs font-extrabold text-amber-300"
+                        >
+                          {row.value}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid={`hud-stat-plus-${row.key}`}
+                        disabled={!canUpgrade}
+                        onClick={() => onSpendStatPoint(row.key)}
+                        aria-label={`Повысить ${row.label} на 1`}
+                        className={`shrink-0 rounded-md border px-2 py-0.5 text-[10px] font-extrabold font-mono-num tabular-nums transition ${
+                          canUpgrade
+                            ? 'bg-amber-400 hover:bg-amber-300 border-amber-200 text-slate-950 cursor-pointer'
+                            : 'bg-white/5 border-white/10 text-stone-500 cursor-not-allowed'
+                        }`}
+                      >
+                        +1
+                      </button>
+                    </div>
+                    <div
+                      data-testid={`hud-stat-desc-${row.key}`}
+                      title={row.summary}
+                      className="mt-0.5 text-[10px] leading-tight text-stone-300/90 truncate font-mono-num tabular-nums"
+                    >
+                      {row.summary}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         )}
       </div>
 

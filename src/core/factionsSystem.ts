@@ -196,8 +196,8 @@ export function getSquadRecruitCost(role: SquadClass, eraIndex: EraIndex): Squad
 
 export const COMMANDER_REVIVE_SECONDS = 60;
 export const MAX_SQUAD_HARD_CAP = 6;
-export const MAX_ALLY_LEVEL = 10;
-export const MAX_COMMANDER_LEVEL = 20;
+export const MAX_ALLY_LEVEL = 20;
+export const MAX_COMMANDER_LEVEL = 30;
 
 /**
  * Timed unit training durations (apply equally to both player AND AI bot settlements):
@@ -485,10 +485,19 @@ export function computeEraSquadProgression(
 }
 
 /**
- * Progressive ally HP curve:
- * - Level 1 (Era 0, Tier 0) starting HP stays identical (~50–92 HP depending on class) so early risk remains.
- * - Each subsequent level adds progressively MORE HP (+24, +30, +36, ... scaled by class hpMult) so upgraded warriors & guards actually survive heavy sieges!
- * - Regular warriors/guards scale up to Level 10; the immortal Commander scales up to Level 20!
+ * Smoothed diminishing effective gained levels so high-level warriors (11..20) and Commander (21..30)
+ * keep growing meaningfully without snowballing into invincible gods.
+ */
+export function computeSoftEffectiveGainedLevels(gained: number): number {
+  const g = Math.max(0, gained);
+  return Math.min(g, 9) + Math.min(Math.max(0, g - 9), 10) * 0.55 + Math.max(0, g - 19) * 0.35;
+}
+
+/**
+ * Soft diminishing ally HP curve (Lv 1..20 for regular allies/guard, Lv 1..30 for Commander):
+ * - Lv 1 (Era 0, Tier 0) starting HP stays identical (~50–92 HP depending on class).
+ * - Lv 1–10: +18 HP/lvl, Lv 11–20: +13 HP/lvl, Lv 21–30 (Commander): +9 HP/lvl (scaled by class roleGrowthFactor).
+ * - Commander bonus multiplier reduced to 1.16x; Leadership squadHpMult optionally scales max HP up to +45%.
  */
 export function computeAllyMaxHp(
   level: number,
@@ -499,6 +508,7 @@ export function computeAllyMaxHp(
     upgradeTier?: number;
     isMercenary?: boolean;
     hpBonusMult?: number;
+    leadershipHpMult?: number;
   }
 ): number {
   const prof = getSquadClassProfile(role);
@@ -509,25 +519,35 @@ export function computeAllyMaxHp(
   // Class endurance growth directly drives HP progression per level
   const enduranceGrowthRatio = prof.growthPerLevel.endurance / 1.8;
   const roleGrowthFactor = (0.62 + 0.38 * prof.hpMult) * (0.75 + 0.25 * enduranceGrowthRatio);
-  const levelHpGain = (gained * 24 + ((gained * (gained - 1)) / 2) * 6) * roleGrowthFactor;
+  const levelHpGain =
+    (Math.min(gained, 9) * 18 +
+      Math.min(Math.max(0, gained - 9), 10) * 13 +
+      Math.max(0, gained - 19) * 9) *
+    roleGrowthFactor;
   const tierHpGain = (tier * 34 + ((tier * (tier - 1)) / 2) * 14) * (0.8 + 0.2 * prof.hpMult);
   const eraHpGain = Math.max(0, eraIndex) * 16;
   const base = 56 * prof.hpMult + levelHpGain + eraHpGain + tierHpGain;
-  const cmdMult = opts?.isCommander ? 1.28 : 1.0;
+  const cmdMult = opts?.isCommander ? 1.16 : 1.0;
   const mercMult = opts?.isMercenary ? 1.14 : 1.0;
   const extraMult = opts?.hpBonusMult ?? 1.0;
-  return Math.max(38, Math.round(base * cmdMult * mercMult * extraMult));
+  const leadershipMult = opts?.leadershipHpMult ?? 1.0;
+  return Math.max(38, Math.round(base * cmdMult * mercMult * extraMult * leadershipMult));
 }
 
 /**
- * Autonomous City Guard («Страж города») HP curve (Level 1..10):
+ * Autonomous City Guard («Страж города») HP curve (Level 1..20):
  * - Starts at 92 HP at Level 1, Era 0 (same baseline).
- * - Scales progressively with every upgrade level (up to Level 10) and Era so the guard holds the gate!
+ * - Soft diminishing curve: Lv 1–10 (+18 HP/lvl), Lv 11–20 (+13 HP/lvl), scaled by Era & Leadership.
  */
-export function computeCityGuardMaxHp(level: number, eraIndex: EraIndex): number {
+export function computeCityGuardMaxHp(
+  level: number,
+  eraIndex: EraIndex,
+  leadershipHpMult = 1
+): number {
   const lvl = Math.max(1, Math.min(MAX_ALLY_LEVEL, Math.floor(level)));
   const gained = lvl - 1;
-  return Math.round(92 + gained * 30 + ((gained * (gained - 1)) / 2) * 8 + Math.max(0, eraIndex) * 28);
+  const levelHpGain = Math.min(gained, 9) * 18 + Math.max(0, gained - 9) * 13;
+  return Math.round((92 + levelHpGain + Math.max(0, eraIndex) * 24) * Math.max(0.5, leadershipHpMult));
 }
 
 export function computeAllyDamageBonusMult(
@@ -540,6 +560,7 @@ export function computeAllyDamageBonusMult(
   const maxLvl = getAllyMaxLevel(isCommander);
   const lvl = Math.max(1, Math.min(maxLvl, Math.floor(level)));
   const tier = Math.max(0, Math.min(3, Math.floor(upgradeTier)));
+  const effGained = computeSoftEffectiveGainedLevels(lvl - 1);
   let perLvlRate = 0.08;
   if (role) {
     const prof = getSquadClassProfile(role);
@@ -548,10 +569,10 @@ export function computeAllyDamageBonusMult(
       attackMode === 'ranged' ? prof.growthPerLevel.agility : prof.growthPerLevel.strength;
     perLvlRate = 0.055 + primaryGrowth * 0.024;
   }
-  return (1 + (lvl - 1) * perLvlRate + tier * 0.14) * (isCommander ? 1.28 : 1.0);
+  return (1 + effGained * perLvlRate + tier * 0.14) * (isCommander ? 1.15 : 1.0);
 }
 
-/** Balanced ally leveling curve achievable up to Lv 10 (warriors/guards) and Lv 20 (Commander). */
+/** Balanced ally leveling curve achievable up to Lv 20 (warriors/guards) and Lv 30 (Commander). */
 export function computeAllyNextXp(level: number): number {
   const lvl = Math.max(1, Math.floor(level));
   return Math.round(90 + (lvl - 1) * 55 + Math.pow(lvl - 1, 1.55) * 18);
@@ -561,9 +582,10 @@ export function computeEffectiveAllyXpGain(
   rawXp: number,
   allyLevel: number,
   playerLevel: number,
-  isCommander = false
+  isCommander = false,
+  squadXpMult = 1
 ): number {
-  const base = Math.max(1, rawXp);
+  const base = Math.max(1, rawXp * Math.max(0.5, squadXpMult));
   const leadAllowance = isCommander ? 4 : 1;
   if (allyLevel >= playerLevel + leadAllowance + 2) return Math.max(1, Math.round(base * 0.15));
   if (allyLevel >= playerLevel + leadAllowance) return Math.max(1, Math.round(base * 0.3));
@@ -594,8 +616,9 @@ export function getAllyUpgradeCost(
 
 /**
  * Direct level upgrade cost in Camp Modal:
- * - Regular warriors, mercenaries, vassals, and City Guard: levels 1 -> 10.
- * - Immortal Commander («Полководец»): levels 1 -> 20.
+ * - Regular warriors, mercenaries, vassals, and City Guard: levels 1 -> 20.
+ * - Immortal Commander («Полководец»): levels 1 -> 30.
+ * Uses a soft tapering step curve above Lv 10 and Lv 20 so late-game upgrades stay fair.
  */
 export function getAllyLevelUpgradeCost(
   currentLevel: number,
@@ -604,12 +627,16 @@ export function getAllyLevelUpgradeCost(
   const maxLvl = getAllyMaxLevel(isCommander);
   const lvl = Math.max(1, Math.floor(currentLevel));
   if (lvl >= maxLvl) return null;
-  const step = lvl; // 1 for 1->2, ..., 9 for 9->10, ..., 19 for 19->20
+  const step = lvl; // 1 for 1->2, ..., 19 for 19->20, ..., 29 for 29->30
+  const softStep =
+    Math.min(step - 1, 9) +
+    Math.min(Math.max(0, step - 10), 10) * 0.6 +
+    Math.max(0, step - 20) * 0.4;
   return {
-    dna: Math.round((isCommander ? 38 : 28) + (step - 1) * (isCommander ? 16 : 13)),
-    wood: Math.round(4 + (step - 1) * 2),
-    stone: step >= 2 ? Math.round(2 + (step - 1) * 1.5) : 0,
-    ore: step >= 4 ? Math.round((step - 3) * 2) : 0,
+    dna: Math.round((isCommander ? 36 : 28) + softStep * (isCommander ? 14 : 11)),
+    wood: Math.round(4 + softStep * 1.8),
+    stone: step >= 2 ? Math.round(2 + softStep * 1.3) : 0,
+    ore: step >= 4 ? Math.round(Math.max(1, (softStep - 2) * 1.6)) : 0,
   };
 }
 
@@ -1078,13 +1105,13 @@ export function computeAllyStats(
   const prof = getSquadClassProfile(role);
   const maxLvl = getAllyMaxLevel(Boolean(opts?.isCommander));
   const lvl = Math.max(1, Math.min(maxLvl, Math.floor(level)));
-  const gained = lvl - 1;
+  const effGained = computeSoftEffectiveGainedLevels(lvl - 1);
   const tier = Math.max(0, Math.min(3, Math.floor(opts?.upgradeTier ?? 0)));
   const eraBonus = Math.max(0, eraIndex) * 1.2;
-  const cmdMult = opts?.isCommander ? 1.35 : 1.0;
+  const cmdMult = opts?.isCommander ? 1.16 : 1.0;
   const tierMult = 1 + tier * 0.1;
   const calc = (base: number, growth: number) =>
-    Math.round((base + gained * growth + eraBonus) * cmdMult * tierMult);
+    Math.round((base + effGained * growth + eraBonus) * cmdMult * tierMult);
   return {
     strength: calc(prof.baseStats.strength, prof.growthPerLevel.strength),
     agility: calc(prof.baseStats.agility, prof.growthPerLevel.agility),
@@ -1116,10 +1143,13 @@ export const FORMATION_LABELS: Record<SquadFormation, string> = {
 };
 
 export function getSquadRankTitle(level: number): string {
-  if (level >= 20) return 'Бессмертный Капитан';
-  if (level >= 16) return 'Легенда племени';
-  if (level >= 13) return 'Воевода';
-  if (level >= 10) return 'Мастер клинка';
+  if (level >= 30) return 'Бессмертный Полководец';
+  if (level >= 26) return 'Верховный Маршал';
+  if (level >= 22) return 'Легендарный Воевода';
+  if (level >= 18) return 'Бессмертный Капитан';
+  if (level >= 14) return 'Легенда племени';
+  if (level >= 11) return 'Воевода';
+  if (level >= 9) return 'Мастер клинка';
   if (level >= 7) return 'Элитный воин';
   if (level >= 5) return 'Чемпион';
   if (level >= 4) return 'Гвардеец';

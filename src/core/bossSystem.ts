@@ -78,20 +78,20 @@ export interface WorldEscalationProfile {
   tier: number;
   statMult: number;   // HP & attack damage multiplier: 1 + 0.20 * tier (up to 2.60x)
   rewardMult: number; // XP & DNA reward multiplier: 1 + 0.20 * tier (up to 2.60x)
-  sizeMult: number;   // Visual body scale multiplier: 1 + 0.08 * tier (up to 1.64x)
+  sizeMult: number;   // Visual body scale multiplier: 1 + 0.10 * tier (up to 1.80x)
   nextUpgradeInSec: number; // 0 when maxed at tier 8
 }
 
 /**
  * Pure world time escalation for all neutral wild mobs & world bosses:
- * Every 10 minutes (600s), up to 8 times max, they grow noticeably larger and gain +20% HP, damage & XP/DNA!
+ * Every 10 minutes (600s), up to 8 times max, they grow visibly larger (+10%/tier, up to 1.8x) and gain +20% HP, damage & XP/DNA!
  */
 export function computeWorldEscalation(elapsedSeconds: number): WorldEscalationProfile {
   const safeSec = Math.max(0, elapsedSeconds);
   const tier = Math.min(WORLD_ESCALATION_MAX_TIERS, Math.floor(safeSec / WORLD_ESCALATION_INTERVAL_SEC));
   const statMult = Number((1 + tier * WORLD_ESCALATION_STEP_PCT).toFixed(4));
   const rewardMult = statMult;
-  const sizeMult = Number((1 + tier * 0.08).toFixed(4));
+  const sizeMult = Number((1 + tier * 0.1).toFixed(4));
   const nextUpgradeInSec =
     tier >= WORLD_ESCALATION_MAX_TIERS
       ? 0

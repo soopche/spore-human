@@ -57,6 +57,7 @@ import {
 } from './factionSpecies';
 import {
   ERAS_CATALOG,
+  type EraIndex,
   canAdvanceEra,
   formatDurationMMSS,
   getEraDefinition,
@@ -96,6 +97,7 @@ import {
   computeEraSquadProgression,
   computeFormationOffset,
   computeRaidCadenceForEra,
+  computeSoftEffectiveGainedLevels,
   computeTributePayout,
   computeVassalBonusSquadSlots,
   createDefaultFactions,
@@ -413,28 +415,28 @@ test('erasCatalog enforces two-step Sub-Stage fortification and Next Era (always
   assert.equal(blocked.resourceChecks.every((rc) => rc.met), false);
   assert.ok(blocked.resourceChecks.some((rc) => !rc.met));
 
-  // Step 1: Era 0 Sub-Stage 0 -> 1 needs resources (wood: 9, stone: 4) + any 3 of 5 solo-achievable tasks
+  // Step 1: Era 0 Sub-Stage 0 -> 1 needs resources (wood: 22, stone: 12) + any 3 of 5 solo-achievable tasks
   const readySubStage = canAdvanceEra(
     0,
-    8,
-    2,
-    { wood: 9, stone: 4, ore: 0 },
+    10,
+    3,
+    { wood: 22, stone: 12, ore: 0 },
     0,
-    { subStage: 0, squadCount: 0, physique: 12, leadership: 5, agility: 8 }
+    { subStage: 0, squadCount: 0, physique: 14, leadership: 6, agility: 10 }
   );
   assert.equal(readySubStage.canAdvance, true);
   assert.equal(readySubStage.actionKind, 'substage');
   assert.equal(readySubStage.requiredPathsCount, 3);
   assert.ok(readySubStage.metPathsCount >= 3);
 
-  // Step 2: Era 0 Sub-Stage 1 -> Era 1 needs resources + 3 DIFFERENT tasks (of 5)
+  // Step 2: Era 0 Sub-Stage 1 -> Era 1 needs resources (32/18/4) + 3 DIFFERENT tasks (of 5)
   const onlyTwoTasks = canAdvanceEra(
     0,
-    9,
-    2,
-    { wood: 14, stone: 7, ore: 0 },
+    12,
+    4,
+    { wood: 32, stone: 18, ore: 4 },
     0,
-    { subStage: 1, squadCount: 0, physique: 10, leadership: 5, agility: 10 }
+    { subStage: 1, squadCount: 0, physique: 12, leadership: 6, agility: 12 }
   );
   assert.equal(onlyTwoTasks.actionKind, 'next_era');
   assert.equal(onlyTwoTasks.requiredPathsCount, 3);
@@ -443,24 +445,24 @@ test('erasCatalog enforces two-step Sub-Stage fortification and Next Era (always
 
   const threeTasksReady = canAdvanceEra(
     0,
-    9,
-    3,
-    { wood: 14, stone: 7, ore: 0 },
+    12,
+    4,
+    { wood: 32, stone: 18, ore: 4 },
     0,
-    { subStage: 1, squadCount: 0, physique: 13, leadership: 5, agility: 10 }
+    { subStage: 1, squadCount: 0, physique: 16, leadership: 6, agility: 12 }
   );
   assert.equal(threeTasksReady.canAdvance, true);
   assert.equal(threeTasksReady.nextEra?.index, 1);
   assert.ok(threeTasksReady.metPathsCount >= 3);
 
-  // Era 2 (subStage 1) -> Era 3 without forcing Intellect (Level + Squad 3 + Strength = 3 tasks, matching Era 2★ max squad cap = 3!)
+  // Era 2 (subStage 1) -> Era 3 without forcing Intellect (Level 9 + Squad 3 + Physique 24 = 3 tasks)
   const readyStrengthEra3 = canAdvanceEra(
     2,
     6,
-    6,
-    { wood: 54, stone: 28, ore: 30 },
+    9,
+    { wood: 76, stone: 44, ore: 34 },
     0,
-    { subStage: 1, squadCount: 3, physique: 18, leadership: 8, agility: 12 }
+    { subStage: 1, squadCount: 3, physique: 24, leadership: 8, agility: 12 }
   );
   assert.equal(readyStrengthEra3.canAdvance, true);
   assert.equal(readyStrengthEra3.nextEra?.index, 3);
@@ -936,8 +938,11 @@ test('circular wall specs expand every era from Era 0 and enable walkable rampar
   const s2Up = getSettlementRingSpec(2, 1);
   assert.ok(s1Up.wallHeight > s1.wallHeight && s1Up.wallDepth > s1.wallDepth && s1Up.hasSpikes);
   assert.ok(s2Up.wallHeight > s2.wallHeight && s2Up.wallDepth > s2.wallDepth && s2Up.hasSpikes);
-  // Rebalanced Era stone requirements stay comfortably below wood (while Era 3+ is harder overall)
-  assert.ok(getEraDefinition(2).requirements.resources.stone <= 12);
+  // Rebalanced Era stone requirements stay comfortably below wood across eras
+  assert.ok(
+    getEraDefinition(2).requirements.resources.stone <
+      getEraDefinition(2).requirements.resources.wood
+  );
   assert.ok(
     getEraDefinition(3).requirements.resources.stone <
       getEraDefinition(3).requirements.resources.wood
@@ -1176,30 +1181,30 @@ test('vehicles require crafting resources on first build, take hull damage until
 });
 
 test('Era 3, 4, and 5 city progression requires substantially higher resources and 3 of 5 tasks for all steps', () => {
-  const era3Check = canAdvanceEra(2, 17, 6, { wood: 30, stone: 15, ore: 14 }, 0, {
+  const era3Check = canAdvanceEra(2, 21, 9, { wood: 30, stone: 15, ore: 14 }, 0, {
     subStage: 1,
     squadCount: 3,
-    physique: 20,
+    physique: 24,
   });
   assert.equal(era3Check.canAdvance, false);
   assert.equal(era3Check.requiredPathsCount, 3);
   assert.equal(era3Check.pathOptions.length, 5);
-  assert.ok(era3Check.requiredResources.wood >= 50);
-  assert.ok(era3Check.requiredResources.ore >= 25);
+  assert.ok(era3Check.requiredResources.wood >= 70);
+  assert.ok(era3Check.requiredResources.ore >= 30);
 
-  const era3Stage2 = canAdvanceEra(3, 19, 7, { wood: 70, stone: 36, ore: 40 }, 0, {
+  const era3Stage2 = canAdvanceEra(3, 23, 10, { wood: 90, stone: 52, ore: 44 }, 0, {
     subStage: 0,
     squadCount: 4,
-    leadership: 12,
+    leadership: 16,
   });
   assert.equal(era3Stage2.requiredPathsCount, 3);
   assert.equal(era3Stage2.pathOptions.length, 5);
   assert.equal(era3Stage2.canAdvance, true);
 
-  const era5Check = canAdvanceEra(4, 28, 10, { wood: 130, stone: 68, ore: 86 }, 0, {
+  const era5Check = canAdvanceEra(4, 32, 14, { wood: 150, stone: 86, ore: 98 }, 0, {
     subStage: 1,
     squadCount: 6,
-    leadership: 17,
+    leadership: 22,
   });
   assert.equal(era5Check.requiredPathsCount, 3);
   assert.equal(era5Check.pathOptions.length, 5);
@@ -1246,14 +1251,21 @@ test('Stage 1 UTF-8 Base64URL codec and omnivorous fish parser map Cyrillic name
     // DNA bonus converted from Stage 1 accumulated DNA
     assert.ok(res.data.dnaPoints > 65);
     assert.ok((res.transferSummary?.dnaBonus ?? 0) >= 50);
-    // Traits mapped to real 3D parts & stat bonuses
+    assert.equal(res.data.posture, 'aquatic');
+    assert.equal(res.data.eraIndex, 0);
+    // Traits mapped to honest Era 0 fish-amphibian 3D parts & moderate stat bonuses
     assert.ok(res.data.parts.some((p) => p.slot === 'mouth' && p.partId === 'mouth_carnivore_fangs'));
     assert.ok(res.data.parts.some((p) => p.slot === 'tail' && p.partId === 'tail_fish_fan'));
-    assert.ok(res.data.parts.some((p) => p.slot === 'eyes' && p.partId === 'eyes_predator_hawk'));
-    assert.ok(res.data.parts.some((p) => p.slot === 'arms' && p.partId === 'arms_razor_claws'));
-    assert.ok(res.data.progression.bonusStats.agility > 0);
-    assert.ok(res.data.progression.bonusStats.physique > 0);
-    assert.ok(res.data.progression.bonusStats.intellect > 0);
+    assert.ok(res.data.parts.some((p) => p.slot === 'eyes' && p.partId === 'eyes_primitive'));
+    assert.ok(res.data.parts.some((p) => p.slot === 'ears' && p.partId === 'ears_none'));
+    assert.ok(res.data.parts.some((p) => p.slot === 'arms' && p.partId === 'arms_broad_fins'));
+    assert.ok(res.data.parts.some((p) => p.slot === 'hands' && p.partId === 'hands_webbed_flippers'));
+    assert.ok(res.data.parts.some((p) => p.slot === 'legs' && p.partId === 'legs_webbed_hopper'));
+    assert.ok(res.data.parts.some((p) => p.slot === 'special' && p.partId === 'special_gills_frill'));
+    assert.ok(!res.data.parts.some((p) => p.slot === 'wings'));
+    assert.ok(res.data.progression.bonusStats.agility > 0 && res.data.progression.bonusStats.agility <= 2);
+    assert.ok(res.data.progression.bonusStats.physique > 0 && res.data.progression.bonusStats.physique <= 2);
+    assert.ok(res.data.progression.bonusStats.intellect > 0 && res.data.progression.bonusStats.intellect <= 2);
     // Coop & Stage 1 session preserved
     assert.equal(res.data.stage1Session?.room, 'KZ42');
     assert.equal(res.data.stage1Session?.isHost, true);
@@ -1310,18 +1322,35 @@ test('extractStage1HandoffFromUrl validates external URLs strictly and buildClea
   assert.equal(mqttHandoff.name, 'Кирилл');
 });
 
-test('parseSporeAnalogDna parses Stage 1 parts object { counts, organs } for internal organs and aquatic limbs', () => {
+test('parseSporeAnalogDna converts Stage 1 fish payload into honest Era 0 aquatic fish-amphibian with proportions, capped organs, and calibrated stats', () => {
   const stage1Fish = {
-    species: 'Жгутиковый Шипорез',
-    diet: 'omnivore',
-    primaryColor: '#0ea5e9',
+    species: 'Рифовая Щука',
+    diet: 'carnivore',
+    appearance: {
+      primaryColor: '#0ea5e9',
+      secondaryColor: '#f59e0b',
+      patternColor: '#fde047',
+      pattern: 'stripes',
+    },
+    traits: {
+      speed: 280,
+      health: 190,
+      attack: 36,
+      vision: 72,
+      size: 6,
+    },
     parts: {
-      counts: { flagellum: 2, spike: 1 },
+      lengthScale: 1.28,
+      widthScale: 0.86,
+      snoutStyle: 'long',
+      snoutScale: 1.16,
+      tailFinStyle: 'wide_fan',
+      counts: { fins: 3, tails: 2, arms: 2, legs: 1 },
       organs: [
-        { id: 'flagellum', type: 'flagellum' },
-        { id: 'spike', type: 'spike' },
+        { id: 'regen_gland', type: 'regen_gland' },
         { id: 'chloroplast', type: 'chloroplast' },
-        'bio_heart',
+        { id: 'bio_heart', type: 'bio_heart' },
+        'air_sac',
       ],
     },
   };
@@ -1329,15 +1358,92 @@ test('parseSporeAnalogDna parses Stage 1 parts object { counts, organs } for int
   const res = parseSporeAnalogDna(encoded);
   assert.equal(res.ok, true);
   if (res.ok) {
-    assert.ok(res.data.internalOrgans.includes('organ_chloroplast'), 'chloroplast in parts.organs must be extracted');
-    assert.ok(res.data.internalOrgans.includes('organ_bio_heart'), 'bio_heart in parts.organs must be extracted');
-    const tail = res.data.parts.find((p) => p.slot === 'tail');
-    assert.equal(tail?.partId, 'tail_fish_fan');
-    assert.ok((tail?.scale ?? 0) >= 1.15, `expected boosted fish tail scale >= 1.15, got ${tail?.scale}`);
-    const arms = res.data.parts.find((p) => p.slot === 'arms');
-    assert.equal(arms?.partId, 'arms_razor_claws');
-    const hands = res.data.parts.find((p) => p.slot === 'hands');
-    assert.equal(hands?.partId, 'hands_razor_claws');
+    assert.equal(res.data.posture, 'aquatic');
+    assert.equal(res.data.eraIndex, 0);
+    assert.equal(res.data.species, 'Рифовая Щука');
+    assert.equal(res.data.diet, 'carnivore');
+    assert.deepEqual(res.data.appearance, {
+      primaryColor: '#0ea5e9',
+      secondaryColor: '#f59e0b',
+      patternColor: '#fde047',
+      pattern: 'stripes',
+    });
+
+    const bySlot = new Map(res.data.parts.map((p) => [p.slot, p]));
+    assert.equal(bySlot.get('body')?.partId, 'body_slim_2');
+    assert.equal(bySlot.get('body')?.length, 1.28);
+    assert.equal(bySlot.get('body')?.width, 0.86);
+    assert.equal(bySlot.get('tail')?.partId, 'tail_fish_fan');
+    assert.ok((bySlot.get('tail')?.scale ?? 0) >= 1.05 && (bySlot.get('tail')?.scale ?? 0) <= 1.3);
+    assert.equal(bySlot.get('eyes')?.partId, 'eyes_stalk');
+    assert.equal(bySlot.get('ears')?.partId, 'ears_none');
+    assert.equal(bySlot.get('mouth')?.partId, 'mouth_carnivore_fangs');
+    assert.equal(bySlot.get('mouth')?.scale, 1.16);
+    assert.equal(bySlot.get('arms')?.partId, 'arms_clawed_fins');
+    assert.equal(bySlot.get('hands')?.partId, 'hands_webbed_flippers');
+    assert.equal(bySlot.get('legs')?.partId, 'legs_webbed_hopper');
+    assert.ok((bySlot.get('legs')?.scale ?? 0) >= 0.82 && (bySlot.get('legs')?.scale ?? 0) <= 0.94);
+    assert.equal(bySlot.get('special')?.partId, 'special_gills_frill');
+    assert.equal(bySlot.has('wings'), false);
+
+    // Forbidden high-era / non-fish parts must NEVER appear on Stage 1 fish import
+    const forbiddenIds = new Set([
+      'body_stout_4',
+      'tail_spiked_club',
+      'eyes_predator_hawk',
+      'arms_razor_claws',
+      'hands_razor_claws',
+      'legs_sprinter',
+      'special_shell_armor',
+      'special_brain_crest',
+    ]);
+    for (const p of res.data.parts) {
+      assert.equal(forbiddenIds.has(p.partId), false, `Forbidden Stage 1 part ${p.partId} appeared`);
+    }
+
+    // Max 2 equipped internal organs in Era 0, all 4 found Stage 1 organs unlocked
+    assert.equal(res.data.internalOrgans.length, 2);
+    assert.ok(res.data.unlockedOrgans?.includes('organ_regen_gland'));
+    assert.ok(res.data.unlockedOrgans?.includes('organ_chloroplast'));
+    assert.ok(res.data.unlockedOrgans?.includes('organ_bio_heart'));
+    assert.ok(res.data.unlockedOrgans?.includes('organ_air_sac'));
+
+    // Moderate calibrated Stage 1 stat bonuses (+1..+2 each)
+    assert.ok(res.data.progression.bonusStats.agility >= 1 && res.data.progression.bonusStats.agility <= 2);
+    assert.ok(res.data.progression.bonusStats.health >= 1 && res.data.progression.bonusStats.health <= 2);
+    assert.ok(res.data.progression.bonusStats.physique >= 1 && res.data.progression.bonusStats.physique <= 2);
+    assert.ok(res.data.progression.bonusStats.intellect >= 1 && res.data.progression.bonusStats.intellect <= 2);
+  }
+
+  // Test compact herbivore / low-vision / no-arms fish branch
+  const compactHerbFish = {
+    species: 'Карась-Травоед',
+    diet: 'herbivore',
+    traits: { vision: 20, speed: 120, health: 80, attack: 10, size: 2 },
+    parts: {
+      lengthScale: 0.95,
+      widthScale: 1.25,
+      snoutScale: 0.92,
+      counts: { fins: 1, arms: 0, tails: 1 },
+    },
+  };
+  const herbRes = parseSporeAnalogDna(encodeBase64UrlUtf8(JSON.stringify(compactHerbFish)));
+  assert.equal(herbRes.ok, true);
+  if (herbRes.ok) {
+    const bySlot = new Map(herbRes.data.parts.map((p) => [p.slot, p]));
+    assert.equal(bySlot.get('body')?.partId, 'body_amphibian_3');
+    assert.equal(bySlot.get('eyes')?.partId, 'eyes_primitive');
+    assert.equal(bySlot.get('mouth')?.partId, 'mouth_herbivore_beak');
+    assert.equal(bySlot.get('arms')?.partId, 'arms_broad_fins');
+    assert.equal(bySlot.get('hands')?.partId, 'hands_webbed_flippers');
+  }
+
+  // Test omnivore fish mouth -> mouth_amphibian_fish
+  const omniFish = { species: 'Мальок-Всеяд', diet: 'omnivore' };
+  const omniRes = parseSporeAnalogDna(encodeBase64UrlUtf8(JSON.stringify(omniFish)));
+  assert.equal(omniRes.ok, true);
+  if (omniRes.ok) {
+    assert.ok(omniRes.data.parts.some((p) => p.slot === 'mouth' && p.partId === 'mouth_amphibian_fish'));
   }
 });
 
@@ -1579,14 +1685,17 @@ test('DNA appearance reception preserves exact Stage-1 colors/pattern, handles l
   assert.equal(parsed.data.palette.patternColor, '#38f9ff');
   assert.equal(parsed.data.palette.pattern, 'biolum');
 
-  // All 4 Stage-1 internal organs auto-unlocked and auto-equipped!
+  // Era 0 equips max 2 Stage-1 internal organs, while all 4 found Stage-1 organs are unlocked!
   assert.deepEqual(parsed.data.internalOrgans.sort(), [
+    'organ_chloroplast',
+    'organ_regen_gland',
+  ]);
+  for (const oid of [
     'organ_air_sac',
     'organ_bio_heart',
     'organ_chloroplast',
     'organ_regen_gland',
-  ]);
-  for (const oid of parsed.data.internalOrgans) {
+  ] as const) {
     assert.ok(parsed.data.unlockedOrgans.includes(oid));
   }
   assert.ok(parsed.transferSummary?.traits.some((t) => t.includes('Железа регенерации')));
@@ -1878,11 +1987,11 @@ test('ally HP/XP rebalance makes Lv1 allies fragile, throttles over-leveling, sc
   const cmdInfHp = computeAllyMaxHp(1, 1, 'infantry', { isCommander: true, upgradeTier: 0 });
   const cmdTier3Hp = computeAllyMaxHp(1, 1, 'infantry', { isCommander: true, upgradeTier: 3 });
   assert.ok(regInfHp >= 55 && regInfHp <= 90, `Lv1 regular infantry HP should be modest, got ${regInfHp}`);
-  assert.ok(cmdInfHp > regInfHp * 1.2, 'Commander must have higher HP than regular ally');
+  assert.ok(cmdInfHp > regInfHp * 1.12, 'Commander must have higher HP than regular ally');
   assert.ok(cmdTier3Hp > cmdInfHp + 55, 'Upgrade Tier 3 must meaningfully increase HP');
 
   assert.ok(
-    computeAllyDamageBonusMult(1, 2, true) > computeAllyDamageBonusMult(1, 0, false) * 1.5
+    computeAllyDamageBonusMult(1, 2, true) > computeAllyDamageBonusMult(1, 0, false) * 1.4
   );
 
   assert.ok(computeAllyNextXp(1) >= 90);
@@ -2502,50 +2611,53 @@ test('every Era (0..5) and SubStage (0..1) upgrade always offers 5 achievable qu
   assert.equal(checkedSteps, 11);
 });
 
-test('warriors & City Guard scale progressively up to Lv 10 and immortal Commander up to Lv 20 with identical Lv 1 base HP', () => {
-  assert.equal(MAX_ALLY_LEVEL, 10);
-  assert.equal(MAX_COMMANDER_LEVEL, 20);
-  assert.equal(getAllyMaxLevel(false), 10);
-  assert.equal(getAllyMaxLevel(true), 20);
+test('warriors & City Guard scale with soft diminishing curve up to Lv 20 and immortal Commander up to Lv 30', () => {
+  assert.equal(MAX_ALLY_LEVEL, 20);
+  assert.equal(MAX_COMMANDER_LEVEL, 30);
+  assert.equal(getAllyMaxLevel(false), 20);
+  assert.equal(getAllyMaxLevel(true), 30);
 
-  // Starting Lv1 Era0 Tier0 HP stays identical to baseline
+  // Starting Lv1 Era0 Tier0 HP stays identical to baseline (Commander uses softer 1.16x mult)
   const infLv1 = computeAllyMaxHp(1, 0, 'infantry', { isCommander: false, upgradeTier: 0 });
   const guardLv1 = computeCityGuardMaxHp(1, 0);
   const cmdLv1 = computeAllyMaxHp(1, 0, 'infantry', { isCommander: true, upgradeTier: 0 });
   assert.equal(infLv1, 70);
   assert.equal(guardLv1, 92);
-  assert.equal(cmdLv1, 90);
+  assert.equal(cmdLv1, Math.round(70 * 1.16));
 
-  // Progressive per-level HP gain strictly increases so leveled warriors & guards survive battles
+  // Soft diminishing per-level HP gain: Lv 1-10 (+18/lvl) > Lv 11-20 (+13/lvl) > Lv 21-30 (+9/lvl)
   const infLv2 = computeAllyMaxHp(2, 0, 'infantry', { isCommander: false, upgradeTier: 0 });
-  const infLv5 = computeAllyMaxHp(5, 0, 'infantry', { isCommander: false, upgradeTier: 0 });
-  const infLv6 = computeAllyMaxHp(6, 0, 'infantry', { isCommander: false, upgradeTier: 0 });
   const infLv10 = computeAllyMaxHp(10, 0, 'infantry', { isCommander: false, upgradeTier: 0 });
-  assert.ok(infLv6 - infLv5 > infLv2 - infLv1, 'Per-level HP gain should increase progressively');
-  assert.ok(infLv10 >= 500, `Lv 10 warrior should be tanky (>= 500 HP), got ${infLv10}`);
+  const infLv11 = computeAllyMaxHp(11, 0, 'infantry', { isCommander: false, upgradeTier: 0 });
+  const infLv20 = computeAllyMaxHp(20, 0, 'infantry', { isCommander: false, upgradeTier: 0 });
+  assert.ok(infLv2 - infLv1 > infLv11 - infLv10, 'Lv 11+ HP gain per level should be softer than Lv 1-10');
+  assert.ok(infLv20 > infLv10 && infLv20 < 600, `Lv 20 infantry HP should be healthy without quadratic bloat, got ${infLv20}`);
 
-  // Regular warriors cap at Lv 10 (passing 15 clamps to 10)
+  // Regular warriors cap at Lv 20 (passing 25 clamps to 20)
   assert.equal(
-    computeAllyMaxHp(15, 0, 'infantry', { isCommander: false, upgradeTier: 0 }),
-    infLv10
+    computeAllyMaxHp(25, 0, 'infantry', { isCommander: false, upgradeTier: 0 }),
+    infLv20
   );
 
-  // City Guard scales strongly up to Lv 10
-  const guardLv10 = computeCityGuardMaxHp(10, 3);
-  assert.ok(guardLv10 >= 650, `Lv 10 City Guard should be strong (>= 650 HP), got ${guardLv10}`);
-  assert.equal(computeCityGuardMaxHp(14, 3), guardLv10);
+  // City Guard scales smoothly up to Lv 20
+  const guardLv20 = computeCityGuardMaxHp(20, 3);
+  assert.ok(guardLv20 >= 440 && guardLv20 <= 600, `Lv 20 City Guard HP should be solid without bloat, got ${guardLv20}`);
+  assert.equal(computeCityGuardMaxHp(25, 3), guardLv20);
 
-  // Immortal Commander scales all the way to Lv 20!
-  const cmdLv10 = computeAllyMaxHp(10, 2, 'infantry', { isCommander: true, upgradeTier: 3 });
+  // Immortal Commander scales all the way to Lv 30 with diminishing gains!
   const cmdLv20 = computeAllyMaxHp(20, 5, 'infantry', { isCommander: true, upgradeTier: 3 });
-  assert.ok(cmdLv20 > cmdLv10 * 2.4, `Lv 20 Commander (${cmdLv20}) should far surpass Lv 10 (${cmdLv10})`);
-  assert.equal(getSquadRankTitle(20), 'Бессмертный Капитан');
+  const cmdLv21 = computeAllyMaxHp(21, 5, 'infantry', { isCommander: true, upgradeTier: 3 });
+  const cmdLv30 = computeAllyMaxHp(30, 5, 'infantry', { isCommander: true, upgradeTier: 3 });
+  const cmdLv11 = computeAllyMaxHp(11, 5, 'infantry', { isCommander: true, upgradeTier: 3 });
+  const cmdLv10 = computeAllyMaxHp(10, 5, 'infantry', { isCommander: true, upgradeTier: 3 });
+  assert.ok(cmdLv30 > cmdLv20 && cmdLv21 - cmdLv20 < cmdLv11 - cmdLv10, 'Commander Lv 21-30 gain should be softer than Lv 11-20');
+  assert.equal(getSquadRankTitle(30), 'Бессмертный Полководец');
 
-  // Level upgrade costs stop at Lv 10 for regular/guard and Lv 20 for Commander
-  assert.ok(getAllyLevelUpgradeCost(9, false) !== null);
-  assert.equal(getAllyLevelUpgradeCost(10, false), null);
-  assert.ok(getAllyLevelUpgradeCost(19, true) !== null);
-  assert.equal(getAllyLevelUpgradeCost(20, true), null);
+  // Level upgrade costs stop at Lv 20 for regular/guard and Lv 30 for Commander
+  assert.ok(getAllyLevelUpgradeCost(19, false) !== null);
+  assert.equal(getAllyLevelUpgradeCost(20, false), null);
+  assert.ok(getAllyLevelUpgradeCost(29, true) !== null);
+  assert.equal(getAllyLevelUpgradeCost(30, true), null);
 });
 
 test('Commander-only Battering Ram costs 10 wood, crafts in 30s, toggles equip/drop on key 8, and deals 2x damage', () => {
@@ -3039,20 +3151,20 @@ test('3x base boss power and 10-minute world escalation (max 8 tiers, +20% stats
   assert.equal(t1.tier, 1);
   assert.equal(t1.statMult, 1.2);
   assert.equal(t1.rewardMult, 1.2);
-  assert.equal(t1.sizeMult, 1.08);
+  assert.equal(t1.sizeMult, 1.1);
 
   const t8 = computeWorldEscalation(600 * 8);
   assert.equal(t8.tier, 8);
   assert.equal(t8.statMult, 2.6);
   assert.equal(t8.rewardMult, 2.6);
-  assert.equal(t8.sizeMult, 1.64);
+  assert.equal(t8.sizeMult, 1.8);
   assert.equal(t8.nextUpgradeInSec, 0);
 
   // Beyond 80 minutes MUST stay capped at tier 8!
   const t20 = computeWorldEscalation(600 * 20);
   assert.equal(t20.tier, 8);
   assert.equal(t20.statMult, 2.6);
-  assert.equal(t20.sizeMult, 1.64);
+  assert.equal(t20.sizeMult, 1.8);
 
   // Applying escalation to a 50%-HP live boss preserves HP ratio and scales attack damage
   const boss = createInitialBossState(krakenDef);
@@ -3063,7 +3175,7 @@ test('3x base boss power and 10-minute world escalation (max 8 tiers, +20% stats
   assert.equal(boss.hp, Math.round(boss.maxHp * 0.5));
   assert.equal(boss.damageMult, 1.2);
   assert.equal(boss.rewardMult, 1.2);
-  assert.equal(boss.sizeMult, 1.08);
+  assert.equal(boss.sizeMult, 1.1);
 });
 
 test('5 inland MINI_LAKES are safely separated from all settlements, carve drinkable basins, and stock freshwater fish', () => {
@@ -5151,5 +5263,144 @@ test('Era 4-6 raids become progressively more active without being nonstop, and 
     `Expected Era 6 raid cooldown in 60..75s range, got ${updatedF0.raidCooldown}`
   );
 });
+
+test('Rebalance Part 1: all 13 Era 0-6 progression steps match exact resource and quest thresholds', () => {
+  const expectedResources: Array<{ era: EraIndex; sub: 0 | 1; wood: number; stone: number; ore: number }> = [
+    { era: 0, sub: 0, wood: 22, stone: 12, ore: 0 },
+    { era: 0, sub: 1, wood: 32, stone: 18, ore: 4 },
+    { era: 1, sub: 0, wood: 42, stone: 24, ore: 10 },
+    { era: 1, sub: 1, wood: 54, stone: 30, ore: 16 },
+    { era: 2, sub: 0, wood: 64, stone: 36, ore: 24 },
+    { era: 2, sub: 1, wood: 76, stone: 44, ore: 34 },
+    { era: 3, sub: 0, wood: 90, stone: 52, ore: 44 },
+    { era: 3, sub: 1, wood: 105, stone: 60, ore: 60 },
+    { era: 4, sub: 0, wood: 125, stone: 72, ore: 76 },
+    { era: 4, sub: 1, wood: 150, stone: 86, ore: 98 },
+    { era: 5, sub: 0, wood: 185, stone: 104, ore: 124 },
+    { era: 5, sub: 1, wood: 200, stone: 118, ore: 140 },
+    { era: 6, sub: 0, wood: 235, stone: 140, ore: 165 },
+  ];
+
+  for (const step of expectedResources) {
+    const check = canAdvanceEra(step.era, 1, 1, { wood: 0, stone: 0, ore: 0 }, 0, {
+      subStage: step.sub,
+      squadCount: 0,
+      physique: 1,
+      leadership: 1,
+      agility: 1,
+    });
+    assert.deepEqual(check.requiredResources, { wood: step.wood, stone: step.stone, ore: step.ore });
+    assert.equal(check.requiredPathsCount, 3);
+    assert.equal(check.pathOptions.length, 5);
+  }
+});
+
+test('Rebalance Part 1: all 6 CoreStats grant late-game derived bonuses and feed squad/combat/XP formulas', () => {
+  const base = createPresetSave('amphibian');
+  const lowStats = computeCreatureStats(base.parts, base.diet, {
+    physique: 0,
+    agility: 0,
+    stamina: 0,
+    health: 0,
+    intellect: 0,
+    leadership: 0,
+  });
+  const highStats = computeCreatureStats(base.parts, base.diet, {
+    physique: 20,
+    agility: 30,
+    stamina: 15,
+    health: 20,
+    intellect: 25,
+    leadership: 25,
+  });
+
+  // Leadership -> squadXpMult (+5% per point above 4) & squadHpMult (+1.8% up to +45%)
+  assert.ok(highStats.derived.squadXpMult > lowStats.derived.squadXpMult + 1.0);
+  assert.ok(highStats.derived.squadHpMult > lowStats.derived.squadHpMult);
+  assert.ok(highStats.derived.squadHpMult <= 1.45);
+
+  // Intellect -> heroXpMult (+2% per point above 6, capped at +50%)
+  assert.ok(highStats.derived.heroXpMult > lowStats.derived.heroXpMult);
+  assert.ok(highStats.derived.heroXpMult <= 1.5);
+
+  // Agility -> critChance (+0.6% per point above 10, capped at 25%) and x1.5 melee crit
+  assert.ok(highStats.derived.critChance > lowStats.derived.critChance);
+  assert.ok(highStats.derived.critChance <= 0.25);
+  const skills = base.skills;
+  const agiCrit = computeMeleeComboHit({
+    comboStep: 1,
+    derived: highStats.derived,
+    skills,
+    targetArmor: 0,
+    rngValue: 0.01,
+  });
+  const nonCrit = computeMeleeComboHit({
+    comboStep: 1,
+    derived: highStats.derived,
+    skills,
+    targetArmor: 0,
+    rngValue: 0.9,
+  });
+  assert.equal(agiCrit.isCrit, true);
+  assert.ok(agiCrit.damage >= Math.round(nonCrit.damage * 1.45), 'Agility crit should deal ~1.5x damage');
+
+  // Physique -> bonus armor; Health -> foodBenefitMult
+  assert.ok(highStats.derived.armor >= lowStats.derived.armor + 6, 'High physique should add armor');
+  assert.ok(highStats.derived.foodBenefitMult > lowStats.derived.foodBenefitMult + 0.2, 'High health should improve food efficiency');
+
+  // Leadership multipliers wire into ally XP, ally HP, and City Guard HP
+  assert.ok(
+    computeEffectiveAllyXpGain(20, 1, 1, false, highStats.derived.squadXpMult) >
+      computeEffectiveAllyXpGain(20, 1, 1, false, 1)
+  );
+  assert.ok(
+    computeAllyMaxHp(10, 2, 'infantry', { leadershipHpMult: highStats.derived.squadHpMult }) >
+      computeAllyMaxHp(10, 2, 'infantry', { leadershipHpMult: 1 })
+  );
+  assert.ok(
+    computeCityGuardMaxHp(10, 2, highStats.derived.squadHpMult) >
+      computeCityGuardMaxHp(10, 2, 1)
+  );
+});
+
+test('Rebalance Part 1: soft effective gained levels and save compatibility for Lv 20 allies / Lv 30 Commander / Lv 20 guard', () => {
+  assert.equal(computeSoftEffectiveGainedLevels(9), 9);
+  assert.ok(Math.abs(computeSoftEffectiveGainedLevels(19) - 14.5) < 0.001);
+  assert.ok(Math.abs(computeSoftEffectiveGainedLevels(29) - 18.0) < 0.001);
+
+  const save = createPresetSave('amphibian');
+  save.cityGuardLevel = 20;
+  save.squad.members = [
+    {
+      id: 'cmd_30',
+      name: 'Полководец',
+      role: 'infantry',
+      recruited: true,
+      isCommander: true,
+      level: 30,
+      xp: 0,
+      nextXp: 1200,
+      hp: 800,
+      maxHp: 800,
+    },
+    {
+      id: 'ally_20',
+      name: 'Боец',
+      role: 'archer',
+      recruited: true,
+      level: 20,
+      xp: 0,
+      nextXp: 800,
+      hp: 400,
+      maxHp: 400,
+    },
+  ];
+  const parsed = parseSporeAnalogDna(JSON.stringify(save));
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.data?.cityGuardLevel, 20);
+  assert.equal(parsed.data?.squad.members[0].level, 30);
+  assert.equal(parsed.data?.squad.members[1].level, 20);
+});
+
 
 

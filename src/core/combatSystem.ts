@@ -109,8 +109,10 @@ export function computeMeleeComboHit(opts: {
   const armorMitigation = 100 / (100 + Math.max(0, effectiveArmor * 3.8));
 
   const roll = opts.rngValue ?? Math.random();
-  const isCrit = opts.comboStep === 3 || roll < 0.1;
-  const critMult = isCrit ? 1.2 : 1.0;
+  const agilityCritChance = Math.max(0, Math.min(0.25, opts.derived.critChance ?? 0));
+  const isAgilityCrit = agilityCritChance > 0 && roll < agilityCritChance;
+  const isCrit = isAgilityCrit || opts.comboStep === 3 || roll < 0.1;
+  const critMult = isAgilityCrit ? 1.5 : isCrit ? 1.2 : 1.0;
 
   const damage = Math.max(2, Math.round(rawBase * armorMitigation * critMult));
   const appliesBleed = opts.derived.bleedChance > 0 && roll < opts.derived.bleedChance;

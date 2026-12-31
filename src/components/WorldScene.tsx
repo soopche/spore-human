@@ -100,6 +100,7 @@ import {
   FORMATION_LABELS,
   FactionCampState,
   FactionId,
+  MAX_ALLY_LEVEL,
   NEUTRAL_TRADE_OFFERS,
   PlayableSettlementId,
   SQUAD_CLASS_LABELS,
@@ -328,6 +329,8 @@ interface WorldSceneProps {
     selectedSquadIds?: string[],
     liveDnaPoints?: number
   ) => void;
+  initialToast?: string | null;
+  onConsumeInitialToast?: () => void;
 }
 
 interface WildActor {
@@ -525,6 +528,7 @@ interface Projectile {
   active: boolean;
   appliesPoison?: boolean;
   appliesStun?: boolean;
+  isCrit?: boolean;
 }
 
 interface FloatingDmgRuntime {
@@ -622,8 +626,14 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
   onLeaveCoop,
   homeVisitMission = null,
   onReturnFromHomeVisit,
+  initialToast = null,
+  onConsumeInitialToast,
 }) => {
   const isHomeVisit = Boolean(homeVisitMission);
+  const initialToastRef = useRef<string | null>(initialToast);
+  initialToastRef.current = initialToast;
+  const onConsumeInitialToastRef = useRef(onConsumeInitialToast);
+  onConsumeInitialToastRef.current = onConsumeInitialToast;
   const mountRef = useRef<HTMLDivElement | null>(null);
   const launchSpaceRef = useRef<() => void>(() => {});
   const returnFromHomeVisitRef = useRef<() => void>(() => {});
@@ -807,7 +817,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
     nearFactionId: null,
     lookedTarget: null,
     contextHint: null,
-    toast: null,
+    toast: initialToast ?? null,
     squadCommand: save.squad.command,
     gatherFocus: 'all',
     gatherMenuOpen: false,
@@ -823,8 +833,8 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
     ),
     hasCityGuard: computeEraSquadProgression(save.eraIndex, save.eraSubStage ?? 0, metrics.core.leadership).hasCityGuard,
     cityGuardLevel: save.cityGuardLevel ?? 1,
-    cityGuardHp: computeCityGuardMaxHp(save.cityGuardLevel ?? 1, save.eraIndex),
-    cityGuardMaxHp: computeCityGuardMaxHp(save.cityGuardLevel ?? 1, save.eraIndex),
+    cityGuardHp: computeCityGuardMaxHp(save.cityGuardLevel ?? 1, save.eraIndex, metrics.derived.squadHpMult),
+    cityGuardMaxHp: computeCityGuardMaxHp(save.cityGuardLevel ?? 1, save.eraIndex, metrics.derived.squadHpMult),
     squadUnlockHint: computeEraSquadProgression(save.eraIndex, save.eraSubStage ?? 0, metrics.core.leadership).nextUnlockHint,
     recruitableNearby: false,
     recruitQueue: [],
@@ -1167,10 +1177,18 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       cursorFree: false,
       killsCount: 0,
       gatheredCount: 0,
-      worldEscalationSec: 0,
+      worldEscalationSec: (() => {
+        try {
+          const raw = window.sessionStorage.getItem('evo_shore_world_escalation_sec_v1');
+          const n = raw ? Number(raw) : 0;
+          return Number.isFinite(n) && n > 0 ? n : 0;
+        } catch {
+          return 0;
+        }
+      })(),
       worldEscalationTier: 0,
-      toast: null as string | null,
-      toastTimer: 0,
+      toast: initialToastRef.current ?? null,
+      toastTimer: initialToastRef.current ? 6.5 : 0,
       sleepTimer: 0,
       coopResting: false,
       hitstop: 0,
@@ -1184,6 +1202,8 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       playerStunImmunityTimer: 0,
       respawn: createInactiveRespawnState() as PlayerRespawnState,
     };
+
+    let initialToastPendingConsume = Boolean(initialToastRef.current);
 
     let activeVehicleRig: VehicleRig | null = null;
     let vehicleRamCd = 0;
@@ -1271,8 +1291,8 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         maxSquadSize: sqProg.maxSquadSize,
         hasCityGuard: sqProg.hasCityGuard,
         cityGuardLevel,
-        cityGuardHp: Math.round(cityGuardActor?.hp ?? computeCityGuardMaxHp(cityGuardLevel, state.eraIndex)),
-        cityGuardMaxHp: cityGuardActor?.maxHp ?? computeCityGuardMaxHp(cityGuardLevel, state.eraIndex),
+        cityGuardHp: Math.round(cityGuardActor?.hp ?? computeCityGuardMaxHp(cityGuardLevel, state.eraIndex, metricsRef.current.derived.squadHpMult)),
+        cityGuardMaxHp: cityGuardActor?.maxHp ?? computeCityGuardMaxHp(cityGuardLevel, state.eraIndex, metricsRef.current.derived.squadHpMult),
         squadUnlockHint: sqProg.nextUnlockHint,
         recruitQueue: state.recruitQueue.map((q) => ({ ...q })),
         hasBatteringRam: state.batteringRam.crafted,
@@ -2041,6 +2061,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         isCommander: Boolean(m.isCommander),
         upgradeTier,
         isMercenary: Boolean(originFac),
+        leadershipHpMult: metricsRef.current.derived.squadHpMult,
       });
       const reviveTimer = m.isCommander && (m.reviveTimer ?? 0) > 0 ? m.reviveTimer ?? 0 : 0;
       const actor: AllyActor = {
@@ -2084,9 +2105,9 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
 
     let simElapsedSec = 0;
     let playerCityDefenseLastTrigger = -999;
-    let cityGuardLevel = Math.max(1, Math.min(10, Math.floor(saveRef.current.cityGuardLevel ?? 1)));
+    let cityGuardLevel = Math.max(1, Math.min(MAX_ALLY_LEVEL, Math.floor(saveRef.current.cityGuardLevel ?? 1)));
 
-    // Autonomous City Guard («Страж города») — unlocks at Era 0★ (first progression) and scales up to Lv 10!
+    // Autonomous City Guard («Страж города») — unlocks at Era 0★ (first progression) and scales up to Lv 20!
     let cityGuardActor: {
       rig: CreatureRig;
       pos: THREE.Vector3;
@@ -2116,7 +2137,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         return;
       }
       if (cityGuardActor && cityGuardActor.eraBuilt === state.eraIndex) {
-        const nextMax = computeCityGuardMaxHp(cityGuardLevel, state.eraIndex);
+        const nextMax = computeCityGuardMaxHp(cityGuardLevel, state.eraIndex, metricsRef.current.derived.squadHpMult);
         cityGuardActor.level = cityGuardLevel;
         if (cityGuardActor.maxHp !== nextMax) {
           const ratio = cityGuardActor.maxHp > 0 ? cityGuardActor.hp / cityGuardActor.maxHp : 1;
@@ -2151,13 +2172,13 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       const guardTier = getAllyVisualTier(cityGuardLevel, 0);
       const badge = buildRankVisualsMesh(Math.max(1, guardTier) as 0 | 1 | 2 | 3, false, '#38bdf8');
       if (badge) guardRig.root.add(badge);
-      guardRig.root.scale.setScalar(1.02 + Math.min(0.18, (cityGuardLevel - 1) * 0.02));
+      guardRig.root.scale.setScalar(1.02 + Math.min(0.28, (cityGuardLevel - 1) * 0.015));
       const gx = homeCampPos.x - 4.2;
       const gz = homeCampPos.z + 2.4;
       const gPos = new THREE.Vector3(gx, groundHeightAt(gx, gz), gz);
       guardRig.root.position.copy(gPos);
       scene.add(guardRig.root);
-      const maxHp = computeCityGuardMaxHp(cityGuardLevel, state.eraIndex);
+      const maxHp = computeCityGuardMaxHp(cityGuardLevel, state.eraIndex, metricsRef.current.derived.squadHpMult);
       cityGuardActor = {
         rig: guardRig,
         pos: gPos,
@@ -2340,6 +2361,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         isCommander: Boolean(a.isCommander),
         upgradeTier: a.upgradeTier,
         isMercenary: Boolean(originFac),
+        leadershipHpMult: metricsRef.current.derived.squadHpMult,
       });
       if (a.reviveTimer <= 0) {
         a.hp = Math.min(a.maxHp, Math.max(a.hp, Math.round(a.maxHp * 0.75)));
@@ -2801,8 +2823,8 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
                     : sp.scale >= 1.3
                       ? 'Крупный'
                       : 'Средний';
-      const scaledHp = Math.round(sp.hp * 1.35);
-      // Wild & neutral fauna hit noticeably harder so survival, dodging, and eating food to heal matter!
+      const scaledHp = Math.round(sp.hp * 2.02);
+      // Wild & neutral fauna have +50% tougher base HP and hit noticeably harder so survival, dodging, and eating food to heal matter!
       const scaledDmg = Math.max(7, Math.round(sp.dmg * 1.05));
 
       return {
@@ -2884,8 +2906,12 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       scene.add(activeWorldEventRig.root);
 
       const eraMult = 1 + state.eraIndex * 0.28;
+      const curEsc = computeWorldEscalation(state.worldEscalationSec);
       if (ev.kind === 'alpha_hunt') {
         const alphaStats = computeAlphaBeastStats(state.eraIndex);
+        const alphaEscScale = Number((alphaStats.baseScale * curEsc.sizeMult).toFixed(3));
+        const alphaEscHp = Math.round(alphaStats.maxHp * curEsc.statMult);
+        const alphaEscDmg = Math.round(alphaStats.damage * curEsc.statMult);
         const built = buildWildCreatureMesh('predator', {
           primary: '#b45309',
           secondary: '#fef08a',
@@ -2895,17 +2921,17 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         const gy = Math.max(0.3, groundHeightAt(ev.x, ev.z));
         const alphaPos = new THREE.Vector3(ev.x, gy, ev.z);
         built.root.position.copy(alphaPos);
-        built.root.scale.setScalar(alphaStats.baseScale);
+        built.root.scale.setScalar(alphaEscScale);
         scene.add(built.root);
         wildActors.push({
           id: `${ev.id}_alpha`,
           archetype: 'predator',
           name: 'Грозный Альфа-Зверь',
           sizeTag: 'Свирепый Альфа-Хищник',
-          baseScale: alphaStats.baseScale,
+          baseScale: alphaEscScale,
           origScale: alphaStats.baseScale,
           speedMult: alphaStats.speedMult,
-          attackDmg: alphaStats.damage,
+          attackDmg: alphaEscDmg,
           origAttackDmg: alphaStats.damage,
           root: built.root,
           bodyMat: built.bodyMat,
@@ -2913,15 +2939,15 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           pos: alphaPos,
           vel: new THREE.Vector3(),
           yaw: 0,
-          hp: alphaStats.maxHp,
-          maxHp: alphaStats.maxHp,
+          hp: alphaEscHp,
+          maxHp: alphaEscHp,
           origMaxHp: alphaStats.maxHp,
           armor: alphaStats.armor,
-          dnaReward: 65,
+          dnaReward: Math.round(65 * curEsc.rewardMult),
           origDnaReward: 65,
-          xpReward: 95,
+          xpReward: Math.round(95 * curEsc.rewardMult),
           origXpReward: 95,
-          escalationTier: state.worldEscalationTier,
+          escalationTier: curEsc.tier,
           isAquatic: false,
           isFlying: false,
           flightAltitude: 0,
@@ -2959,21 +2985,24 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           });
           const escPos = new THREE.Vector3(ex, ey, ez);
           const escScale = 1.32;
+          const escScaledSize = Number((escScale * curEsc.sizeMult).toFixed(3));
           escBuilt.root.position.copy(escPos);
-          escBuilt.root.scale.setScalar(escScale);
+          escBuilt.root.scale.setScalar(escScaledSize);
           scene.add(escBuilt.root);
-          const escHp = Math.round(alphaStats.maxHp * 0.28);
-          const escDmg = Math.round(alphaStats.damage * 0.58);
+          const escOrigHp = Math.round(alphaStats.maxHp * 0.28);
+          const escOrigDmg = Math.round(alphaStats.damage * 0.58);
+          const escHp = Math.round(escOrigHp * curEsc.statMult);
+          const escDmg = Math.round(escOrigDmg * curEsc.statMult);
           wildActors.push({
             id: `${ev.id}_pack_${ei}`,
             archetype: 'predator',
             name: 'Вожак стаи Альфы',
             sizeTag: 'Стая Альфы',
-            baseScale: escScale,
+            baseScale: escScaledSize,
             origScale: escScale,
             speedMult: 1.08,
             attackDmg: escDmg,
-            origAttackDmg: escDmg,
+            origAttackDmg: escOrigDmg,
             root: escBuilt.root,
             bodyMat: escBuilt.bodyMat,
             limbs: escBuilt.limbs,
@@ -2982,13 +3011,13 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
             yaw: ang,
             hp: escHp,
             maxHp: escHp,
-            origMaxHp: escHp,
+            origMaxHp: escOrigHp,
             armor: Math.round(alphaStats.armor * 0.6),
-            dnaReward: 26,
+            dnaReward: Math.round(26 * curEsc.rewardMult),
             origDnaReward: 26,
-            xpReward: 40,
+            xpReward: Math.round(40 * curEsc.rewardMult),
             origXpReward: 40,
-            escalationTier: state.worldEscalationTier,
+            escalationTier: curEsc.tier,
             isAquatic: false,
             isFlying: false,
             flightAltitude: 0,
@@ -3028,21 +3057,24 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           });
           const gPos = new THREE.Vector3(gx, gy, gz);
           const gScale = ev.kind === 'golden_caravan' ? 1.2 : 1.12;
+          const gScaledSize = Number((gScale * curEsc.sizeMult).toFixed(3));
           built.root.position.copy(gPos);
-          built.root.scale.setScalar(gScale);
+          built.root.scale.setScalar(gScaledSize);
           scene.add(built.root);
-          const gHp = Math.round((ev.kind === 'golden_caravan' ? 165 : 130) * eraMult);
-          const gDmg = Math.round((ev.kind === 'golden_caravan' ? 16 : 13) * (1 + state.eraIndex * 0.16));
+          const gOrigHp = Math.round((ev.kind === 'golden_caravan' ? 165 : 130) * eraMult);
+          const gOrigDmg = Math.round((ev.kind === 'golden_caravan' ? 16 : 13) * (1 + state.eraIndex * 0.16));
+          const gHp = Math.round(gOrigHp * curEsc.statMult);
+          const gDmg = Math.round(gOrigDmg * curEsc.statMult);
           wildActors.push({
             id: `${ev.id}_guard_${gi}`,
             archetype: arch,
             name: ev.kind === 'golden_caravan' ? 'Охранник каравана' : 'Страж события',
             sizeTag: 'Страж события',
-            baseScale: gScale,
+            baseScale: gScaledSize,
             origScale: gScale,
             speedMult: ev.kind === 'golden_caravan' ? 1.04 : 0.94,
             attackDmg: gDmg,
-            origAttackDmg: gDmg,
+            origAttackDmg: gOrigDmg,
             root: built.root,
             bodyMat: built.bodyMat,
             limbs: built.limbs,
@@ -3051,13 +3083,13 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
             yaw: ang,
             hp: gHp,
             maxHp: gHp,
-            origMaxHp: gHp,
+            origMaxHp: gOrigHp,
             armor: 5 + state.eraIndex * 2,
-            dnaReward: 24,
+            dnaReward: Math.round(24 * curEsc.rewardMult),
             origDnaReward: 24,
-            xpReward: 34,
+            xpReward: Math.round(34 * curEsc.rewardMult),
             origXpReward: 34,
-            escalationTier: state.worldEscalationTier,
+            escalationTier: curEsc.tier,
             isAquatic: false,
             isFlying: false,
             flightAltitude: 0,
@@ -3173,7 +3205,8 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
     };
 
     const grantPlayerXp = (amount: number) => {
-      const res = awardPlayerXp(progressionRef.current, amount);
+      const scaledAmount = Math.max(1, Math.round(amount * (metricsRef.current.derived.heroXpMult ?? 1)));
+      const res = awardPlayerXp(progressionRef.current, scaledAmount);
       progressionRef.current = res.updated;
       setProgressionState(res.updated);
       if (res.leveledUp) {
@@ -3193,7 +3226,8 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         amount,
         ally.level,
         progressionRef.current.level,
-        Boolean(ally.isCommander)
+        Boolean(ally.isCommander),
+        metricsRef.current.derived.squadXpMult
       );
       ally.xp += effGain;
       let leveled = false;
@@ -3206,6 +3240,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           isCommander: Boolean(ally.isCommander),
           upgradeTier: ally.upgradeTier,
           isMercenary: Boolean(ally.originFactionId),
+          leadershipHpMult: metricsRef.current.derived.squadHpMult,
         });
         ally.hp = ally.maxHp;
         leveled = true;
@@ -3225,7 +3260,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       for (let i = allies.length - 1; i >= 0; i--) {
         const ally = allies[i];
         if (ally.vassalFactionId !== factionId) continue;
-        const earnedLevel = Math.max(1, Math.min(10, ally.level));
+        const earnedLevel = Math.max(1, Math.min(MAX_ALLY_LEVEL, ally.level));
         scene.remove(ally.rig.root);
         ally.rig.dispose();
         allies.splice(i, 1);
@@ -3450,6 +3485,11 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
     };
 
     const buildCurrentSave = (): CreatureSaveData => {
+      try {
+        window.sessionStorage.setItem('evo_shore_world_escalation_sec_v1', String(Math.round(state.worldEscalationSec)));
+      } catch {
+        // ignore storage errors
+      }
       const m = metricsRef.current;
       const liveDna = Math.max(0, Math.round(state.dnaPoints));
       liveDnaRef.current = liveDna;
@@ -3557,6 +3597,11 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       showNotice: boolean
     ) => {
       state.worldEscalationTier = esc.tier;
+      try {
+        window.sessionStorage.setItem('evo_shore_world_escalation_sec_v1', String(Math.round(state.worldEscalationSec)));
+      } catch {
+        // ignore storage errors
+      }
       for (const w of wildActors) {
         const hpFrac = w.maxHp > 0 ? w.hp / w.maxHp : 1;
         w.escalationTier = esc.tier;
@@ -3582,6 +3627,13 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         syncHudQuick();
       }
     };
+
+    if (state.worldEscalationSec > 0) {
+      const initEsc = computeWorldEscalation(state.worldEscalationSec);
+      if (initEsc.tier > 0) {
+        applyWorldEscalationToEntities(initEsc, false);
+      }
+    }
 
     const applyEraUpgrade = (newEra: EraIndex, toastText: string, subStage: EraSubStage = 0) => {
       state.eraIndex = newEra;
@@ -5204,7 +5256,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       owner: 'player' | 'ally' | 'enemy' | 'remote_ally',
       eraIdx: EraIndex,
       gravity = getProjectileGravityForWeapon(undefined, eraIdx),
-      extra?: { appliesPoison?: boolean; appliesStun?: boolean; customColor?: string }
+      extra?: { appliesPoison?: boolean; appliesStun?: boolean; customColor?: string; isCrit?: boolean }
     ) => {
       const proj = projectiles.find((p) => !p.active);
       if (!proj) return;
@@ -5215,6 +5267,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       proj.gravity = Math.max(0, gravity);
       proj.appliesPoison = Boolean(extra?.appliesPoison);
       proj.appliesStun = Boolean(extra?.appliesStun);
+      proj.isCrit = Boolean(extra?.isCrit);
       proj.pos.copy(origin);
       proj.vel.copy(velocity);
       proj.mesh.position.copy(origin);
@@ -6253,14 +6306,17 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       state.needs.stamina = Math.max(0, state.needs.stamina - weapon.staminaCost);
       soundEngine.play('throw');
 
-      const dmg = computeCombatDamage('ranged', metricsRef.current.derived, state.skills);
+      const baseRangedDmg = computeCombatDamage('ranged', metricsRef.current.derived, state.skills);
+      const isRangedCrit = Math.random() < (metricsRef.current.derived.critChance ?? 0);
+      const dmg = isRangedCrit ? Math.round(baseRangedDmg * 1.5) : baseRangedDmg;
       fireProjectile(
         shoulderOrigin,
         new THREE.Vector3(launchVel.x, launchVel.y, launchVel.z),
         dmg,
         'player',
         state.eraIndex,
-        projGravity
+        projGravity,
+        { isCrit: isRangedCrit }
       );
       if (activeMqtt) {
         activeMqtt.publishEvent({
@@ -6999,6 +7055,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           isCommander: Boolean(ally.isCommander),
           upgradeTier: ally.upgradeTier,
           isMercenary: Boolean(ally.originFactionId),
+          leadershipHpMult: metricsRef.current.derived.squadHpMult,
         });
         if (ally.reviveTimer <= 0) ally.hp = ally.maxHp;
         if (getAllyVisualTier(ally.level, ally.upgradeTier) > prevVisualTier) {
@@ -7019,7 +7076,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         }
         const cost = getAllyLevelUpgradeCost(cityGuardLevel, false);
         if (!cost) {
-          showToast('Страж города уже достиг максимального уровня (10/10)!');
+          showToast(`Страж города уже достиг максимального уровня (${MAX_ALLY_LEVEL}/${MAX_ALLY_LEVEL})!`);
           return;
         }
         if (
@@ -7038,19 +7095,19 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         state.campResources.wood -= cost.wood;
         state.campResources.stone -= cost.stone;
         state.campResources.ore -= cost.ore;
-        cityGuardLevel = Math.min(10, cityGuardLevel + 1);
-        const newMaxHp = computeCityGuardMaxHp(cityGuardLevel, state.eraIndex);
+        cityGuardLevel = Math.min(MAX_ALLY_LEVEL, cityGuardLevel + 1);
+        const newMaxHp = computeCityGuardMaxHp(cityGuardLevel, state.eraIndex, metricsRef.current.derived.squadHpMult);
         if (cityGuardActor) {
           cityGuardActor.level = cityGuardLevel;
           cityGuardActor.xp = 0;
           cityGuardActor.nextXp = computeAllyNextXp(cityGuardLevel);
           cityGuardActor.maxHp = newMaxHp;
           if (cityGuardActor.alive) cityGuardActor.hp = newMaxHp;
-          cityGuardActor.rig.root.scale.setScalar(1.02 + Math.min(0.18, (cityGuardLevel - 1) * 0.02));
+          cityGuardActor.rig.root.scale.setScalar(1.02 + Math.min(0.28, (cityGuardLevel - 1) * 0.015));
           spawnParticles(cityGuardActor.pos, 20, '#38bdf8', 5.0, 1.2);
         }
         soundEngine.play('horn');
-        showToast(`Страж города: Ур.${cityGuardLevel}/10 (HP ${newMaxHp})!`, 3.4);
+        showToast(`Страж города: Ур.${cityGuardLevel}/${MAX_ALLY_LEVEL} (HP ${newMaxHp})!`, 3.4);
         syncHudQuick();
       },
       setCommanderColor: (hex) => {
@@ -7329,6 +7386,31 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         const next = spendStatPoint(progressionRef.current, stat);
         progressionRef.current = next;
         setProgressionState(next);
+        if (stat === 'leadership') {
+          const nextMetrics = computeCreatureStats(
+            saveRef.current.parts,
+            saveRef.current.diet,
+            next.bonusStats,
+            saveRef.current.posture ?? 'aquatic',
+            saveRef.current.internalOrgans ?? []
+          );
+          metricsRef.current = nextMetrics;
+          const nextSqHpMult = nextMetrics.derived.squadHpMult;
+          for (const a of allies) {
+            const hpRatio = a.maxHp > 0 ? a.hp / a.maxHp : 1;
+            a.maxHp = computeAllyMaxHp(a.level, state.eraIndex, a.role, {
+              isCommander: Boolean(a.isCommander),
+              upgradeTier: a.upgradeTier,
+              isMercenary: Boolean(a.originFactionId),
+              leadershipHpMult: nextSqHpMult,
+            });
+            if (a.reviveTimer <= 0) {
+              a.hp = Math.min(a.maxHp, Math.max(1, Math.round(a.maxHp * hpRatio)));
+            }
+          }
+          syncCityGuard();
+          syncHudQuick();
+        }
         soundEngine.play('dna');
         showToast('Характеристика повышена!');
       },
@@ -7504,11 +7586,11 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           (w) => w.factionId === fac.id && w.alive && !w.isRaider && !w.isVassalHelper && !w.isCommander
         );
         let borrowedRole: SquadClass = fac.weaponStyle === 'forest_bow' ? 'archer' : fac.weaponStyle === 'heavy_axe' ? 'guardian' : 'infantry';
-        let borrowedLvl = Math.max(1, Math.min(10, (fac.returnedVeteranLevels?.pop() ?? Math.max(1, fac.eraIndex + 1))));
+        let borrowedLvl = Math.max(1, Math.min(MAX_ALLY_LEVEL, (fac.returnedVeteranLevels?.pop() ?? Math.max(1, fac.eraIndex + 1))));
         if (idleIdx >= 0) {
           const w = factionWarriors[idleIdx];
           borrowedRole = w.role;
-          if ((w.level ?? 1) > borrowedLvl) borrowedLvl = Math.min(10, w.level ?? 1);
+          if ((w.level ?? 1) > borrowedLvl) borrowedLvl = Math.min(MAX_ALLY_LEVEL, w.level ?? 1);
           scene.remove(w.rig.root);
           w.rig.dispose();
           factionWarriors.splice(idleIdx, 1);
@@ -7516,6 +7598,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         const levyHp = computeAllyMaxHp(borrowedLvl, state.eraIndex, borrowedRole, {
           isMercenary: true,
           upgradeTier: getAllyVisualTier(borrowedLvl, 0),
+          leadershipHpMult: metricsRef.current.derived.squadHpMult,
         });
         const levyActor = buildAllyActor(
           {
@@ -7737,7 +7820,8 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       devAdvanceEscalation: () => {
         state.worldEscalationSec += 600;
         const esc = computeWorldEscalation(state.worldEscalationSec);
-        showToast(`Dev: +10 мин! Уровень усиления фауны и боссов: ${esc.tier}/8 (+${esc.tier * 20}%)`, 3.6);
+        applyWorldEscalationToEntities(esc, false);
+        showToast(`Dev: +10 мин! Уровень усиления фауны и боссов: ${esc.tier}/8 (+${esc.tier * 20}%, размер ×${esc.sizeMult.toFixed(1)})`, 3.6);
         syncHudQuick();
       },
       openPendingConquest: (factionId) => {
@@ -8244,7 +8328,13 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
 
       if (state.toastTimer > 0) {
         state.toastTimer -= dt;
-        if (state.toastTimer <= 0) state.toast = null;
+        if (state.toastTimer <= 0) {
+          state.toast = null;
+          if (initialToastPendingConsume) {
+            initialToastPendingConsume = false;
+            onConsumeInitialToastRef.current?.();
+          }
+        }
       }
       state.hitmarkerTimer = Math.max(0, state.hitmarkerTimer - dt);
       state.trauma = Math.max(0, state.trauma - dt * 1.9);
@@ -8334,6 +8424,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
               upgradeTier: 0,
               isMercenary: Boolean(doneItem.originFactionId),
               hpBonusMult: doneItem.mercHpBonusMult,
+              leadershipHpMult: metricsRef.current.derived.squadHpMult,
             });
             const newActor = buildAllyActor(
               {
@@ -9695,7 +9786,9 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
               })
             ) {
               _v1.copy(p.vel).setY(0).normalize();
-              damageWild(w, p.damage, _v1, 5.5, p.owner === 'player' ? 'ranged' : 'ally');
+              damageWild(w, p.damage, _v1, 5.5, p.owner === 'player' ? 'ranged' : 'ally', {
+                isCrit: p.owner === 'player' && Boolean(p.isCrit),
+              });
               hit = true;
               break;
             }
@@ -9707,7 +9800,9 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
               const hitDist = Math.hypot(p.pos.x - fw.pos.x, p.pos.y - fwCenterY, p.pos.z - fw.pos.z);
               if (hitDist < 1.55 * Math.max(0.9, fw.baseScale)) {
                 _v1.copy(p.vel).setY(0).normalize();
-                damageFactionWarrior(fw, p.damage, _v1, 5.5, p.owner === 'player' ? 'ranged' : 'ally');
+                damageFactionWarrior(fw, p.damage, _v1, 5.5, p.owner === 'player' ? 'ranged' : 'ally', {
+                  isCrit: p.owner === 'player' && Boolean(p.isCrit),
+                });
                 hit = true;
                 break;
               }
@@ -9719,7 +9814,9 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
               const by = getBossWorldBaseY(b.state.def, groundHeightAt(b.state.x, b.state.z), WATER_LEVEL, b.state.sizeMult || 1);
               // Full-body multi-zone boss hitbox: hits head, chest, shoulders, flanks, back, tail & legs!
               if (hitTestBossBody(b.state, by, p.pos.x, p.pos.y, p.pos.z, 0.95)) {
-                damageBoss(b, p.damage, p.owner === 'player' ? 'ranged' : 'ally');
+                damageBoss(b, p.damage, p.owner === 'player' ? 'ranged' : 'ally', {
+                  isCrit: p.owner === 'player' && Boolean(p.isCrit),
+                });
                 hit = true;
                 break;
               }
@@ -10625,18 +10722,18 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
             } else if (threatWild) {
               damageWild(threatWild, gDmg, _v1, 3.8, 'ally');
             }
-            if (cityGuardLevel < 10) {
-              cg.xp += 14;
+            if (cityGuardLevel < MAX_ALLY_LEVEL) {
+              cg.xp += Math.max(1, Math.round(14 * (metricsRef.current.derived.squadXpMult ?? 1)));
               if (cg.xp >= cg.nextXp) {
                 cg.xp -= cg.nextXp;
-                cityGuardLevel = Math.min(10, cityGuardLevel + 1);
+                cityGuardLevel = Math.min(MAX_ALLY_LEVEL, cityGuardLevel + 1);
                 cg.level = cityGuardLevel;
                 cg.nextXp = computeAllyNextXp(cityGuardLevel);
-                cg.maxHp = computeCityGuardMaxHp(cityGuardLevel, state.eraIndex);
+                cg.maxHp = computeCityGuardMaxHp(cityGuardLevel, state.eraIndex, metricsRef.current.derived.squadHpMult);
                 cg.hp = cg.maxHp;
-                cg.rig.root.scale.setScalar(1.02 + Math.min(0.18, (cityGuardLevel - 1) * 0.02));
+                cg.rig.root.scale.setScalar(1.02 + Math.min(0.28, (cityGuardLevel - 1) * 0.015));
                 spawnParticles(cg.pos, 16, '#38bdf8', 4.5, 1.1);
-                showToast(`Страж города повысил уровень: Ур.${cityGuardLevel}/10 (HP ${cg.maxHp})!`, 3.4);
+                showToast(`Страж города повысил уровень: Ур.${cityGuardLevel}/${MAX_ALLY_LEVEL} (HP ${cg.maxHp})!`, 3.4);
               }
             }
           }
@@ -12265,6 +12362,9 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         }
         w.root.position.copy(w.pos);
         w.root.rotation.y = w.yaw;
+        if (w.state !== 'windup' && Math.abs(w.root.scale.x - w.baseScale) > 0.005) {
+          w.root.scale.setScalar(w.baseScale);
+        }
         if (moveSpd > 0.15 || w.isAquatic || w.isFlying) {
           w.walkPhase += Math.max(1.2, moveSpd) * dt * (w.isFlying ? 3.8 : 2.5 / Math.sqrt(w.baseScale));
           for (let li = 0; li < w.limbs.length; li++) {
@@ -13075,8 +13175,8 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           maxSquadSize: getSquadProg().maxSquadSize,
           hasCityGuard: getSquadProg().hasCityGuard,
           cityGuardLevel,
-          cityGuardHp: Math.round(cityGuardActor?.hp ?? computeCityGuardMaxHp(cityGuardLevel, state.eraIndex)),
-          cityGuardMaxHp: cityGuardActor?.maxHp ?? computeCityGuardMaxHp(cityGuardLevel, state.eraIndex),
+          cityGuardHp: Math.round(cityGuardActor?.hp ?? computeCityGuardMaxHp(cityGuardLevel, state.eraIndex, metricsRef.current.derived.squadHpMult)),
+          cityGuardMaxHp: cityGuardActor?.maxHp ?? computeCityGuardMaxHp(cityGuardLevel, state.eraIndex, metricsRef.current.derived.squadHpMult),
           squadUnlockHint: getSquadProg().nextUnlockHint,
           recruitableNearby: nearNest && allies.filter((a) => a.recruited).length + state.recruitQueue.length < getSquadProg().maxSquadSize,
           recruitQueue: state.recruitQueue.map((q) => ({ ...q })),
@@ -13196,6 +13296,8 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
     // Subtle welcome toast once on enter
     if (isHomeVisit) {
       showToast('Вы на родной планете · Пополните отряд и вернитесь на орбиту (Этап 3)!', 5.0);
+    } else if (initialToastRef.current) {
+      showToast(initialToastRef.current, 6.5);
     } else {
       const startBiome = BIOME_LABELS[getBiomeAt(playerPos.x, playerPos.z)];
       showToast(`${startBiome} · ЛКМ удар · ПКМ прицел + ЛКМ выстрел · F1/F2/F3 приказы · M карта`, 4.2);

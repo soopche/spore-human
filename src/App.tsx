@@ -444,10 +444,16 @@ export default function App() {
     () => boot.initialTransferBanner
   );
 
+  const [initialArrivalToast, setInitialArrivalToast] = useState<string | null>(() =>
+    boot.importedFromUrl
+      ? `Вид «${boot.importedFromUrl.species}» вышел на берег! Нажмите [T] для эволюции в редакторе`
+      : null
+  );
+
   const [screen, setScreen] = useState<AppScreen>(() => {
     if (boot.homeVisitMission) return 'world';
     if (boot.autostart) return 'world';
-    if (boot.importedFromUrl) return 'editor';
+    if (boot.importedFromUrl) return 'world';
     if (boot.initialMqttCoop) return 'world';
     return 'title';
   });
@@ -553,7 +559,6 @@ export default function App() {
     Boolean(
       !boot.homeVisitMission &&
         boot.initialMqttCoop &&
-        !boot.importedFromUrl &&
         !boot.bootReconnectCp
     )
   );
@@ -916,6 +921,7 @@ export default function App() {
   const handleOpenEditorFromWorld = useCallback(
     (currentSave: CreatureSaveData) => {
       setTransferBanner(null);
+      setInitialArrivalToast(null);
       setActiveSave(currentSave);
       if (mqttClient) {
         mqttClient.publishMeta(
@@ -941,6 +947,7 @@ export default function App() {
       setActiveSave(currentSave);
     }
     setTransferBanner(null);
+    setInitialArrivalToast(null);
     // Keep CoopReconnectCheckpoint intact so the player can return to their city within 10 minutes from StartScreen!
     clearMqttCoopSession();
     setMqttCoopConfig(null);
@@ -1073,6 +1080,8 @@ export default function App() {
             onLeaveCoop={handleLeaveCoop}
             homeVisitMission={homeVisitMission}
             onReturnFromHomeVisit={homeVisitMission ? handleReturnFromHomeVisit : undefined}
+            initialToast={initialArrivalToast}
+            onConsumeInitialToast={() => setInitialArrivalToast(null)}
           />
         </Suspense>
       )}

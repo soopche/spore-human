@@ -580,7 +580,199 @@ function extractInternalOrgansFromPayload(
   inspectMap(obj.internalOrgans);
   inspectMap(nestedTraits);
 
-  return Array.from(found).slice(0, MAX_EQUIPPED_INTERNAL_ORGANS);
+  return Array.from(found);
+}
+
+const STAGE1_INTERNAL_ORGAN_IDS: ReadonlySet<InternalOrganId> = new Set([
+  'organ_regen_gland',
+  'organ_chloroplast',
+  'organ_bio_heart',
+  'organ_air_sac',
+]);
+
+function clampNumber(val: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, val));
+}
+
+function round2(val: number): number {
+  return Math.round(val * 100) / 100;
+}
+
+function normStage1Range(val: number, low: number, high: number): number {
+  return clampNumber((val - low) / Math.max(0.001, high - low), 0, 1);
+}
+
+function moderateStage1StatBonus(ratio: number): number {
+  if (ratio >= 0.62) return 2;
+  if (ratio >= 0.2) return 1;
+  return 0;
+}
+
+function buildStage1FishAmphibianParts(
+  obj: Record<string, unknown>,
+  diet: DietType,
+  visionVal: number | null
+): { parts: EquippedPart[]; traits: string[] } {
+  const partsObj =
+    obj.parts && typeof obj.parts === 'object' && !Array.isArray(obj.parts)
+      ? (obj.parts as Record<string, unknown>)
+      : {};
+  const countsObj =
+    partsObj.counts && typeof partsObj.counts === 'object' && !Array.isArray(partsObj.counts)
+      ? (partsObj.counts as Record<string, unknown>)
+      : {};
+
+  const readCount = (keys: string[]): number => {
+    for (const k of keys) {
+      const v = countsObj[k];
+      if (typeof v === 'number' && Number.isFinite(v)) return Math.max(0, v);
+    }
+    return 0;
+  };
+  const readNum = (val: unknown, fb: number): number =>
+    typeof val === 'number' && Number.isFinite(val) ? val : fb;
+
+  const traits: string[] = [];
+
+  // 1) Body: body_slim_2 if elongated or >=2 fins, otherwise body_amphibian_3 (NEVER body_stout_4)
+  const lengthScale = round2(clampNumber(readNum(partsObj.lengthScale, 1.0), 0.75, 1.45));
+  const widthScale = round2(clampNumber(readNum(partsObj.widthScale, 1.0), 0.75, 1.45));
+  const finsCount = readCount(['fins', 'fin', 'pectoralFins', 'dorsalFins']);
+  const bodyPartId = lengthScale >= 1.12 || finsCount >= 2 ? 'body_slim_2' : 'body_amphibian_3';
+  const bodyDef = PARTS_BY_ID[bodyPartId];
+  traits.push(bodyPartId === 'body_slim_2' ? 'Обтекаемый рыбный корпус' : 'Амфибийный корпус');
+
+  // 2) Tail: ALWAYS tail_fish_fan, scale 1.05..1.3 from tailFinStyle & counts.tails (NEVER tail_spiked_club)
+  const tailFinStyle =
+    typeof partsObj.tailFinStyle === 'string' ? partsObj.tailFinStyle.trim().toLowerCase() : '';
+  const tailsCount = readCount(['tails', 'tail', 'flagellum', 'flagella']);
+  let tailStyleBonus = 0;
+  if (/(wide|broad|fan|large|ribbon|vein|big|long)/.test(tailFinStyle)) {
+    tailStyleBonus = 0.12;
+  } else if (/(fork|crescent|split|shark|tuna|swallow)/.test(tailFinStyle)) {
+    tailStyleBonus = 0.08;
+  } else if (/(slim|narrow|thin|sleek|needle|eel)/.test(tailFinStyle)) {
+    tailStyleBonus = 0.04;
+  } else if (tailFinStyle.length > 0) {
+    tailStyleBonus = 0.05;
+  }
+  const tailCountBonus = Math.min(0.15, tailsCount * 0.06);
+  const tailScale = round2(clampNumber(1.05 + tailStyleBonus + tailCountBonus, 1.05, 1.3));
+  traits.push('Рыбий веерный хвост');
+
+  // 3) Eyes: eyes_primitive if traits.vision < 35, otherwise eyes_stalk (NEVER eyes_predator_hawk)
+  const eyesPartId = visionVal !== null && visionVal < 35 ? 'eyes_primitive' : 'eyes_stalk';
+  const eyesDef = PARTS_BY_ID[eyesPartId];
+  traits.push(eyesPartId === 'eyes_primitive' ? 'Примитивные глазки' : 'Амфибийные глаза');
+
+  // 4) Ears: strictly ears_none
+  const earsDef = PARTS_BY_ID['ears_none'];
+
+  // 5) Mouth: omnivore -> mouth_amphibian_fish, herbivore -> mouth_herbivore_beak, carnivore -> mouth_carnivore_fangs
+  const mouthPartId =
+    diet === 'carnivore'
+      ? 'mouth_carnivore_fangs'
+      : diet === 'herbivore'
+        ? 'mouth_herbivore_beak'
+        : 'mouth_amphibian_fish';
+  const mouthDef = PARTS_BY_ID[mouthPartId];
+  const mouthScale = round2(
+    clampNumber(readNum(partsObj.snoutScale, mouthDef.defaultScale), mouthDef.minScale, mouthDef.maxScale)
+  );
+  const snoutStyle =
+    typeof partsObj.snoutStyle === 'string' ? partsObj.snoutStyle.trim().toLowerCase() : '';
+  const snoutMorph: { length?: number; width?: number } = /(long|narrow|pointed|pike|needle)/.test(snoutStyle)
+    ? { length: 1.18, width: 0.92 }
+    : /(wide|broad|flat|catfish)/.test(snoutStyle)
+      ? { length: 0.95, width: 1.18 }
+      : /(short|blunt|round)/.test(snoutStyle)
+        ? { length: 0.88, width: 1.05 }
+        : {};
+  traits.push(
+    diet === 'carnivore'
+      ? 'Клыкастая пасть'
+      : diet === 'herbivore'
+        ? 'Травоядный клюв'
+        : 'Амфибийный рыбий рот'
+  );
+
+  // 6) Arms + Hands: counts.arms > 0 -> arms_clawed_fins, else arms_broad_fins; hands always hands_webbed_flippers
+  const armsCount = readCount(['arms', 'arm', 'limbs']);
+  const armsPartId = armsCount > 0 ? 'arms_clawed_fins' : 'arms_broad_fins';
+  const armsDef = PARTS_BY_ID[armsPartId];
+  traits.push(armsCount > 0 ? 'Зачатки лап и перепонки' : 'Плавники для выхода на берег');
+
+  // 7) Legs: ALWAYS legs_webbed_hopper with reduced scale 0.82..0.94 (NEVER legs_sprinter)
+  const legsCount = readCount(['legs', 'leg']);
+  const rawLegScale = legsCount > 0 ? 0.88 + Math.min(0.06, legsCount * 0.03) : armsCount > 0 ? 0.9 : 0.86;
+  const legScale = round2(clampNumber(rawLegScale, 0.82, 0.94));
+
+  // 8) Special: ALWAYS special_gills_frill (Era 0 gill frills; NEVER special_shell_armor / special_brain_crest)
+  const gillsDef = PARTS_BY_ID['special_gills_frill'];
+  traits.push('Жаберные веера');
+
+  // 9) Wings: NONE (all wings unlock at Era 1+)
+  const parts: EquippedPart[] = [
+    {
+      slot: 'body',
+      partId: bodyDef.id,
+      attachment: bodyDef.defaultAttachment,
+      scale: 1.0,
+      length: lengthScale,
+      width: widthScale,
+    },
+    {
+      slot: 'eyes',
+      partId: eyesDef.id,
+      attachment: eyesDef.defaultAttachment,
+      scale: eyesPartId === 'eyes_stalk' ? 1.05 : 0.95,
+    },
+    {
+      slot: 'ears',
+      partId: earsDef.id,
+      attachment: earsDef.defaultAttachment,
+      scale: earsDef.defaultScale,
+    },
+    {
+      slot: 'mouth',
+      partId: mouthDef.id,
+      attachment: mouthDef.defaultAttachment,
+      scale: mouthScale,
+      ...snoutMorph,
+    },
+    {
+      slot: 'arms',
+      partId: armsDef.id,
+      attachment: armsDef.defaultAttachment,
+      scale: armsCount > 0 ? 0.95 : 0.92,
+    },
+    {
+      slot: 'hands',
+      partId: 'hands_webbed_flippers',
+      attachment: 'front',
+      scale: 0.96,
+    },
+    {
+      slot: 'legs',
+      partId: 'legs_webbed_hopper',
+      attachment: 'rear',
+      scale: legScale,
+    },
+    {
+      slot: 'tail',
+      partId: 'tail_fish_fan',
+      attachment: 'rear',
+      scale: tailScale,
+    },
+    {
+      slot: 'special',
+      partId: gillsDef.id,
+      attachment: gillsDef.defaultAttachment,
+      scale: gillsDef.defaultScale,
+    },
+  ];
+
+  return { parts, traits };
 }
 
 function isHexColor(value: unknown): value is string {
@@ -725,13 +917,6 @@ function readNumericTrait(
     }
   }
   return null;
-}
-
-function normalizeStage1Scale(val: number, typicalMax: number): number {
-  if (val <= 0) return 0;
-  // Support 0..1 normalized ratios, 1..10 small stats, or 10..100+ raw values
-  if (val <= 1.2) return Math.min(1, val);
-  return Math.min(1, val / Math.max(1, typicalMax));
 }
 
 function deriveComplementaryTint(hex: string, factor: number): string {
@@ -1082,7 +1267,9 @@ export function parseSporeAnalogDna(
     ? normalizeAppearancePattern(appObj.pattern, 'solid')
     : validPatterns.includes(rawPatternCandidate as SkinPattern)
       ? (rawPatternCandidate as SkinPattern)
-      : 'solid';
+      : typeof rawPatternCandidate === 'string'
+        ? normalizeAppearancePattern(rawPatternCandidate, 'solid')
+        : 'solid';
 
   const appearance: CreatureAppearance = {
     primaryColor: primaryResolved,
@@ -1132,173 +1319,122 @@ export function parseSporeAnalogDna(
     },
   });
 
-  const eraIndex: EraIndex =
-    typeof obj.eraIndex === 'number' && Number.isFinite(obj.eraIndex)
+  const eraIndex: EraIndex = !isUnified
+    ? 0
+    : typeof obj.eraIndex === 'number' && Number.isFinite(obj.eraIndex)
       ? (Math.max(0, Math.min(6, Math.floor(obj.eraIndex))) as EraIndex)
       : legacyEraToIndex(typeof obj.era === 'string' ? obj.era : undefined);
   const era: EraId = getEraDefinition(eraIndex).legacyId;
 
   const validPostures: BodyPosture[] = ['aquatic', 'quadruped', 'raptor', 'arched', 'upright'];
-  const posture: BodyPosture = validPostures.includes(obj.posture as BodyPosture)
-    ? (obj.posture as BodyPosture)
-    : eraIndex >= 2
-      ? 'upright'
-      : 'aquatic';
+  const posture: BodyPosture = !isUnified
+    ? 'aquatic'
+    : validPostures.includes(obj.posture as BodyPosture)
+      ? (obj.posture as BodyPosture)
+      : eraIndex >= 2
+        ? 'upright'
+        : 'aquatic';
   const bodyPose = normalizeBodyPose(obj.bodyPose);
   const organPlacements = normalizeOrganPlacements(obj.organPlacements);
 
-  const parts = mapLegacyParts(obj, diet);
-
-  // Stage 1 (Cell / Fish) trait & stat translation -> bonus stats + automatic 3D parts!
+  // Stage 1 (Cell / Fish) trait & stat translation -> honest Era 0 aquatic fish-amphibian + moderate stat bonuses
   const inheritedTraits: string[] = [];
   const inheritedStatBonuses: Partial<CoreStats> = {};
-  const setOrAddPart = (slot: PartSlot, partId: string, scale?: number) => {
-    const def = PARTS_BY_ID[partId];
-    if (!def) return;
-    const idx = parts.findIndex((p) => p.slot === slot);
-    const nextPart: EquippedPart = {
-      slot,
-      partId: def.id,
-      attachment: def.defaultAttachment,
-      scale: scale !== undefined ? Math.max(def.minScale, Math.min(def.maxScale, scale)) : def.defaultScale,
-    };
-    if (idx >= 0) parts[idx] = { ...parts[idx], ...nextPart };
-    else parts.push(nextPart);
-  };
+  let parts: EquippedPart[];
 
   if (!isUnified) {
     const speedVal = readNumericTrait(obj, nestedStats, nestedTraits, ['speed', 'swimSpeed', 'velocity']);
     const agilityVal = readNumericTrait(obj, nestedStats, nestedTraits, ['agility', 'dexterity', 'reflex']);
-    const sizeVal = readNumericTrait(obj, nestedStats, nestedTraits, ['constitution', 'size', 'physique', 'mass', 'bodySize']);
+    const sizeVal = readNumericTrait(obj, nestedStats, nestedTraits, ['size', 'bodySize', 'constitution', 'physique', 'mass']);
     const staminaVal = readNumericTrait(obj, nestedStats, nestedTraits, ['stamina', 'endurance', 'energy']);
     const healthVal = readNumericTrait(obj, nestedStats, nestedTraits, ['health', 'hp', 'maxHp', 'vitality']);
     const intelVal = readNumericTrait(obj, nestedStats, nestedTraits, ['intelligence', 'intellect', 'brain', 'mind']);
     const visionVal = readNumericTrait(obj, nestedStats, nestedTraits, ['vision', 'eyes', 'sight', 'eyeLevel', 'perception']);
     const attackVal = readNumericTrait(obj, nestedStats, nestedTraits, ['attack', 'spikes', 'damage', 'claws', 'bite', 'power']);
-    const armorVal = readNumericTrait(obj, nestedStats, nestedTraits, ['armor', 'shell', 'defense', 'scales']);
 
-    // Body size / constitution
-    if (sizeVal !== null) {
-      const ratio = normalizeStage1Scale(sizeVal, sizeVal > 12 ? 30 : 10);
-      const bonus = Math.max(1, Math.min(5, Math.round(ratio * 4)));
-      progression.bonusStats.physique += bonus;
-      inheritedStatBonuses.physique = (inheritedStatBonuses.physique ?? 0) + bonus;
-      if (ratio >= 0.7) {
-        setOrAddPart('body', 'body_stout_4', 1.08);
-        inheritedTraits.push('Крупный корпус');
-      } else if (ratio <= 0.35) {
-        setOrAddPart('body', 'body_slim_2', 0.96);
-        inheritedTraits.push('Лёгкий корпус');
-      }
+    const fishBuild = buildStage1FishAmphibianParts(obj, diet, visionVal);
+    parts = fishBuild.parts;
+    inheritedTraits.push(...fishBuild.traits);
+
+    // Calibrated Stage 1 bonus stats (+1..+2 max per stat) matching real Stage 1 scales:
+    // speed ~ 100..350, health ~ 60..250, attack ~ 8..50, vision ~ 0..100, size ~ 1..8
+    const sizeRatio = sizeVal !== null ? normStage1Range(sizeVal, 1, 8) : 0;
+    const attackRatio = attackVal !== null ? normStage1Range(attackVal, 8, 50) : 0;
+    const physiqueBonus = Math.min(2, moderateStage1StatBonus(Math.max(sizeRatio, attackRatio)));
+    if (physiqueBonus > 0) {
+      progression.bonusStats.physique += physiqueBonus;
+      inheritedStatBonuses.physique = physiqueBonus;
     }
 
-    // Speed / Agility -> fish tail + fast legs
-    const agileScore = Math.max(
-      speedVal !== null ? normalizeStage1Scale(speedVal, speedVal > 12 ? 30 : 10) : 0,
-      agilityVal !== null ? normalizeStage1Scale(agilityVal, agilityVal > 12 ? 30 : 10) : 0
-    );
-    if (speedVal !== null || agilityVal !== null) {
-      const bonus = Math.max(1, Math.min(5, Math.round(agileScore * 4)));
-      progression.bonusStats.agility += bonus;
-      inheritedStatBonuses.agility = (inheritedStatBonuses.agility ?? 0) + bonus;
-      setOrAddPart('tail', 'tail_fish_fan', 1.05 + agileScore * 0.22);
-      if (agileScore >= 0.65) {
-        setOrAddPart('legs', 'legs_sprinter', 1.04);
-        inheritedTraits.push('Скоростной рыбий хвост');
-      } else {
-        setOrAddPart('legs', 'legs_webbed_hopper', 1.05);
-        inheritedTraits.push('Рыбий хвост и ласты');
-      }
-    } else {
-      const curTail = parts.find((p) => p.slot === 'tail');
-      const tailScale = curTail?.partId === 'tail_fish_fan' ? Math.max(1.05, curTail.scale) : 1.05;
-      setOrAddPart('tail', 'tail_fish_fan', tailScale);
-      inheritedTraits.push('Рыбий хвост');
+    const speedRatio =
+      speedVal !== null
+        ? speedVal > 20
+          ? normStage1Range(speedVal, 100, 350)
+          : normStage1Range(speedVal, 1, 10)
+        : 0;
+    const agilityRatio =
+      agilityVal !== null
+        ? agilityVal > 20
+          ? normStage1Range(agilityVal, 100, 350)
+          : normStage1Range(agilityVal, 1, 10)
+        : 0;
+    const agilityBonus = Math.min(2, moderateStage1StatBonus(Math.max(speedRatio, agilityRatio)));
+    if (agilityBonus > 0) {
+      progression.bonusStats.agility += agilityBonus;
+      inheritedStatBonuses.agility = agilityBonus;
     }
 
-    // Stamina
     if (staminaVal !== null) {
-      const ratio = normalizeStage1Scale(staminaVal, staminaVal > 20 ? 100 : 10);
-      const bonus = Math.max(1, Math.min(5, Math.round(ratio * 4)));
-      progression.bonusStats.stamina += bonus;
-      inheritedStatBonuses.stamina = (inheritedStatBonuses.stamina ?? 0) + bonus;
+      const staminaRatio =
+        staminaVal > 100
+          ? normStage1Range(staminaVal, 60, 250)
+          : staminaVal > 20
+            ? normStage1Range(staminaVal, 20, 100)
+            : normStage1Range(staminaVal, 1, 10);
+      const staminaBonus = Math.min(2, moderateStage1StatBonus(staminaRatio));
+      if (staminaBonus > 0) {
+        progression.bonusStats.stamina += staminaBonus;
+        inheritedStatBonuses.stamina = staminaBonus;
+      }
     }
 
-    // Health
     if (healthVal !== null) {
-      const ratio = normalizeStage1Scale(healthVal, healthVal > 25 ? 120 : 10);
-      const bonus = Math.max(1, Math.min(5, Math.round(ratio * 4)));
-      progression.bonusStats.health += bonus;
-      inheritedStatBonuses.health = (inheritedStatBonuses.health ?? 0) + bonus;
-    }
-
-    // Intelligence
-    if (intelVal !== null) {
-      const ratio = normalizeStage1Scale(intelVal, intelVal > 12 ? 25 : 10);
-      const bonus = Math.max(1, Math.min(5, Math.round(ratio * 4)));
-      progression.bonusStats.intellect += bonus;
-      inheritedStatBonuses.intellect = (inheritedStatBonuses.intellect ?? 0) + bonus;
-      if (ratio >= 0.65) {
-        setOrAddPart('special', 'special_brain_crest', 1.0);
-        inheritedTraits.push('Развитый мозговой гребень');
+      const healthRatio =
+        healthVal > 20 ? normStage1Range(healthVal, 60, 250) : normStage1Range(healthVal, 1, 10);
+      const healthBonus = Math.min(2, moderateStage1StatBonus(healthRatio));
+      if (healthBonus > 0) {
+        progression.bonusStats.health += healthBonus;
+        inheritedStatBonuses.health = healthBonus;
       }
     }
 
-    // Vision / Eyes -> match aquatic / wide / hawk eyes
-    if (visionVal !== null) {
-      const ratio = normalizeStage1Scale(visionVal, visionVal > 12 ? 40 : 10);
-      if (ratio >= 0.72) {
-        setOrAddPart('eyes', diet === 'carnivore' ? 'eyes_predator_hawk' : 'eyes_wide', 1.06);
-        inheritedTraits.push(diet === 'carnivore' ? 'Зоркие глаза хищника' : 'Широкий обзор');
-      } else {
-        setOrAddPart('eyes', 'eyes_stalk', 1.05);
-        inheritedTraits.push('Амфибийные глаза');
-      }
-    } else {
-      setOrAddPart('eyes', 'eyes_stalk', 1.05);
-      inheritedTraits.push('Амфибийные глаза');
+    const visionRatio = visionVal !== null ? normStage1Range(visionVal, 0, 100) : 0;
+    const intelRatio =
+      intelVal !== null
+        ? intelVal > 20
+          ? normStage1Range(intelVal, 20, 100)
+          : normStage1Range(intelVal, 1, 10)
+        : 0;
+    const intellectBonus = Math.min(2, moderateStage1StatBonus(Math.max(visionRatio, intelRatio)));
+    if (intellectBonus > 0) {
+      progression.bonusStats.intellect += intellectBonus;
+      inheritedStatBonuses.intellect = intellectBonus;
     }
-
-    // Attack / Spikes -> clawed arms / spiked tail
-    if (attackVal !== null) {
-      const ratio = normalizeStage1Scale(attackVal, attackVal > 12 ? 30 : 10);
-      const bonus = Math.max(1, Math.min(4, Math.round(ratio * 3)));
-      progression.bonusStats.physique += bonus;
-      inheritedStatBonuses.physique = (inheritedStatBonuses.physique ?? 0) + bonus;
-      if (ratio >= 0.55) {
-        setOrAddPart('arms', 'arms_razor_claws', 1.05);
-        if (agileScore < 0.7) {
-          setOrAddPart('tail', 'tail_spiked_club', 1.04);
-        }
-        inheritedTraits.push('Шипы и боевые когти');
-      } else {
-        setOrAddPart('arms', 'arms_clawed_fins', 1.0);
-      }
-    }
-
-    // Armor / Shell
-    if (armorVal !== null && normalizeStage1Scale(armorVal, armorVal > 12 ? 25 : 10) >= 0.55) {
-      setOrAddPart('special', 'special_shell_armor', 1.0);
-      inheritedTraits.push('Костяной панцирь');
-    }
-
-    // Diet-matched mouth label
-    if (diet === 'carnivore') {
-      setOrAddPart('mouth', 'mouth_carnivore_fangs', 1.04);
-      inheritedTraits.push('Клыкастая пасть');
-    } else if (diet === 'herbivore') {
-      setOrAddPart('mouth', 'mouth_herbivore_beak', 1.02);
-      inheritedTraits.push('Травоядный клюв');
-    } else {
-      setOrAddPart('mouth', 'mouth_omnivore_smile', 1.0);
-      inheritedTraits.push('Всеядная челюсть');
-    }
+  } else {
+    parts = mapLegacyParts(obj, diet);
   }
 
   // Extract Stage 1 / saved internal organs (Железа регенерации, Хлоропласт, Био-сердце, Воздушный мешок + land organs)
-  const internalOrgans = extractInternalOrgansFromPayload(obj, nestedTraits);
-  if (!isUnified && internalOrgans.length > 0) {
-    for (const orgId of internalOrgans) {
+  // For Stage 1 imports: equip max 2 (Era 0 cap) and unlock all found Stage 1 organs in unlockedOrgans.
+  const allExtractedOrgans = extractInternalOrgansFromPayload(obj, nestedTraits);
+  const stage1FoundOrgans = !isUnified
+    ? allExtractedOrgans.filter((oid) => STAGE1_INTERNAL_ORGAN_IDS.has(oid))
+    : allExtractedOrgans;
+  const internalOrgans = !isUnified
+    ? stage1FoundOrgans.slice(0, 2)
+    : allExtractedOrgans.slice(0, MAX_EQUIPPED_INTERNAL_ORGANS);
+  if (!isUnified && stage1FoundOrgans.length > 0) {
+    for (const orgId of stage1FoundOrgans) {
       const def = INTERNAL_ORGANS_BY_ID[orgId];
       if (def) inheritedTraits.push(def.name);
     }
@@ -1312,6 +1448,7 @@ export function parseSporeAnalogDna(
       }
     }
   }
+  for (const oid of stage1FoundOrgans) unlockedOrganSet.add(oid);
   for (const oid of internalOrgans) unlockedOrganSet.add(oid);
 
   const metrics = computeCreatureStats(parts, diet, progression.bonusStats, posture, internalOrgans);
@@ -1385,7 +1522,7 @@ export function parseSporeAnalogDna(
             ? mr.customColor.trim()
             : undefined;
         const isCmd = Boolean(mr.isCommander);
-        const maxLvlCap = isCmd ? 20 : 10;
+        const maxLvlCap = isCmd ? 30 : 20;
         return {
           id: typeof mr.id === 'string' ? mr.id : `ally_${idx + 1}`,
           name: typeof mr.name === 'string' ? mr.name : `Боец #${idx + 1}`,
@@ -1446,7 +1583,7 @@ export function parseSporeAnalogDna(
       const vetLevels = Array.isArray(r.returnedVeteranLevels)
         ? r.returnedVeteranLevels
             .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
-            .map((v) => Math.max(1, Math.min(10, Math.floor(v))))
+            .map((v) => Math.max(1, Math.min(20, Math.floor(v))))
             .slice(0, 6)
         : df.returnedVeteranLevels;
       return {
@@ -1600,7 +1737,7 @@ export function parseSporeAnalogDna(
       unlockedParts: Array.from(unlockedSet),
       timeOfDay: numOr(obj.timeOfDay, 0.34, 0, 1),
       dayCount: Math.round(numOr(obj.dayCount, 1, 1, 999)),
-      cityGuardLevel: Math.round(numOr(obj.cityGuardLevel, 1, 1, 10)),
+      cityGuardLevel: Math.round(numOr(obj.cityGuardLevel, 1, 1, 20)),
       ...(stage1Session ? { stage1Session } : {}),
     },
   };
