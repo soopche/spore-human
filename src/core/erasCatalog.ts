@@ -57,7 +57,7 @@ export const ERAS_CATALOG: EraDefinition[] = [
     subStageTitle: 'Укреплённое гнездо (Этап II)',
     subStageDescription: 'Плотный хворост, защитный вал вокруг гнезда и усиленное главное логово (+60% прочности).',
     description: 'Дикое береговое гнездо стаи. Охота, рыбалка и первые шаги эволюции из воды на сушу.',
-    subStageResources: { wood: 22, stone: 12, ore: 0 },
+    subStageResources: { wood: 11, stone: 6, ore: 0 },
     subStagePaths: [
       { id: 'lvl', label: 'Опыт (Ур. 3+)', minLevel: 3 },
       { id: 'phys', label: 'Сила (Телосл. 14+)', minPhysique: 14 },
@@ -100,7 +100,7 @@ export const ERAS_CATALOG: EraDefinition[] = [
     requirements: {
       intellect: 12,
       level: 4,
-      resources: { wood: 32, stone: 18, ore: 4 },
+      resources: { wood: 16, stone: 9, ore: 2 },
     },
     advancePaths: [
       { id: 'pack_exp', label: 'Опыт вожака (Ур. 4+)', minLevel: 4 },

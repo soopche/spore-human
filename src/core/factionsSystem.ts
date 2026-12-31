@@ -47,6 +47,7 @@ export const MAX_LOOTS_BEFORE_DESTROY = 2; // 2nd loot permanently destroys the 
 export const TRIBUTE_INTERVAL_SECONDS = 120; // 2 minutes between tribute collections
 export const TRIBUTE_MAX_COLLECTIONS = 3; // max 3 tribute collections per treaty
 export const TREATY_DURATION_SECONDS = 480; // 8 minutes total for tribute & vassal treaties
+export const PLAYER_RAID_GRACE_SECONDS = 900; // 15 minutes grace period before AI factions raid player cities
 
 export type FactionId =
   | 'neutral_trade'
@@ -1268,7 +1269,7 @@ export function createDefaultFactions(): FactionCampState[] {
       tributeCooldown: 0,
       garrisonSize: 3,
       growthProgress: 35,
-      raidCooldown: 85,
+      raidCooldown: 900,
       isRaiding: false,
       vassalTimer: 60,
     },
@@ -1316,7 +1317,7 @@ export function createDefaultFactions(): FactionCampState[] {
       tributeCooldown: 0,
       garrisonSize: 4,
       growthProgress: 28,
-      raidCooldown: 125,
+      raidCooldown: 960,
       isRaiding: false,
       vassalTimer: 60,
     },
@@ -1387,8 +1388,11 @@ export function tickFactionsAI(
     playerControlledFactionId?: PlayableSettlementId;
     playerControlledFactionIds?: Iterable<PlayableSettlementId>;
     raidTargetRoll?: number;
+    worldElapsedSec?: number;
   }
 ): { updated: FactionCampState[]; events: FactionSimulationEvent[] } {
+  const playerRaidGraceActive =
+    opts?.worldElapsedSec !== undefined && opts.worldElapsedSec < PLAYER_RAID_GRACE_SECONDS;
   const events: FactionSimulationEvent[] = [];
   const humanClaimed = new Set<PlayableSettlementId>();
   if (opts?.playerControlledFactionId) humanClaimed.add(opts.playerControlledFactionId);
@@ -1531,11 +1535,6 @@ export function tickFactionsAI(
       raidCooldown <= 0
     ) {
       const cadence = computeRaidCadenceForEra(playerEraIndex, eraIndex);
-      isRaiding = true;
-      raidTriggeredThisTick = true;
-      raidCooldown = cadence.cooldownSec;
-      const raidersCount = Math.min(cadence.maxRaiders, Math.max(2, garrisonSize - 1 + (playerEraIndex >= 4 ? 1 : 0)));
-
       const otherTribes = factions.filter(
         (other) => other.id !== f.id && other.relation !== 'destroyed' && !humanClaimed.has(other.id)
       );
@@ -1549,16 +1548,26 @@ export function tickFactionsAI(
         targetName = pick.name;
       }
 
-      events.push({
-        type: 'raid_launched',
-        factionId: f.id,
-        factionName: f.name,
-        garrisonSize,
-        eraIndex,
-        raidersCount,
-        targetId,
-        targetName,
-      });
+      const blockedByPlayerGrace =
+        playerRaidGraceActive && (targetId === 'player' || humanClaimed.has(targetId));
+
+      if (!blockedByPlayerGrace) {
+        isRaiding = true;
+        raidTriggeredThisTick = true;
+        raidCooldown = cadence.cooldownSec;
+        const raidersCount = Math.min(cadence.maxRaiders, Math.max(2, garrisonSize - 1 + (playerEraIndex >= 4 ? 1 : 0)));
+
+        events.push({
+          type: 'raid_launched',
+          factionId: f.id,
+          factionName: f.name,
+          garrisonSize,
+          eraIndex,
+          raidersCount,
+          targetId,
+          targetName,
+        });
+      }
     }
 
     return {

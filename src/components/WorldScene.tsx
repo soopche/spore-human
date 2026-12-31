@@ -168,6 +168,13 @@ import {
   readGraphicsSettings,
 } from '../core/graphicsSettings';
 import { MultiplayerClient } from '../core/multiplayerClient';
+import {
+  PlayerCityExclusionZone,
+  WILD_CITY_PERIMETER_BUFFER_M,
+  clampWildSpawnOutsidePlayerCities,
+  isPointInsidePlayerCity,
+  pushWildOutOfPlayerCities,
+} from '../core/wildPerimeterGuard';
 import { CoopSessionConfig, RemotePlayerState } from '../core/multiplayerTypes';
 import {
   PARTS_BY_ID,
@@ -2297,6 +2304,51 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       return zones;
     };
 
+    const getHumanCityExclusionZones = (): PlayerCityExclusionZone[] => {
+      const zones: PlayerCityExclusionZone[] = [];
+      const seen = new Set<PlayableSettlementId>();
+
+      const ownSpec = getSettlementRingSpec(state.eraIndex, state.eraSubStage ?? 0);
+      const ownFac =
+        homeSettlementId !== 'player'
+          ? state.factions.find((f) => f.id === homeSettlementId) ?? null
+          : null;
+      const ownScale = ownFac ? ownFac.settlementScale ?? 0.95 : 1.0;
+      zones.push({
+        centerX: homeCampPos.x,
+        centerZ: homeCampPos.z,
+        radius: (ownSpec.wallRadius + ownSpec.wallDepth * 0.5) * ownScale + WILD_CITY_PERIMETER_BUFFER_M,
+      });
+      seen.add(homeSettlementId);
+
+      if (activeMqtt) {
+        for (const rec of activeMqtt.getSettlements()) {
+          if (!rec.ownerId || seen.has(rec.id)) continue;
+          seen.add(rec.id);
+          const sub: EraSubStage = rec.eraSubStage === 1 ? 1 : 0;
+          const spec = getSettlementRingSpec(rec.eraIndex, sub);
+          if (rec.id === 'player') {
+            zones.push({
+              centerX: NEST_POS.x,
+              centerZ: NEST_POS.z,
+              radius: spec.wallRadius + spec.wallDepth * 0.5 + WILD_CITY_PERIMETER_BUFFER_M,
+            });
+          } else {
+            const fac = state.factions.find((f) => f.id === rec.id);
+            const slot = getSettlementSlot(rec.id);
+            const sc = fac?.settlementScale ?? 0.95;
+            zones.push({
+              centerX: fac ? fac.posX : slot.posX,
+              centerZ: fac ? fac.posZ : slot.posZ,
+              radius: (spec.wallRadius + spec.wallDepth * 0.5) * sc + WILD_CITY_PERIMETER_BUFFER_M,
+            });
+          }
+        }
+      }
+
+      return zones;
+    };
+
     const isFactionMainHallDestroyed = (factionId: FactionId): boolean => {
       const fs = factionSettlements.get(factionId);
       return Boolean(fs?.walls.find((w) => w.isMainHall)?.destroyed);
@@ -2775,6 +2827,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       { archetype: 'colossus_predator', name: 'Багровый Бегемот', x: 108, z: 142, scale: 2.52, hp: 290, armor: 12, dmg: 28, dna: 84, xp: 90, primary: '#7f1d1d', secondary: '#fde047', limbs: '#450a0a', pattern: 'stripes' },
     ];
 
+    const initialHumanCityZones = getHumanCityExclusionZones();
     const wildActors: WildActor[] = wildSpawns.map((sp, i) => {
       const built = buildWildCreatureMesh(sp.archetype, {
         primary: sp.primary,
@@ -2788,14 +2841,15 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
       const isSpitter = Boolean(sp.isSpitter || sp.archetype === 'spitter');
       const appliesPoison = Boolean(sp.appliesPoison || sp.archetype === 'venom_stalker');
       const appliesStun = Boolean(sp.appliesStun || sp.archetype === 'titan_grazer');
-      const gy = groundHeightAt(sp.x, sp.z);
+      const safeSpawn = clampWildSpawnOutsidePlayerCities(sp.x, sp.z, initialHumanCityZones, 3.0);
+      const gy = groundHeightAt(safeSpawn.x, safeSpawn.z);
       const swimDepth = WATER_LEVEL - 0.85 - (i % 3) * 0.25;
       const wy = isAquatic
         ? Math.max(gy + 0.85, swimDepth)
         : isFlying
           ? Math.max(WATER_LEVEL + 2.5, gy + flightAltitude)
           : Math.max(0.25, gy);
-      const pos = new THREE.Vector3(sp.x, wy, sp.z);
+      const pos = new THREE.Vector3(safeSpawn.x, wy, safeSpawn.z);
       built.root.position.copy(pos);
       built.root.scale.setScalar(sp.scale);
       scene.add(built.root);
@@ -2907,6 +2961,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
 
       const eraMult = 1 + state.eraIndex * 0.28;
       const curEsc = computeWorldEscalation(state.worldEscalationSec);
+      const eventHumanCityZones = getHumanCityExclusionZones();
       if (ev.kind === 'alpha_hunt') {
         const alphaStats = computeAlphaBeastStats(state.eraIndex);
         const alphaEscScale = Number((alphaStats.baseScale * curEsc.sizeMult).toFixed(3));
@@ -2918,8 +2973,9 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           limbs: '#451a03',
           pattern: 'tribal',
         });
-        const gy = Math.max(0.3, groundHeightAt(ev.x, ev.z));
-        const alphaPos = new THREE.Vector3(ev.x, gy, ev.z);
+        const safeAlpha = clampWildSpawnOutsidePlayerCities(ev.x, ev.z, eventHumanCityZones, 2.5);
+        const gy = Math.max(0.3, groundHeightAt(safeAlpha.x, safeAlpha.z));
+        const alphaPos = new THREE.Vector3(safeAlpha.x, gy, safeAlpha.z);
         built.root.position.copy(alphaPos);
         built.root.scale.setScalar(alphaEscScale);
         scene.add(built.root);
@@ -2974,8 +3030,14 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         // Spawn 2 fierce pack escorts guarding the Alpha Beast!
         for (let ei = 0; ei < alphaStats.escortCount; ei++) {
           const ang = ei * Math.PI + 0.7;
-          const ex = ev.x + Math.cos(ang) * 5.2;
-          const ez = ev.z + Math.sin(ang) * 5.2;
+          const safeEsc = clampWildSpawnOutsidePlayerCities(
+            ev.x + Math.cos(ang) * 5.2,
+            ev.z + Math.sin(ang) * 5.2,
+            eventHumanCityZones,
+            2.5
+          );
+          const ex = safeEsc.x;
+          const ez = safeEsc.z;
           const ey = Math.max(0.3, groundHeightAt(ex, ez));
           const escBuilt = buildWildCreatureMesh('predator', {
             primary: '#92400e',
@@ -3045,8 +3107,14 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         for (let gi = 0; gi < gCount; gi++) {
           const ang = (gi / gCount) * Math.PI * 2 + 0.5;
           const distR = ev.kind === 'golden_caravan' ? 5.8 : 4.4;
-          const gx = ev.x + Math.cos(ang) * distR;
-          const gz = ev.z + Math.sin(ang) * distR;
+          const safeGuard = clampWildSpawnOutsidePlayerCities(
+            ev.x + Math.cos(ang) * distR,
+            ev.z + Math.sin(ang) * distR,
+            eventHumanCityZones,
+            2.5
+          );
+          const gx = safeGuard.x;
+          const gz = safeGuard.z;
           const gy = Math.max(0.3, groundHeightAt(gx, gz));
           const arch: WildArchetype = ev.kind === 'meteor_relic' && gi === 1 ? 'spitter' : 'predator';
           const built = buildWildCreatureMesh(arch, {
@@ -10760,6 +10828,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         const factionTick = tickFactionsAI(state.factions, dt, state.eraIndex, {
           playerControlledFactionId: homeSettlementId,
           playerControlledFactionIds: getAllHumanClaimedSettlementIds(),
+          worldElapsedSec: state.worldEscalationSec,
         });
         state.factions = factionTick.updated;
         for (const ev of factionTick.events) {
@@ -12074,7 +12143,8 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         }
       }
 
-      // 6. UPDATE 20 DIVERSE WILD FAUNA (Size-Dependent Speed, Vision Culling, Solid Walls)
+      // 6. UPDATE DIVERSE WILD FAUNA (Size-Dependent Speed, Vision Culling, Solid Walls, Player-City Exclusion)
+      const humanCityZones = getHumanCityExclusionZones();
       for (const w of wildActors) {
         w.hitFlash = Math.max(0, w.hitFlash - dt * 4.5);
         w.bodyMat.emissive.setRGB(w.hitFlash * 0.9, w.hitFlash * 0.4, w.hitFlash * 0.3);
@@ -12091,6 +12161,14 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
               if (w.respawnTimer <= 0) {
                 w.hp = w.maxHp;
                 w.state = 'wander';
+                const safeRespawn = clampWildSpawnOutsidePlayerCities(
+                  w.homePos.x,
+                  w.homePos.z,
+                  humanCityZones,
+                  2.5
+                );
+                w.homePos.x = safeRespawn.x;
+                w.homePos.z = safeRespawn.z;
                 w.pos.copy(w.homePos);
                 w.root.scale.setScalar(w.baseScale);
                 w.root.rotation.z = 0;
@@ -12177,15 +12255,25 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         const wildTargetY = nearestWildTarget ? nearestWildTarget.y : playerPos.y;
         const wildTargetZ = nearestWildTarget ? nearestWildTarget.z : playerPos.z;
         const distWildTarget = nearestWildTarget ? nearestWildTarget.dist : distPlayer;
-        if (!nearestWildTarget && (w.state === 'chase' || w.state === 'windup' || w.state === 'lunge')) {
+        const wildTargetInsidePlayerCity = nearestWildTarget
+          ? isPointInsidePlayerCity(wildTargetX, wildTargetZ, humanCityZones)
+          : false;
+        if (
+          (!nearestWildTarget || wildTargetInsidePlayerCity) &&
+          (w.state === 'chase' || w.state === 'windup' || w.state === 'lunge')
+        ) {
           w.state = 'wander';
-          w.timer = 2.4;
+          w.timer = 2.8;
           w.root.scale.setScalar(w.baseScale);
+          if (wildTargetInsidePlayerCity) {
+            w.yaw = Math.atan2(w.pos.x - wildTargetX, w.pos.z - wildTargetZ);
+          }
         }
         const targetInWater = wildTargetY <= WATER_LEVEL + 0.9 || groundHeightAt(wildTargetX, wildTargetZ) < 0.25;
         const aggroDist = w.isFlying ? 22 : w.isSpitter ? 19 : 14 + w.baseScale * 3;
         if (
           nearestWildTarget &&
+          !wildTargetInsidePlayerCity &&
           isPredator &&
           (!w.isAquatic || targetInWater) &&
           distWildTarget < aggroDist &&
@@ -12333,6 +12421,33 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
             w.pos.x = wWall2.x;
             w.pos.z = wWall2.z;
             w.yaw += Math.PI * 0.45;
+          }
+        }
+        // Strict 2D perimeter barrier for ALL wild/neutral fauna (both ground AND flying) around human cities
+        const wildCityPush = pushWildOutOfPlayerCities(
+          w.pos.x,
+          w.pos.z,
+          w.vel.x,
+          w.vel.z,
+          w.yaw,
+          humanCityZones,
+          Math.min(1.5, 0.55 * w.baseScale)
+        );
+        if (wildCityPush.pushed) {
+          w.pos.x = wildCityPush.x;
+          w.pos.z = wildCityPush.z;
+          w.vel.x = wildCityPush.vx;
+          w.vel.z = wildCityPush.vz;
+          w.yaw = wildCityPush.yaw;
+          if (w.state === 'chase' || w.state === 'windup' || w.state === 'lunge') {
+            w.state = 'wander';
+            w.timer = 3.2;
+            w.root.scale.setScalar(w.baseScale);
+          }
+          if (isPointInsidePlayerCity(w.homePos.x, w.homePos.z, humanCityZones, 2.0)) {
+            const safeHome = clampWildSpawnOutsidePlayerCities(w.homePos.x, w.homePos.z, humanCityZones, 4.0);
+            w.homePos.x = safeHome.x;
+            w.homePos.z = safeHome.z;
           }
         }
         const wgY = groundHeightAt(w.pos.x, w.pos.z);

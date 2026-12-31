@@ -115,11 +115,18 @@ import {
   getSquadRecruitCost,
   getUnitTrainingDurationSeconds,
   handleBatteringRamToggle,
+  PLAYER_RAID_GRACE_SECONDS,
   tickBatteringRamCraft,
   tickFactionsAI,
   tickRecruitQueue,
   toggleSquadCombatStance,
 } from './factionsSystem';
+import {
+  WILD_CITY_PERIMETER_BUFFER_M,
+  clampWildSpawnOutsidePlayerCities,
+  isPointInsidePlayerCity,
+  pushWildOutOfPlayerCities,
+} from './wildPerimeterGuard';
 import {
   BOSS_DEFINITIONS,
   BOSS_PHASE2_HP_THRESHOLD,
@@ -5266,8 +5273,8 @@ test('Era 4-6 raids become progressively more active without being nonstop, and 
 
 test('Rebalance Part 1: all 13 Era 0-6 progression steps match exact resource and quest thresholds', () => {
   const expectedResources: Array<{ era: EraIndex; sub: 0 | 1; wood: number; stone: number; ore: number }> = [
-    { era: 0, sub: 0, wood: 22, stone: 12, ore: 0 },
-    { era: 0, sub: 1, wood: 32, stone: 18, ore: 4 },
+    { era: 0, sub: 0, wood: 11, stone: 6, ore: 0 },
+    { era: 0, sub: 1, wood: 16, stone: 9, ore: 2 },
     { era: 1, sub: 0, wood: 42, stone: 24, ore: 10 },
     { era: 1, sub: 1, wood: 54, stone: 30, ore: 16 },
     { era: 2, sub: 0, wood: 64, stone: 36, ore: 24 },
@@ -5401,6 +5408,88 @@ test('Rebalance Part 1: soft effective gained levels and save compatibility for 
   assert.equal(parsed.data?.squad.members[0].level, 30);
   assert.equal(parsed.data?.squad.members[1].level, 20);
 });
+
+test('15-minute (900s) raid grace period blocks AI raids on player cities while keeping bot-vs-bot raids and post-900s raids working', () => {
+  assert.equal(PLAYER_RAID_GRACE_SECONDS, 900);
+
+  const defaults = createDefaultFactions();
+  const raider = defaults.find((f) => f.id === 'aggressive_raider');
+  const bastion = defaults.find((f) => f.id === 'iron_bastion');
+  assert.equal(raider?.raidCooldown, 900);
+  assert.equal(bastion?.raidCooldown, 960);
+
+  // Even if raidCooldown hits 0 early (e.g. legacy save), raids targeting 'player' are strictly blocked while worldElapsedSec < 900
+  const readyToRaid = defaults.map((f) =>
+    f.id === 'aggressive_raider' ? { ...f, raidCooldown: 0, isRaiding: false, garrisonSize: 4 } : f
+  );
+  const duringGracePlayerRoll = tickFactionsAI(readyToRaid, 1.0, 2, {
+    raidTargetRoll: 0.9, // would target 'player'
+    worldElapsedSec: 450,
+  });
+  assert.equal(
+    duringGracePlayerRoll.events.some((e) => e.type === 'raid_launched' && e.targetId === 'player'),
+    false,
+    'AI factions must NOT raid player during first 900 seconds'
+  );
+  assert.equal(
+    duringGracePlayerRoll.updated.find((f) => f.id === 'aggressive_raider')?.isRaiding,
+    false
+  );
+
+  // During grace period, AI factions may still raid another non-human AI tribe (never a human-claimed co-op settlement)
+  const duringGraceBotRoll = tickFactionsAI(readyToRaid, 1.0, 2, {
+    raidTargetRoll: 0.05,
+    worldElapsedSec: 450,
+    playerControlledFactionIds: ['player', 'neutral_trade'],
+  });
+  const botRaid = duringGraceBotRoll.events.find((e) => e.type === 'raid_launched');
+  if (botRaid) {
+    assert.notEqual(botRaid.targetId, 'player');
+    assert.notEqual(botRaid.targetId, 'neutral_trade');
+  }
+
+  // Once 15 minutes (900s) have elapsed, hostile AI factions resume raiding the player city normally
+  const afterGrace = tickFactionsAI(readyToRaid, 1.0, 2, {
+    raidTargetRoll: 0.9,
+    worldElapsedSec: 900,
+  });
+  const playerRaid = afterGrace.events.find((e) => e.type === 'raid_launched' && e.targetId === 'player');
+  assert.ok(playerRaid, 'Hostile AI faction should launch raid on player once worldElapsedSec >= 900');
+});
+
+test('wildPerimeterGuard blocks spawning and pushes both ground and flying wild mobs strictly outside player and co-op cities', () => {
+  assert.equal(WILD_CITY_PERIMETER_BUFFER_M, 2.5);
+  const zones = [
+    { centerX: 36, centerZ: 4, radius: 10.5 },
+    { centerX: 46, centerZ: 68, radius: 14.0 },
+  ];
+
+  // Point inside local player city & co-op teammate city detected accurately
+  assert.equal(isPointInsidePlayerCity(36, 4, zones), true);
+  assert.equal(isPointInsidePlayerCity(42, 4, zones), true);
+  assert.equal(isPointInsidePlayerCity(46, 75, zones), true);
+  assert.equal(isPointInsidePlayerCity(0, 0, zones), false);
+
+  // Spawn clamping pushes interior spawn points outside perimeter + margin
+  const clamped = clampWildSpawnOutsidePlayerCities(38, 4, zones, 3.0);
+  assert.equal(clamped.moved, true);
+  assert.ok(Math.hypot(clamped.x - 36, clamped.z - 4) >= 13.5);
+  assert.equal(isPointInsidePlayerCity(clamped.x, clamped.z, zones), false);
+
+  // Wild/flying mob crossing perimeter inward is pushed strictly outside along outward normal & velocity flipped outward
+  const pushed = pushWildOutOfPlayerCities(44, 4, -5, 0, -Math.PI / 2, zones, 0.8);
+  assert.equal(pushed.pushed, true);
+  assert.ok(pushed.x >= 36 + 10.5 + 0.8, `Expected mob pushed outside radius, got x=${pushed.x}`);
+  assert.ok(pushed.vx > 0, `Expected inward velocity flipped outward (+x), got vx=${pushed.vx}`);
+  assert.ok(Math.sin(pushed.yaw) > 0.9, 'Expected yaw turned outward away from city');
+
+  // Mob already outside perimeter is untouched
+  const outside = pushWildOutOfPlayerCities(10, 10, 2, -1, 0.5, zones, 0.8);
+  assert.equal(outside.pushed, false);
+  assert.equal(outside.x, 10);
+  assert.equal(outside.z, 10);
+});
+
 
 
 
