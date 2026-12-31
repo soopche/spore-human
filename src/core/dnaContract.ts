@@ -567,6 +567,15 @@ function extractInternalOrgansFromPayload(
     }
   };
 
+  const partsObj =
+    obj.parts && typeof obj.parts === 'object' && !Array.isArray(obj.parts)
+      ? (obj.parts as Record<string, unknown>)
+      : null;
+  if (partsObj) {
+    inspectList(partsObj.organs);
+    inspectMap(partsObj.counts);
+  }
+
   inspectMap(obj.organs);
   inspectMap(obj.internalOrgans);
   inspectMap(nestedTraits);
@@ -758,12 +767,55 @@ function mapLegacyParts(raw: Record<string, unknown>, diet: DietType): EquippedP
           : 'mouth_omnivore_smile';
   }
 
+  const applyStage1AquaticToken = (rawToken: unknown) => {
+    if (typeof rawToken !== 'string') return;
+    const t = rawToken.toLowerCase();
+    if (t.includes('flagell') || t.includes('fin') || t.includes('jet')) {
+      const tail = base.find((p) => p.slot === 'tail');
+      if (tail) {
+        tail.partId = 'tail_fish_fan';
+        tail.scale = 1.18;
+      }
+    }
+    if (t.includes('spike') || t.includes('horn') || t.includes('claw')) {
+      const arms = base.find((p) => p.slot === 'arms');
+      if (arms) {
+        arms.partId = 'arms_razor_claws';
+        arms.scale = 1.15;
+      }
+      const hands = base.find((p) => p.slot === 'hands');
+      if (hands) {
+        hands.partId = 'hands_razor_claws';
+        hands.scale = 1.08;
+      }
+    }
+  };
+
+  const inspectAquaticOrganList = (list: readonly unknown[]) => {
+    for (const item of list) {
+      if (typeof item === 'string') {
+        applyStage1AquaticToken(item);
+      } else if (item && typeof item === 'object') {
+        const rec = item as Record<string, unknown>;
+        applyStage1AquaticToken(rec.type);
+        applyStage1AquaticToken(rec.id);
+        applyStage1AquaticToken(rec.organId);
+        applyStage1AquaticToken(rec.key);
+        applyStage1AquaticToken(rec.name);
+      }
+    }
+  };
+
   if (Array.isArray(raw.parts)) {
     const validParts: EquippedPart[] = [];
     const seenSlots = new Set<PartSlot>();
     const seenSpecialIds = new Set<string>();
 
     for (const item of raw.parts) {
+      if (typeof item === 'string') {
+        applyStage1AquaticToken(item);
+        continue;
+      }
       if (!item || typeof item !== 'object') continue;
       const rec = item as Record<string, unknown>;
       const rawId = typeof rec.partId === 'string' ? rec.partId : typeof rec.id === 'string' ? rec.id : '';
@@ -813,19 +865,11 @@ function mapLegacyParts(raw: Record<string, unknown>, diet: DietType): EquippedP
           seenSlots.add(def.slot);
           if (def.slot === 'special') seenSpecialIds.add(def.id);
         }
-      } else if (typeof rec.type === 'string') {
-        const t = rec.type.toLowerCase();
-        if (t.includes('flagella') || t.includes('fin') || t.includes('jet')) {
-          const tail = base.find((p) => p.slot === 'tail');
-          if (tail) {
-            tail.partId = 'tail_fish_fan';
-            tail.scale = 1.18;
-          }
-        }
-        if (t.includes('spike') || t.includes('horn') || t.includes('claw')) {
-          const arms = base.find((p) => p.slot === 'arms');
-          if (arms) arms.scale = 1.15;
-        }
+      } else {
+        applyStage1AquaticToken(rec.type);
+        applyStage1AquaticToken(rec.id);
+        applyStage1AquaticToken(rec.key);
+        applyStage1AquaticToken(rec.name);
       }
     }
 
@@ -859,6 +903,18 @@ function mapLegacyParts(raw: Record<string, unknown>, diet: DietType): EquippedP
         }
       }
       return validParts;
+    }
+  } else if (raw.parts && typeof raw.parts === 'object') {
+    const partsObj = raw.parts as Record<string, unknown>;
+    if (Array.isArray(partsObj.organs)) {
+      inspectAquaticOrganList(partsObj.organs);
+    }
+    if (partsObj.counts && typeof partsObj.counts === 'object' && !Array.isArray(partsObj.counts)) {
+      for (const [k, v] of Object.entries(partsObj.counts as Record<string, unknown>)) {
+        if (v === true || (typeof v === 'number' && v > 0)) {
+          applyStage1AquaticToken(k);
+        }
+      }
     }
   }
 
@@ -1154,7 +1210,9 @@ export function parseSporeAnalogDna(
         inheritedTraits.push('Рыбий хвост и ласты');
       }
     } else {
-      setOrAddPart('tail', 'tail_fish_fan', 1.05);
+      const curTail = parts.find((p) => p.slot === 'tail');
+      const tailScale = curTail?.partId === 'tail_fish_fan' ? Math.max(1.05, curTail.scale) : 1.05;
+      setOrAddPart('tail', 'tail_fish_fan', tailScale);
       inheritedTraits.push('Рыбий хвост');
     }
 
@@ -1597,12 +1655,15 @@ export function extractStage1HandoffFromUrl(search: string, hash: string): Stage
   return result;
 }
 
+const HANDOFF_URL_PARAMS_TO_STRIP = ['dna', 'from', 'room', 'host', 'isHost', 'name'] as const;
+
 export function buildCleanUrlAfterHandoff(pathname: string, search: string, hash: string): string {
   const safePath = pathname && pathname.startsWith('/') ? pathname : '/';
   try {
     const qParams = new URLSearchParams(search);
-    qParams.delete('dna');
-    qParams.delete('from');
+    for (const key of HANDOFF_URL_PARAMS_TO_STRIP) {
+      qParams.delete(key);
+    }
     const cleanQuery = qParams.toString();
 
     let cleanHash = '';
@@ -1610,8 +1671,9 @@ export function buildCleanUrlAfterHandoff(pathname: string, search: string, hash
       const stripped = hash.startsWith('#') ? hash.slice(1) : hash;
       if (stripped.includes('=')) {
         const hParams = new URLSearchParams(stripped);
-        hParams.delete('dna');
-        hParams.delete('from');
+        for (const key of HANDOFF_URL_PARAMS_TO_STRIP) {
+          hParams.delete(key);
+        }
         const remHash = hParams.toString();
         if (remHash) cleanHash = `#${remHash}`;
       } else if (stripped && !stripped.startsWith('dna=')) {

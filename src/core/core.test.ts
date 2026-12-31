@@ -1290,13 +1290,17 @@ test('extractStage1HandoffFromUrl validates external URLs strictly and buildClea
   const unsafeHandoff = extractStage1HandoffFromUrl('?from=javascript:alert(1)', `#dna=${sampleDna}`);
   assert.equal(unsafeHandoff.fromUrl, null);
 
-  // Clean URL strips long #dna= and ?from= while keeping clean path/room
+  // Clean URL strips #dna=, ?from=, room, host, isHost, and name from BOTH query and hash (preserving unrelated params)
   const cleaned = buildCleanUrlAfterHandoff(
     '/',
-    '?room=AB12&from=https%3A%2F%2Fcell-stage.vercel.app',
-    `#dna=${sampleDna}`
+    '?room=AB12&host=1&isHost=true&name=%D0%90%D0%BD%D0%BD%D0%B0&from=https%3A%2F%2Fcell-stage.vercel.app',
+    `#dna=${sampleDna}&room=51&host=1&isHost=1&name=Anna`
   );
-  assert.equal(cleaned, '/?room=AB12');
+  assert.equal(cleaned, '/');
+  assert.equal(
+    buildCleanUrlAfterHandoff('/', `?foo=1&room=51&host=1&dna=${sampleDna}`, `#name=Test&bar=2`),
+    '/?foo=1#bar=2'
+  );
   assert.equal(buildCleanUrlAfterHandoff('/', `?dna=${sampleDna}`, ''), '/');
 
   // Supports ?host=1 alias alongside ?isHost=1 for Stage 1 MQTT co-op handoff
@@ -1304,6 +1308,37 @@ test('extractStage1HandoffFromUrl validates external URLs strictly and buildClea
   assert.equal(mqttHandoff.room, '51');
   assert.equal(mqttHandoff.isHost, true);
   assert.equal(mqttHandoff.name, 'Кирилл');
+});
+
+test('parseSporeAnalogDna parses Stage 1 parts object { counts, organs } for internal organs and aquatic limbs', () => {
+  const stage1Fish = {
+    species: 'Жгутиковый Шипорез',
+    diet: 'omnivore',
+    primaryColor: '#0ea5e9',
+    parts: {
+      counts: { flagellum: 2, spike: 1 },
+      organs: [
+        { id: 'flagellum', type: 'flagellum' },
+        { id: 'spike', type: 'spike' },
+        { id: 'chloroplast', type: 'chloroplast' },
+        'bio_heart',
+      ],
+    },
+  };
+  const encoded = encodeBase64UrlUtf8(JSON.stringify(stage1Fish));
+  const res = parseSporeAnalogDna(encoded);
+  assert.equal(res.ok, true);
+  if (res.ok) {
+    assert.ok(res.data.internalOrgans.includes('organ_chloroplast'), 'chloroplast in parts.organs must be extracted');
+    assert.ok(res.data.internalOrgans.includes('organ_bio_heart'), 'bio_heart in parts.organs must be extracted');
+    const tail = res.data.parts.find((p) => p.slot === 'tail');
+    assert.equal(tail?.partId, 'tail_fish_fan');
+    assert.ok((tail?.scale ?? 0) >= 1.15, `expected boosted fish tail scale >= 1.15, got ${tail?.scale}`);
+    const arms = res.data.parts.find((p) => p.slot === 'arms');
+    assert.equal(arms?.partId, 'arms_razor_claws');
+    const hands = res.data.parts.find((p) => p.slot === 'hands');
+    assert.equal(hands?.partId, 'hands_razor_claws');
+  }
 });
 
 test('mqttRoom validates 2-digit room codes (10-99), topics, broker URLs, host election/failover, and payload sanitization', () => {

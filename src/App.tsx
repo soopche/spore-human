@@ -212,22 +212,37 @@ export default function App() {
     const roomFromDna = isValidMqttRoomCode(importedFromUrl?.stage1Session?.room)
       ? normalizeMqttRoomCode(importedFromUrl?.stage1Session?.room)
       : null;
-    const autoMqttRoomCode = roomFromUrl ?? roomFromDna ?? restoredMqtt?.roomCode ?? null;
-    const hadExplicitMqttUrl = Boolean(roomFromUrl || roomFromDna);
-    const bootReconnectCp = autoMqttRoomCode ? loadCoopReconnectCheckpoint(autoMqttRoomCode) : null;
 
-    const preferredPlayerName =
-      handoff.name ??
-      importedFromUrl?.stage1Session?.playerName ??
-      bootReconnectCp?.playerName ??
-      restoredMqtt?.playerName ??
-      storedSession?.playerName ??
-      null;
+    let autoMqttRoomCode: string | null;
+    let bootReconnectCp: CoopReconnectCheckpoint | null;
+    if (importedFromUrl !== null) {
+      autoMqttRoomCode = roomFromUrl ?? roomFromDna;
+      clearCoopReconnectCheckpoint();
+      bootReconnectCp = null;
+      if (!autoMqttRoomCode) {
+        clearMqttCoopSession();
+      }
+    } else {
+      autoMqttRoomCode = roomFromUrl ?? roomFromDna ?? restoredMqtt?.roomCode ?? null;
+      bootReconnectCp = autoMqttRoomCode ? loadCoopReconnectCheckpoint(autoMqttRoomCode) : null;
+    }
+
+    const hadExplicitMqttUrl = Boolean(roomFromUrl || roomFromDna);
+
+    const preferredPlayerName = importedFromUrl
+      ? (handoff.name ?? importedFromUrl.stage1Session?.playerName ?? storedSession?.playerName ?? null)
+      : (handoff.name ??
+          bootReconnectCp?.playerName ??
+          restoredMqtt?.playerName ??
+          storedSession?.playerName ??
+          null);
 
     const preferHostFlag = Boolean(
       handoff.isHost ||
         importedFromUrl?.stage1Session?.isHost ||
-        (!hadExplicitMqttUrl && (bootReconnectCp?.preferHost || restoredMqtt?.preferHost))
+        (!importedFromUrl &&
+          !hadExplicitMqttUrl &&
+          (bootReconnectCp?.preferHost || restoredMqtt?.preferHost))
     );
 
     const initialMqttCoop: MqttCoopSessionConfig | null = autoMqttRoomCode
@@ -235,11 +250,12 @@ export default function App() {
           roomCode: autoMqttRoomCode,
           playerName: preferredPlayerName ?? importedFromUrl?.species ?? 'Вожак',
           preferHost: preferHostFlag,
-          playerId:
-            bootReconnectCp?.playerId ??
-            (restoredMqtt && restoredMqtt.roomCode === autoMqttRoomCode
-              ? restoredMqtt.playerId
-              : undefined),
+          playerId: importedFromUrl
+            ? undefined
+            : (bootReconnectCp?.playerId ??
+                (restoredMqtt && restoredMqtt.roomCode === autoMqttRoomCode
+                  ? restoredMqtt.playerId
+                  : undefined)),
         }
       : null;
 
@@ -295,7 +311,13 @@ export default function App() {
       }
       return;
     }
-    if (boot.importedFromUrl || boot.handoff.fromUrl) {
+    if (
+      boot.importedFromUrl ||
+      boot.handoff.fromUrl ||
+      boot.handoff.room ||
+      boot.handoff.name ||
+      boot.handoff.isHost
+    ) {
       const cleanUrl = buildCleanUrlAfterHandoff(
         window.location.pathname,
         window.location.search,
