@@ -30,6 +30,11 @@ import {
   getNextXpForLevel,
   normalizeProgression,
 } from './stats';
+import {
+  MQTT_ECO_PRESENCE_INTERVAL_MS,
+  buildEcoPresencePayload,
+  buildEcoPresenceTopic,
+} from '../net/mqttRoom';
 
 test('STAGE3_URL defaults cleanly to https://spore-space.vercel.app without trailing slash', () => {
   assert.equal(STAGE3_URL, 'https://spore-space.vercel.app');
@@ -381,10 +386,13 @@ test('Part I: getNextXpForLevel & normalizeProgression prevent nextXp=60 reset o
   assert.equal(receipt.dnaPoints, 420);
 });
 
-test('Targeted Patch: shipCrewCapacity (3..6), selective boarding export, and safe home_visit sync preserving non-boarded warriors', () => {
+test('Targeted Patch: shipCrewCapacity (1..6), selective boarding export, and safe home_visit sync preserving non-boarded warriors', () => {
   assert.equal(BOARDED_SQUAD_IDS_STORAGE_KEY, 'evo_shore_boarded_squad_ids_v1');
   assert.equal(clampShipCrewCapacity(undefined), 3);
-  assert.equal(clampShipCrewCapacity(1), 3);
+  assert.equal(clampShipCrewCapacity(0), 1);
+  assert.equal(clampShipCrewCapacity(1), 1);
+  assert.equal(clampShipCrewCapacity(2), 2);
+  assert.equal(clampShipCrewCapacity(3), 3);
   assert.equal(clampShipCrewCapacity(4), 4);
   assert.equal(clampShipCrewCapacity(6), 6);
   assert.equal(clampShipCrewCapacity(9), 6);
@@ -623,3 +631,97 @@ test('DNA-SYNC Stage2: launch & home_resupply emit exact absoluteDna/dnaPoints/r
   assert.equal(resupplyJson.missionInstanceId, resupplyJson.resupplyId);
   assert.deepEqual(Object.keys(resupplyJson.hero.heroPartsSnapshot[0]).sort(), ['attachment', 'partId', 'scale', 'slot']);
 });
+
+test('Co-op 2 <-> 3 mini-patch: 1..3 crew capacity, room/isHost/playerName in home_resupply, and eco presence beacon', () => {
+  const save = createPresetSave('amphibian');
+  save.dnaPoints = 888;
+  save.squad.members = [1, 2, 3, 4].map((idx) => ({
+    id: `u_${idx}`,
+    name: `Воин ${idx}`,
+    role: 'infantry',
+    recruited: true,
+    level: idx,
+    xp: 0,
+    nextXp: 100,
+    hp: 120,
+    maxHp: 120,
+    isCommander: idx === 1,
+    upgradeTier: 1,
+    reviveTimer: 0,
+  }));
+
+  // 1) home_visit with co-op shipCrewCapacity = 1 or 2 parses cleanly without bumping to 3
+  const visitCap1 = parseSpaceMissionPayload(
+    encodeBase64UrlUtf8(
+      JSON.stringify({
+        mode: 'home_visit',
+        missionInstanceId: 'visit_coop_1',
+        returnUrl: STAGE3_URL,
+        planetId: 'home_planet',
+        planetName: 'Родная планета',
+        shipCrewCapacity: 1,
+        room: '47',
+        isHost: false,
+        playerName: 'Пилот-2',
+        absoluteDna: 888,
+        hero: {
+          species: save.species,
+          diet: save.diet,
+          appearance: save.appearance,
+          heroLevel: 5,
+          stats: save.stats,
+          heroPartsSnapshot: [],
+        },
+        squad: [],
+      })
+    )
+  );
+  assert.ok(visitCap1);
+  assert.equal(visitCap1.shipCrewCapacity, 1);
+  assert.equal(visitCap1.room, '47');
+  assert.equal(visitCap1.isHost, false);
+  assert.equal(visitCap1.playerName, 'Пилот-2');
+
+  const pick1 = computeDefaultBoardedSquadSelection(save.squad.members, visitCap1.shipCrewCapacity!, null);
+  assert.equal(pick1.length, 1);
+  assert.equal(pick1[0], 'u_1');
+
+  const pick2 = computeDefaultBoardedSquadSelection(save.squad.members, 2, null);
+  assert.equal(pick2.length, 2);
+
+  // 2) buildHomeResupplyResult & launchToSpace preserve room/isHost/playerName from homeVisitMission
+  const resFromMission = buildHomeResupplyResult(save, visitCap1, ['u_1'], 888);
+  assert.equal(resFromMission.room, '47');
+  assert.equal(resFromMission.isHost, false);
+  assert.equal(resFromMission.playerName, 'Пилот-2');
+
+  // activeCoop overrides live host/name while keeping room
+  const resFromActiveCoopUrl = launchToSpace({
+    mode: 'home_resupply',
+    save,
+    liveDna: 910,
+    selectedSquadIds: ['u_1'],
+    homeVisitMission: visitCap1,
+    activeCoop: { room: '47', isHost: true, playerName: 'Капитан-47' },
+  });
+  const decodedResupply = JSON.parse(decodeBase64UrlUtf8(resFromActiveCoopUrl.split('#result=')[1]));
+  assert.equal(decodedResupply.status, 'home_resupply');
+  assert.equal(decodedResupply.room, '47');
+  assert.equal(decodedResupply.isHost, true);
+  assert.equal(decodedResupply.playerName, 'Капитан-47');
+  assert.equal(decodedResupply.absoluteDna, 910);
+  assert.equal(decodedResupply.squadSurvivors.length, 1);
+
+  // 3) Cross-ecosystem presence beacon topic & payload format
+  assert.equal(MQTT_ECO_PRESENCE_INTERVAL_MS, 3000);
+  assert.equal(buildEcoPresenceTopic('47'), 'artur-spore-eco-v1/room/47/presence');
+  const beacon = buildEcoPresencePayload('peer_abc', 'Капитан-47', 1700000000000);
+  assert.deepEqual(beacon, {
+    peerId: 'peer_abc',
+    playerName: 'Капитан-47',
+    site: 'shore',
+    location: 'Родная планета',
+    ts: 1700000000000,
+  });
+});
+

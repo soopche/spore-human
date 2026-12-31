@@ -13388,22 +13388,6 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
     const { mode, selectedIds } = boardingModal;
     setBoardingModal(null);
     const { save: freshSave, liveDna } = captureFreshLaunchSave();
-    if (mode === 'home_resupply') {
-      if (onReturnFromHomeVisit) {
-        onReturnFromHomeVisit(freshSave, selectedIds, liveDna);
-        return;
-      }
-      if (homeVisitMission) {
-        launchToSpace({
-          mode: 'home_resupply',
-          save: freshSave,
-          liveDna,
-          selectedSquadIds: selectedIds,
-          homeVisitMission,
-        });
-        return;
-      }
-    }
     const activeCoop = mqttClient
       ? {
           room: mqttClient.roomCode,
@@ -13417,6 +13401,23 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
             playerName: coopSessionRef.current.playerName,
           }
         : undefined;
+    if (mode === 'home_resupply') {
+      if (onReturnFromHomeVisit) {
+        onReturnFromHomeVisit(freshSave, selectedIds, liveDna);
+        return;
+      }
+      if (homeVisitMission) {
+        launchToSpace({
+          mode: 'home_resupply',
+          save: freshSave,
+          liveDna,
+          selectedSquadIds: selectedIds,
+          activeCoop,
+          homeVisitMission,
+        });
+        return;
+      }
+    }
     launchToSpace({
       mode: 'launch',
       save: freshSave,
@@ -13589,7 +13590,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         onReturnFromHomeVisit={isHomeVisit ? handleReturnFromHomeVisit : undefined}
       />
 
-      {/* SHIP CREW BOARDING SELECTOR MODAL (3..6 slots based on shipCrewCapacity) */}
+      {/* SHIP CREW BOARDING SELECTOR MODAL (1..6 slots based on shipCrewCapacity) */}
       {boardingModal && (() => {
         const recruitedMembers = (boardingModal.saveSnapshot.squad?.members ?? []).filter(
           (m) => m.recruited

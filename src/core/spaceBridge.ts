@@ -23,7 +23,7 @@ export const APPLIED_HOME_VISIT_ID_STORAGE_KEY = 'evo_shore_applied_home_visit_i
 export const BOARDED_SQUAD_IDS_STORAGE_KEY = 'evo_shore_boarded_squad_ids_v1';
 export const SHIP_CREW_CAPACITY_STORAGE_KEY = 'evo_shore_ship_crew_capacity_v1';
 
-export const MIN_SHIP_CREW_CAPACITY = 3;
+export const MIN_SHIP_CREW_CAPACITY = 1;
 export const MAX_SHIP_CREW_CAPACITY = 6;
 export const DEFAULT_SHIP_CREW_CAPACITY = 3;
 
@@ -89,7 +89,7 @@ export interface SpaceToAdventureMission {
   /** Optional remaining Stage 2 DNA reserve synced from Stage 3 (after space DNA exchanges) */
   stage2DnaReserve?: number;
   xp?: number;
-  /** Optional ship crew boarding capacity upgraded in Stage 3 (clamped 3..6, default 3) */
+  /** Optional ship crew boarding capacity from Stage 3 (clamped 1..6, default 3) */
   shipCrewCapacity?: number;
   /** Session-only guard so refreshing during home_visit does not double-grant DNA/XP */
   homeSyncApplied?: boolean;
@@ -114,6 +114,9 @@ export interface AdventureToSpaceResult {
   dnaPoints?: number;
   resupplyId?: string;
   pearls?: number;
+  room?: string | null;
+  isHost?: boolean;
+  playerName?: string | null;
 }
 
 export interface ActiveCoopHandoffInfo {
@@ -137,6 +140,9 @@ function cleanStr(value: unknown, fallback: string, maxLen: number): string {
 }
 
 function cleanOptionalStr(value: unknown, maxLen: number): string | null {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return String(Math.round(value)).slice(0, maxLen);
+  }
   if (typeof value !== 'string') return null;
   const cleaned = value.replace(/[\u0000-\u001F\u007F]/g, '').trim();
   return cleaned ? cleaned.slice(0, maxLen) : null;
@@ -473,7 +479,8 @@ export interface LaunchToSpaceOptions {
   liveDna?: number;
   selectedSquadIds?: readonly string[];
   activeCoop?: ActiveCoopHandoffInfo;
-  homeVisitMission?: Pick<SpaceToAdventureMission, 'missionInstanceId' | 'planetId' | 'returnUrl'> | null;
+  homeVisitMission?: (Pick<SpaceToAdventureMission, 'missionInstanceId' | 'planetId' | 'returnUrl'> &
+    Partial<Pick<SpaceToAdventureMission, 'room' | 'isHost' | 'playerName'>>) | null;
   onBeforeNavigate?: (freshSave: CreatureSaveData) => void;
 }
 
@@ -508,7 +515,8 @@ export function launchToSpace(opts: LaunchToSpaceOptions): string {
       freshSave,
       opts.homeVisitMission,
       opts.selectedSquadIds,
-      liveDna
+      liveDna,
+      opts.activeCoop
     );
     targetUrl = buildAdventureResultUrl(opts.homeVisitMission, result);
     clearAdventureSession();
@@ -853,9 +861,11 @@ export function syncHomeSaveFromSpaceVisit(
  */
 export function buildHomeResupplyResult(
   save: CreatureSaveData,
-  mission: Pick<SpaceToAdventureMission, 'missionInstanceId' | 'planetId'>,
+  mission: Pick<SpaceToAdventureMission, 'missionInstanceId' | 'planetId'> &
+    Partial<Pick<SpaceToAdventureMission, 'room' | 'isHost' | 'playerName'>>,
   selectedSquadIds?: readonly string[],
-  liveDnaPoints?: number
+  liveDnaPoints?: number,
+  activeCoop?: ActiveCoopHandoffInfo
 ): AdventureToSpaceResult {
   const appearance = normalizeAppearance(save.appearance, {
     primaryColor: save.palette.primary,
@@ -870,6 +880,21 @@ export function buildHomeResupplyResult(
         ? liveDnaPoints
         : save.dnaPoints ?? 0
     )
+  );
+
+  const room = cleanOptionalStr(
+    activeCoop?.room ?? mission.room ?? save.stage1Session?.room ?? null,
+    24
+  );
+  const isHost =
+    activeCoop?.isHost !== undefined
+      ? Boolean(activeCoop.isHost)
+      : mission.isHost !== undefined
+        ? Boolean(mission.isHost)
+        : Boolean(save.stage1Session?.isHost);
+  const playerName = cleanOptionalStr(
+    activeCoop?.playerName ?? mission.playerName ?? save.stage1Session?.playerName ?? null,
+    32
   );
 
   const resupplyId = `res_${Date.now()}`;
@@ -897,6 +922,9 @@ export function buildHomeResupplyResult(
     absoluteDna: liveDna,
     dnaPoints: liveDna,
     pearls: Math.max(0, Math.round(save.inventory?.pearls ?? 0)),
+    room,
+    isHost,
+    playerName,
   };
 }
 

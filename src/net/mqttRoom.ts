@@ -23,6 +23,8 @@ import {
 import { clampWorldCoord, sanitizePlayerName } from '../core/multiplayerTypes';
 
 export const MQTT_TOPIC_PREFIX = 'artur-spore-world-coop-v1';
+export const MQTT_ECO_PRESENCE_PREFIX = 'artur-spore-eco-v1';
+export const MQTT_ECO_PRESENCE_INTERVAL_MS = 3000;
 export const MQTT_PRIMARY_BROKER_URL = 'wss://broker.emqx.io:8084/mqtt';
 export const MQTT_FALLBACK_BROKER_URL = 'wss://broker.hivemq.com:8884/mqtt';
 export const MQTT_MAX_PLAYERS = 4;
@@ -503,6 +505,33 @@ export function getBrokerDisplayLabel(brokerUrl: string): string {
 export function buildMqttTopic(roomCode: string, suffix: string): string {
   const cleanCode = normalizeMqttRoomCode(roomCode);
   return `${MQTT_TOPIC_PREFIX}/room/${cleanCode}/${suffix}`;
+}
+
+export interface MqttEcoPresencePayload {
+  peerId: string;
+  playerName: string;
+  site: 'shore';
+  location: string;
+  ts: number;
+}
+
+export function buildEcoPresenceTopic(roomCode: string): string {
+  const cleanCode = normalizeMqttRoomCode(roomCode);
+  return `${MQTT_ECO_PRESENCE_PREFIX}/room/${cleanCode}/presence`;
+}
+
+export function buildEcoPresencePayload(
+  peerId: string,
+  playerName: string,
+  now = Date.now()
+): MqttEcoPresencePayload {
+  return {
+    peerId,
+    playerName,
+    site: 'shore',
+    location: 'Родная планета',
+    ts: now,
+  };
 }
 
 /**
@@ -1348,6 +1377,7 @@ export class MqttRoomClient {
   private triedFallback = false;
   private connectTimer: number | null = null;
   private heartbeatTimer: number | null = null;
+  private ecoPresenceTimer: number | null = null;
   private pingSeq = 0;
   private pingMs: number | null = null;
   private closed = false;
@@ -1630,6 +1660,7 @@ export class MqttRoomClient {
           this.publishMeta(this.latestLocalMeta);
         }
         this.startHeartbeat();
+        this.startEcoPresence();
       });
     });
 
@@ -1723,6 +1754,25 @@ export class MqttRoomClient {
         });
       }
     }, 2500);
+  }
+
+  private publishEcoPresence(): void {
+    if (this.closed || this.status !== 'connected') return;
+    this.publishJson(
+      buildEcoPresenceTopic(this.roomCode),
+      buildEcoPresencePayload(this.playerId, this.playerName, Date.now())
+    );
+  }
+
+  private startEcoPresence(): void {
+    if (this.ecoPresenceTimer !== null) {
+      window.clearInterval(this.ecoPresenceTimer);
+    }
+    this.publishEcoPresence();
+    this.ecoPresenceTimer = window.setInterval(() => {
+      if (this.closed) return;
+      this.publishEcoPresence();
+    }, MQTT_ECO_PRESENCE_INTERVAL_MS);
   }
 
   private handleMessage(topic: string, payload: unknown): void {
@@ -2192,6 +2242,10 @@ export class MqttRoomClient {
     if (this.heartbeatTimer !== null) {
       window.clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
+    }
+    if (this.ecoPresenceTimer !== null) {
+      window.clearInterval(this.ecoPresenceTimer);
+      this.ecoPresenceTimer = null;
     }
     if (this.client) {
       const prev = this.client;

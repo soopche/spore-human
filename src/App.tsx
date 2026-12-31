@@ -124,13 +124,23 @@ export default function App() {
       const visitRoom = isValidMqttRoomCode(storedVisitMission.room)
         ? normalizeMqttRoomCode(storedVisitMission.room)
         : null;
+      const restoredVisitMqtt = visitRoom ? loadMqttCoopSession() : null;
+      const visitReconnectCp = visitRoom ? loadCoopReconnectCheckpoint(visitRoom) : null;
       const initialMqttCoop: MqttCoopSessionConfig | null = visitRoom
         ? {
             roomCode: visitRoom,
             playerName: storedVisitMission.playerName ?? syncedHomeSave.species ?? 'Вожак',
             preferHost: Boolean(storedVisitMission.isHost),
+            playerId:
+              visitReconnectCp?.playerId ??
+              (restoredVisitMqtt && restoredVisitMqtt.roomCode === visitRoom
+                ? restoredVisitMqtt.playerId
+                : undefined),
           }
         : null;
+      if (initialMqttCoop) {
+        saveMqttCoopSession(initialMqttCoop);
+      }
 
       return {
         autostart: false,
@@ -389,6 +399,8 @@ export default function App() {
   const [homeVisitMission, setHomeVisitMission] = useState<SpaceToAdventureMission | null>(
     () => boot.homeVisitMission
   );
+  const homeVisitMissionRef = useRef<SpaceToAdventureMission | null>(homeVisitMission);
+  homeVisitMissionRef.current = homeVisitMission;
 
   const [existingSave, setExistingSave] = useState<CreatureSaveData | null>(() =>
     loadCreatureFromStorage()
@@ -454,8 +466,27 @@ export default function App() {
       }
       const stamped: SpaceToAdventureMission = { ...parsed, homeSyncApplied: true };
       saveAdventureSession(stamped);
+      homeVisitMissionRef.current = stamped;
       setHomeVisitMission(stamped);
       setActiveSave(synced);
+      if (isValidMqttRoomCode(stamped.room)) {
+        const visitRoom = normalizeMqttRoomCode(stamped.room);
+        const restoredVisitMqtt = loadMqttCoopSession();
+        const visitReconnectCp = loadCoopReconnectCheckpoint(visitRoom);
+        const visitMqttCfg: MqttCoopSessionConfig = {
+          roomCode: visitRoom,
+          playerName: stamped.playerName ?? synced.species ?? 'Вожак',
+          preferHost: Boolean(stamped.isHost),
+          playerId:
+            visitReconnectCp?.playerId ??
+            (restoredVisitMqtt && restoredVisitMqtt.roomCode === visitRoom
+              ? restoredVisitMqtt.playerId
+              : undefined),
+        };
+        saveMqttCoopSession(visitMqttCfg);
+        setSettlementPickerOpen(false);
+        setMqttCoopConfig(visitMqttCfg);
+      }
       setScreen('world');
       const cleanUrl = buildCleanUrlAfterMissionHandoff(
         window.location.pathname,
@@ -564,7 +595,7 @@ export default function App() {
       claimedSettlementRef.current = null;
       setClaimedSettlementId(null);
       setReconnectRestore(null);
-      if (screenRef.current === 'world') {
+      if (screenRef.current === 'world' && !homeVisitMissionRef.current) {
         setSettlementPickerOpen(true);
       }
     }
@@ -607,7 +638,11 @@ export default function App() {
       client.playerName,
       client.joinedAt,
       client.preferHost,
-      reconnectCp ? reconnectCp.save : activeSaveRef.current,
+      homeVisitMissionRef.current
+        ? activeSaveRef.current
+        : reconnectCp
+          ? reconnectCp.save
+          : activeSaveRef.current,
       screenRef.current === 'editor',
       claimedSettlementRef.current ?? 'player',
       Boolean(claimedSettlementRef.current)
@@ -927,11 +962,29 @@ export default function App() {
   const handleReturnFromHomeVisit = useCallback(
     (currentSave: CreatureSaveData, selectedSquadIds?: string[], liveDnaPoints?: number) => {
       if (!homeVisitMission) return;
+      const activeCoop = mqttClient
+        ? {
+            room: mqttClient.roomCode,
+            isHost: Boolean(mqttStatus?.isHost ?? mqttClient.isHost()),
+            playerName: mqttClient.playerName,
+          }
+        : mqttCoopConfig
+          ? {
+              room: mqttCoopConfig.roomCode,
+              isHost: Boolean(mqttCoopConfig.preferHost),
+              playerName: mqttCoopConfig.playerName,
+            }
+          : {
+              room: homeVisitMission.room,
+              isHost: Boolean(homeVisitMission.isHost),
+              playerName: homeVisitMission.playerName,
+            };
       launchToSpace({
         mode: 'home_resupply',
         save: currentSave,
         liveDna: liveDnaPoints ?? currentSave.dnaPoints,
         selectedSquadIds,
+        activeCoop,
         homeVisitMission,
         onBeforeNavigate: (freshSave) => {
           setActiveSave(freshSave);
@@ -939,7 +992,7 @@ export default function App() {
         },
       });
     },
-    [homeVisitMission]
+    [homeVisitMission, mqttClient, mqttCoopConfig, mqttStatus?.isHost]
   );
 
   return (
