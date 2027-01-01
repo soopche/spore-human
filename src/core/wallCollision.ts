@@ -785,6 +785,116 @@ export function findClosestWallAtPoint(
   return best;
 }
 
+/**
+ * Exact 2D distance from a world point (x, z) to the nearest point on a wall/gate/hall OBB surface.
+ * Eliminates the classic wide-gate bug where measuring distance to centerX/centerZ leaves melee
+ * enemies colliding with the wall face while thinking they are still out of attack range!
+ */
+export function distancePointToWallSurface2D(
+  x: number,
+  z: number,
+  wall: Pick<SolidWallCollider, 'centerX' | 'centerZ' | 'halfWidth' | 'halfDepth' | 'yaw'>
+): { dist: number; nearestX: number; nearestZ: number } {
+  const dx = x - wall.centerX;
+  const dz = z - wall.centerZ;
+  const c = Math.cos(wall.yaw);
+  const s = Math.sin(wall.yaw);
+  const localX = dx * c - dz * s;
+  const localZ = dx * s + dz * c;
+
+  const clampedX = Math.max(-wall.halfWidth, Math.min(wall.halfWidth, localX));
+  const clampedZ = Math.max(-wall.halfDepth, Math.min(wall.halfDepth, localZ));
+  const diffX = localX - clampedX;
+  const diffZ = localZ - clampedZ;
+  const dist = Math.hypot(diffX, diffZ);
+
+  // Rotate clamped local point back to world coordinates (inverse of above rotation)
+  const nearestX = wall.centerX + clampedX * c + clampedZ * s;
+  const nearestZ = wall.centerZ - clampedX * s + clampedZ * c;
+  return { dist, nearestX, nearestZ };
+}
+
+/**
+ * Exact 2D slab-intersection test checking whether the straight line segment (ax, az) -> (bx, bz)
+ * is blocked by any intact perimeter wall or gate (optionally filtered to a single settlement ownerId).
+ */
+export function isSegmentBlockedByIntactWall(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  walls: readonly SolidWallCollider[],
+  ownerFilter?: string,
+  margin = 0.15
+): boolean {
+  for (let i = 0; i < walls.length; i++) {
+    const w = walls[i];
+    if (w.destroyed || w.isMainHall || w.isRamp || w.isStructure || w.isGateBridge) continue;
+    if (ownerFilter && w.ownerId !== ownerFilter) continue;
+
+    const c = Math.cos(w.yaw);
+    const s = Math.sin(w.yaw);
+
+    const adx = ax - w.centerX;
+    const adz = az - w.centerZ;
+    const alx = adx * c - adz * s;
+    const alz = adx * s + adz * c;
+
+    const bdx = bx - w.centerX;
+    const bdz = bz - w.centerZ;
+    const blx = bdx * c - bdz * s;
+    const blz = bdx * s + bdz * c;
+
+    const minX = -w.halfWidth - margin;
+    const maxX = w.halfWidth + margin;
+    const minZ = -w.halfDepth - margin;
+    const maxZ = w.halfDepth + margin;
+
+    const dirX = blx - alx;
+    const dirZ = blz - alz;
+
+    let tMin = 0;
+    let tMax = 1;
+
+    if (Math.abs(dirX) < 1e-6) {
+      if (alx < minX || alx > maxX) continue;
+    } else {
+      const invX = 1 / dirX;
+      let t1 = (minX - alx) * invX;
+      let t2 = (maxX - alx) * invX;
+      if (t1 > t2) {
+        const tmp = t1;
+        t1 = t2;
+        t2 = tmp;
+      }
+      tMin = Math.max(tMin, t1);
+      tMax = Math.min(tMax, t2);
+      if (tMin > tMax) continue;
+    }
+
+    if (Math.abs(dirZ) < 1e-6) {
+      if (alz < minZ || alz > maxZ) continue;
+    } else {
+      const invZ = 1 / dirZ;
+      let t1 = (minZ - alz) * invZ;
+      let t2 = (maxZ - alz) * invZ;
+      if (t1 > t2) {
+        const tmp = t1;
+        t1 = t2;
+        t2 = tmp;
+      }
+      tMin = Math.max(tMin, t1);
+      tMax = Math.min(tMax, t2);
+      if (tMin > tMax) continue;
+    }
+
+    if (tMax >= 0 && tMin <= 1) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export interface SeparableActor2D {
   x: number;
   z: number;

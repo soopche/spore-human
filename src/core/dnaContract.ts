@@ -96,7 +96,7 @@ export interface SquadMemberRecord {
   customColor?: string;
   upgradeTier?: number; // 0..3
   reviveTimer?: number; // >0 while Commander is reviving (0..60s)
-  carryingKind?: 'wood' | 'stone' | 'ore' | 'fruit' | null;
+  carryingKind?: 'wood' | 'stone' | 'ore' | 'fruit' | 'pearl' | null;
   carryingCount?: number;
 }
 

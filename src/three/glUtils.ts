@@ -245,7 +245,7 @@ export interface CachedCreatureSkinTextures {
   cacheKey: string;
 }
 
-const MAX_SKIN_TEXTURE_CACHE = 28;
+const MAX_SKIN_TEXTURE_CACHE = 112;
 const skinTextureCache = new Map<string, CachedCreatureSkinTextures>();
 
 export function buildSkinTextureCacheKey(
@@ -308,7 +308,7 @@ export function getCachedCreatureSkinTextures(
     eCtx.fillRect(0, 0, size, size);
   }
 
-  // Base coat
+  // Base coat with natural dorsal-to-belly countershading gradient
   if (pattern === 'gradient') {
     const grad = ctx.createLinearGradient(0, 0, 0, size);
     grad.addColorStop(0.0, safePrimary);
@@ -320,11 +320,24 @@ export function getCachedCreatureSkinTextures(
   } else {
     const grad = ctx.createLinearGradient(0, 0, 0, size);
     grad.addColorStop(0.0, safePrimary);
-    grad.addColorStop(0.7, safePrimary);
-    grad.addColorStop(0.92, safeSecondary);
+    grad.addColorStop(0.68, safePrimary);
+    grad.addColorStop(0.88, safeSecondary);
     grad.addColorStop(1.0, safeSecondary);
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, size, size);
+
+    // Subtle darkened dorsal spine band & pale soft belly countershading for 3D readability
+    const dorsalShade = ctx.createLinearGradient(0, 0, 0, size * 0.24);
+    dorsalShade.addColorStop(0, 'rgba(10, 14, 24, 0.22)');
+    dorsalShade.addColorStop(1, 'rgba(10, 14, 24, 0)');
+    ctx.fillStyle = dorsalShade;
+    ctx.fillRect(0, 0, size, size * 0.24);
+
+    const bellySoft = ctx.createLinearGradient(0, size * 0.72, 0, size);
+    bellySoft.addColorStop(0, 'rgba(255, 248, 232, 0)');
+    bellySoft.addColorStop(1, 'rgba(255, 248, 232, 0.26)');
+    ctx.fillStyle = bellySoft;
+    ctx.fillRect(0, size * 0.72, size, size * 0.28);
   }
 
   const rand = seededRandom(4217 + pattern.length * 131);
@@ -657,6 +670,21 @@ export function createEyeIrisTexture(
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = Math.min(8, maxAnisotropy);
+  return tex;
+}
+
+const eyeIrisTextureCache = new Map<string, THREE.CanvasTexture>();
+
+export function getCachedEyeIrisTexture(
+  irisHex: string,
+  style: EyeIrisStyle = 'round',
+  maxAnisotropy = 4
+): THREE.CanvasTexture {
+  const key = `${irisHex.toLowerCase()}_${style}`;
+  const existing = eyeIrisTextureCache.get(key);
+  if (existing) return existing;
+  const tex = createEyeIrisTexture(irisHex, style, maxAnisotropy);
+  eyeIrisTextureCache.set(key, tex);
   return tex;
 }
 

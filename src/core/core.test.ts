@@ -9,6 +9,14 @@ import {
   resupplyAmmoAtBase,
 } from './ammoSystem';
 import {
+  RESOURCE_PICKUP_RADIUS_M,
+  TREE_SPECIES_CATALOG,
+  pickBestResourceCandidate,
+  resolveInteractPriority,
+  selectTreeSpeciesForZone,
+  stepHarvestStrike,
+} from './interactPriority';
+import {
   APPEARANCE_PATTERNS,
   buildCleanUrlAfterHandoff,
   createPresetSave,
@@ -152,14 +160,23 @@ import {
   CARAVAN_ROUTE_WAYPOINTS,
   RAID_TACTICS_CATALOG,
   WORLD_EVENT_ANCHORS,
+  WORLD_EVENT_INITIAL_GRACE_SECONDS,
   computeAlphaBeastStats,
   createWorldEvent,
   getRaiderRoleForTactic,
   pickNextWorldEventKind,
   selectRaidTactic,
+  shouldAutoSpawnWorldEvent,
   stepCaravanMovement,
   tickWorldEvent,
 } from './worldEventsSystem';
+import {
+  FLIER_STALL_TIMEOUT_SEC,
+  computeFlierCombatMove2D,
+  computeFlierCombatRangeSpec,
+  createFlierWatchdogState,
+  stepFlierWatchdog,
+} from './flierCombat';
 import {
   MAX_SHARED_SAVE_BYTES,
   clampWorldCoord,
@@ -242,9 +259,11 @@ import {
   computeSettlementGateWaypoint,
   computeWallAndGateMaxHp,
   computeWallSiegeDamage,
+  distancePointToWallSurface2D,
   enforceUnbreachedSettlementPerimeter,
   findClosestWallAtPoint,
   getWalkableSurfaceHeightAt,
+  isSegmentBlockedByIntactWall,
   isSettlementPerimeterBreached,
   resolveSiegePriorityTarget,
   resolveWallsCollision,
@@ -5489,6 +5508,388 @@ test('wildPerimeterGuard blocks spawning and pushes both ground and flying wild 
   assert.equal(outside.x, 10);
   assert.equal(outside.z, 10);
 });
+
+test('distancePointToWallSurface2D measures exact OBB surface reach on wide and rotated gates/walls', () => {
+  const wideGate: SolidWallCollider = {
+    id: 'gate_wide',
+    ownerId: 'player',
+    centerX: 0,
+    centerZ: 0,
+    halfWidth: 4.5,
+    halfDepth: 0.8,
+    yaw: 0,
+    hp: 600,
+    maxHp: 600,
+    isGate: true,
+    isOpen: false,
+    destroyed: false,
+  };
+  // Enemy collides with front face near the corner of a wide gate: center distance is ~4.7m, surface distance is only 0.9m!
+  const cornerHit = distancePointToWallSurface2D(4.2, 1.7, wideGate);
+  assert.ok(Math.hypot(4.2, 1.7) > 4.5, 'Center distance should exceed 4.5m');
+  assert.ok(Math.abs(cornerHit.dist - 0.9) < 1e-6, `Expected surface dist 0.9m, got ${cornerHit.dist}`);
+  assert.ok(Math.abs(cornerHit.nearestX - 4.2) < 1e-6);
+  assert.ok(Math.abs(cornerHit.nearestZ - 0.8) < 1e-6);
+
+  // Rotated wall (yaw = PI/2): local X runs along world -Z, local Z runs along world +X
+  const rotatedWall: SolidWallCollider = {
+    ...wideGate,
+    id: 'wall_rot',
+    yaw: Math.PI / 2,
+  };
+  const rotHit = distancePointToWallSurface2D(1.8, -3.0, rotatedWall);
+  assert.ok(Math.abs(rotHit.dist - 1.0) < 1e-5, `Expected rotated surface dist 1.0m, got ${rotHit.dist}`);
+  assert.ok(Math.abs(rotHit.nearestX - 0.8) < 1e-5);
+  assert.ok(Math.abs(rotHit.nearestZ - -3.0) < 1e-5);
+});
+
+test('ground raiders target intact Gate/Wall when defender is behind intact wall or raider is stuck, then immediately pivot after breach', () => {
+  const mkWall = (id: string, cx: number, cz: number, isGate: boolean, isMainHall: boolean, destroyed = false): SolidWallCollider => ({
+    id,
+    ownerId: 'player',
+    centerX: cx,
+    centerZ: cz,
+    halfWidth: isMainHall ? 3.5 : 4.2,
+    halfDepth: isMainHall ? 3.5 : 0.8,
+    yaw: isGate ? Math.PI / 2 : 0,
+    hp: destroyed ? 0 : 500,
+    maxHp: 500,
+    isGate,
+    isMainHall,
+    isStructure: false,
+    isOpen: false,
+    destroyed,
+  });
+
+  const sealedWalls = [
+    mkWall('gate_w', -14, 0, true, false),
+    mkWall('wall_n', 0, -14, false, false),
+    mkWall('main_hall', 0, 0, false, true),
+  ];
+
+  // Segment from outside (-18, 0) to player inside (-6, 0) is blocked by intact west gate
+  assert.equal(isSegmentBlockedByIntactWall(-18, 0, -6, 0, sealedWalls, 'player'), true);
+  // Segment to player standing OUTSIDE the gate (-24, 0) has clear LOS
+  assert.equal(isSegmentBlockedByIntactWall(-18, 0, -24, 0, sealedWalls, 'player'), false);
+
+  // 1) Ground melee raider outside sealed city while player hides behind intact gate -> targets Gate FIRST!
+  const behindWall = resolveEnemyCombatPriority({
+    posX: -17,
+    posZ: 0,
+    provokedTimer: 0,
+    provokedTargetKind: null,
+    provokedAllyId: null,
+    defenders: [{ id: 'player', kind: 'player', x: -8, z: 0, alive: true }],
+    engageRadius: 28,
+    siegeTargetOwnerId: 'player',
+    walls: sealedWalls,
+    canFly: false,
+    isRanged: false,
+    respectIntactWallBlocking: true,
+    stuckAgainstPerimeter: false,
+  });
+  assert.equal(behindWall.kind, 'gate');
+  assert.equal(behindWall.targetId, 'gate_w');
+
+  // 2) Player steps OUTSIDE the wall within 15m (clear LOS) -> raider immediately switches to player!
+  const clearLosPlayer = resolveEnemyCombatPriority({
+    posX: -17,
+    posZ: 0,
+    provokedTimer: 0,
+    provokedTargetKind: null,
+    provokedAllyId: null,
+    defenders: [{ id: 'player', kind: 'player', x: -29, z: 2, alive: true }],
+    engageRadius: 28,
+    siegeTargetOwnerId: 'player',
+    walls: sealedWalls,
+    canFly: false,
+    isRanged: false,
+    respectIntactWallBlocking: true,
+    stuckAgainstPerimeter: true,
+  });
+  assert.equal(clearLosPlayer.kind, 'player');
+  assert.equal(clearLosPlayer.targetId, 'player');
+
+  // 3) Raider stuck against perimeter with no clear-LOS defender nearby -> immediately targets Gate!
+  const stuckRaider = resolveEnemyCombatPriority({
+    posX: 0,
+    posZ: -16,
+    provokedTimer: 0,
+    provokedTargetKind: null,
+    provokedAllyId: null,
+    defenders: [{ id: 'player', kind: 'player', x: 0, z: -6, alive: true }],
+    engageRadius: 28,
+    siegeTargetOwnerId: 'player',
+    walls: sealedWalls,
+    canFly: false,
+    isRanged: false,
+    respectIntactWallBlocking: true,
+    stuckAgainstPerimeter: true,
+  });
+  assert.equal(stuckRaider.kind, 'gate');
+  assert.equal(stuckRaider.targetId, 'gate_w');
+
+  // 4) Once gate is destroyed, LOS is open and raider immediately targets player inside!
+  const breachedWalls = sealedWalls.map((w) => (w.id === 'gate_w' ? { ...w, destroyed: true, hp: 0 } : w));
+  assert.equal(isSegmentBlockedByIntactWall(-18, 0, -6, 0, breachedWalls, 'player'), false);
+  const afterBreach = resolveEnemyCombatPriority({
+    posX: -16,
+    posZ: 0,
+    provokedTimer: 0,
+    provokedTargetKind: null,
+    provokedAllyId: null,
+    defenders: [{ id: 'player', kind: 'player', x: -6, z: 0, alive: true }],
+    engageRadius: 28,
+    siegeTargetOwnerId: 'player',
+    walls: breachedWalls,
+    canFly: false,
+    isRanged: false,
+    respectIntactWallBlocking: true,
+    stuckAgainstPerimeter: false,
+  });
+  assert.equal(afterBreach.kind, 'player');
+  assert.equal(afterBreach.targetId, 'player');
+});
+
+test('flierCombat enforces 2D XZ stopDistance <= 0.85 * attackRange, smooth circling, and 1.5s anti-freeze watchdog', () => {
+  const rangedSpec = computeFlierCombatRangeSpec('ranged', 17.5);
+  const meleeSpec = computeFlierCombatRangeSpec('melee', 3.2);
+  assert.ok(rangedSpec.stopDistance <= rangedSpec.attackRange * 0.85);
+  assert.ok(meleeSpec.stopDistance <= meleeSpec.attackRange * 0.85);
+
+  const out = { vx: 0, vz: 0, dist2D: 0, inAttackRange: false, isOrbiting: false };
+  // Inside ranged sweet spot: still inAttackRange AND actively orbiting (never frozen at vx=0, vz=0)
+  computeFlierCombatMove2D(out, {
+    posX: 12,
+    posZ: 0,
+    targetX: 0,
+    targetZ: 0,
+    spec: rangedSpec,
+    speed: 6.0,
+    strafeSign: 1,
+    nudgeActive: false,
+    mode: 'ranged',
+  });
+  assert.equal(out.inAttackRange, true);
+  assert.equal(out.isOrbiting, true);
+  assert.ok(Math.hypot(out.vx, out.vz) > 1.5, 'Ranged flier must smoothly orbit instead of halting at zero velocity');
+
+  // Watchdog triggers recovery after > 1.5s of stall with active target and zero attacks
+  assert.equal(FLIER_STALL_TIMEOUT_SEC, 1.5);
+  const wdState = createFlierWatchdogState(10, 10, 0);
+  const initialSign = wdState.strafeSign;
+  let res = stepFlierWatchdog(wdState, { posX: 10.05, posZ: 10.02, hasTarget: true, attackedThisTick: false, dt: 1.0 });
+  assert.equal(res.unstuckTriggered, false);
+  res = stepFlierWatchdog(wdState, { posX: 10.08, posZ: 10.05, hasTarget: true, attackedThisTick: false, dt: 0.6 });
+  assert.equal(res.unstuckTriggered, true);
+  assert.equal(res.resetAttackCd, true);
+  assert.equal(res.nudgeActive, true);
+  assert.equal(res.strafeSign, -initialSign);
+});
+
+test('automatic world events respect 10-minute (600s) initial grace period before auto-spawning', () => {
+  assert.equal(WORLD_EVENT_INITIAL_GRACE_SECONDS, 600);
+  assert.equal(shouldAutoSpawnWorldEvent({ worldElapsedSec: 0, hasActiveEvent: false, cooldownTimer: 0 }), false);
+  assert.equal(shouldAutoSpawnWorldEvent({ worldElapsedSec: 300, hasActiveEvent: false, cooldownTimer: 0 }), false);
+  assert.equal(shouldAutoSpawnWorldEvent({ worldElapsedSec: 599.9, hasActiveEvent: false, cooldownTimer: 0 }), false);
+  assert.equal(shouldAutoSpawnWorldEvent({ worldElapsedSec: 600, hasActiveEvent: false, cooldownTimer: 0 }), true);
+  assert.equal(shouldAutoSpawnWorldEvent({ worldElapsedSec: 650, hasActiveEvent: true, cooldownTimer: 0 }), false);
+  assert.equal(shouldAutoSpawnWorldEvent({ worldElapsedSec: 650, hasActiveEvent: false, cooldownTimer: 12 }), false);
+});
+
+test('resolveInteractPriority enforces strict [E] hierarchy so resources near water ALWAYS beat drinking water', () => {
+  // Stone or pearl right next to a lake/shore MUST beat drinking water and fish!
+  const stoneAtLake = resolveInteractPriority({
+    hasReviveAlly: false,
+    hasBossDrop: false,
+    hasSpaceport: false,
+    hasOwnCamp: false,
+    hasDiplomacyNpc: false,
+    nearestResource: { kind: 'stone', distance: 2.1, id: 'stone_lake' },
+    hasFish: true,
+    hasLakeWater: true,
+    hasShoreWater: true,
+  });
+  assert.equal(stoneAtLake.category, 'resource');
+  assert.equal(stoneAtLake.resource.kind, 'stone');
+
+  const pearlInBay = resolveInteractPriority({
+    hasReviveAlly: false,
+    hasBossDrop: false,
+    hasSpaceport: false,
+    hasOwnCamp: false,
+    hasDiplomacyNpc: false,
+    nearestResource: { kind: 'pearl', distance: 3.1, id: 'pearl_0' },
+    hasFish: true,
+    hasLakeWater: false,
+    hasShoreWater: true,
+  });
+  assert.equal(pearlInBay.category, 'resource');
+  assert.equal(pearlInBay.resource.kind, 'pearl');
+
+  // Camp / diplomacy / revive strictly beat resources
+  const campBeatsRes = resolveInteractPriority({
+    hasReviveAlly: false,
+    hasBossDrop: false,
+    hasSpaceport: false,
+    hasOwnCamp: true,
+    hasDiplomacyNpc: false,
+    nearestResource: { kind: 'tree', distance: 1.5, id: 'tree_0' },
+    hasFish: false,
+    hasLakeWater: true,
+    hasShoreWater: false,
+  });
+  assert.equal(campBeatsRes.category, 'camp');
+
+  // Fish beats water when no resource is within 3.4m
+  const fishBeatsWater = resolveInteractPriority({
+    hasReviveAlly: false,
+    hasBossDrop: false,
+    hasSpaceport: false,
+    hasOwnCamp: false,
+    hasDiplomacyNpc: false,
+    nearestResource: { kind: 'stone', distance: RESOURCE_PICKUP_RADIUS_M + 0.5, id: 'stone_far' },
+    hasFish: true,
+    hasLakeWater: true,
+    hasShoreWater: true,
+  });
+  assert.equal(fishBeatsWater.category, 'fish');
+
+  // Drink water ONLY triggers when NO resource, NO fish, and NO priority-1 object is in range
+  const drinkLake = resolveInteractPriority({
+    hasReviveAlly: false,
+    hasBossDrop: false,
+    hasSpaceport: false,
+    hasOwnCamp: false,
+    hasDiplomacyNpc: false,
+    nearestResource: null,
+    hasFish: false,
+    hasLakeWater: true,
+    hasShoreWater: true,
+  });
+  assert.equal(drinkLake.category, 'drink_lake');
+
+  const drinkShore = resolveInteractPriority({
+    hasReviveAlly: false,
+    hasBossDrop: false,
+    hasSpaceport: false,
+    hasOwnCamp: false,
+    hasDiplomacyNpc: false,
+    nearestResource: null,
+    hasFish: false,
+    hasLakeWater: false,
+    hasShoreWater: true,
+  });
+  assert.equal(drinkShore.category, 'drink_shore');
+
+  // pickBestResourceCandidate selects closest within radius and favors rarer pickups on close ties
+  const best = pickBestResourceCandidate([
+    { kind: 'tree', distance: 2.0, id: 't1' },
+    { kind: 'pearl', distance: 2.08, id: 'p1' },
+    { kind: 'stone', distance: 4.5, id: 's_far' },
+  ]);
+  assert.equal(best?.id, 'p1');
+});
+
+test('TREE_SPECIES_CATALOG has >= 10 distinct species with small/medium/large hit & wood yield graduation and multi-hit chopping', () => {
+  assert.ok(TREE_SPECIES_CATALOG.length >= 10, `Expected >= 10 tree species, got ${TREE_SPECIES_CATALOG.length}`);
+  const uniqueIds = new Set(TREE_SPECIES_CATALOG.map((s) => s.id));
+  assert.equal(uniqueIds.size, TREE_SPECIES_CATALOG.length);
+
+  const byClass = new Set(TREE_SPECIES_CATALOG.map((s) => s.sizeClass));
+  assert.equal(byClass.has('small'), true);
+  assert.equal(byClass.has('medium'), true);
+  assert.equal(byClass.has('large'), true);
+
+  for (const spec of TREE_SPECIES_CATALOG) {
+    assert.ok(spec.respawnSec >= 100, `Tree ${spec.id} respawnSec should be >= 100s (3x slower), got ${spec.respawnSec}`);
+    if (spec.sizeClass === 'small') {
+      assert.equal(spec.maxHits, 2);
+      assert.equal(spec.woodYield, 2);
+    } else if (spec.sizeClass === 'medium') {
+      assert.equal(spec.maxHits, 3);
+      assert.equal(spec.woodYield, 3);
+    } else {
+      assert.ok(spec.maxHits === 4 || spec.maxHits === 5, `Large tree ${spec.id} must require 4-5 hits`);
+      assert.equal(spec.woodYield, 4);
+    }
+  }
+
+  // Multi-hit step progression for a 3-hit medium tree
+  const h1 = stepHarvestStrike(0, 3);
+  assert.equal(h1.depleted, false);
+  assert.equal(h1.hitsTaken, 1);
+  const h2 = stepHarvestStrike(h1.hitsTaken, 3);
+  assert.equal(h2.depleted, false);
+  assert.equal(h2.hitsTaken, 2);
+  const h3 = stepHarvestStrike(h2.hitsTaken, 3);
+  assert.equal(h3.depleted, true);
+  assert.equal(h3.hitsTaken, 3);
+});
+
+test('AllyCarrySatchel cleanly tracks and formats gathered pearls alongside wood/stone/ore', () => {
+  let satchel = addToAllyCarrySatchel(null, 'wood', 2);
+  satchel = addToAllyCarrySatchel(satchel, 'pearl', 1);
+  assert.equal(satchel.wood, 2);
+  assert.equal(satchel.pearl, 1);
+  assert.equal(satchel.totalUnits, 3);
+  const summary = formatAllyCarrySummary(satchel);
+  assert.ok(summary.includes('+2 дерева'));
+  assert.ok(summary.includes('+1 жемчуга'));
+});
+
+test('selectTreeSpeciesForZone creates cohesive biome groves (beach palms, lakeside willows, separated inland forests)', () => {
+  // Sandy beaches strictly spawn palms
+  assert.equal(
+    selectTreeSpeciesForZone({ x: 4, z: 20, biome: 'beach', elevation: 1.0, nearMiniLake: false, edgeJitter: 0.5 }),
+    'palm',
+  );
+  // Inland mini-lake shores strictly spawn weeping willows
+  assert.equal(
+    selectTreeSpeciesForZone({ x: 86, z: -28, biome: 'plains', elevation: 3.4, nearMiniLake: true, edgeJitter: 0.5 }),
+    'willow',
+  );
+  // Water returns null
+  assert.equal(
+    selectTreeSpeciesForZone({ x: -12, z: 0, biome: 'shallow_water', elevation: -1.0, nearMiniLake: false }),
+    null,
+  );
+  // Distinct cohesive inland groves instead of random mixed scatter
+  assert.equal(
+    selectTreeSpeciesForZone({ x: 40, z: -50, biome: 'forest', elevation: 4.0, nearMiniLake: false, edgeJitter: 0.2 }),
+    'birch',
+  );
+  assert.equal(
+    selectTreeSpeciesForZone({ x: 100, z: -70, biome: 'forest', elevation: 5.0, nearMiniLake: false, edgeJitter: 0.2 }),
+    'oak',
+  );
+  assert.equal(
+    selectTreeSpeciesForZone({ x: 165, z: -75, biome: 'forest', elevation: 5.0, nearMiniLake: false, edgeJitter: 0.2 }),
+    'maple',
+  );
+  assert.equal(
+    selectTreeSpeciesForZone({ x: 150, z: 10, biome: 'plains', elevation: 5.0, nearMiniLake: false, edgeJitter: 0.2 }),
+    'sakura',
+  );
+  assert.equal(
+    selectTreeSpeciesForZone({ x: 52, z: 42, biome: 'plains', elevation: 4.0, nearMiniLake: false, edgeJitter: 0.2 }),
+    'cypress',
+  );
+  assert.equal(
+    selectTreeSpeciesForZone({ x: 180, z: 60, biome: 'plains', elevation: 6.0, nearMiniLake: false, edgeJitter: 0.2 }),
+    'baobab',
+  );
+  assert.equal(
+    selectTreeSpeciesForZone({ x: 145, z: 120, biome: 'mountains', elevation: 15.0, nearMiniLake: false, edgeJitter: 0.2 }),
+    'spruce',
+  );
+  assert.equal(
+    selectTreeSpeciesForZone({ x: 118, z: 78, biome: 'mountains', elevation: 10.0, nearMiniLake: false, edgeJitter: 0.2 }),
+    'pine',
+  );
+});
+
+
 
 
 

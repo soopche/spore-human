@@ -479,13 +479,14 @@ export function nextGatherFocus(current: GatherFocusCycle): GatherFocusCycle {
 
 export const ALLY_CARRY_RETURN_THRESHOLD = 5;
 
-export type AllyCarryResourceKind = 'wood' | 'stone' | 'ore' | 'fruit';
+export type AllyCarryResourceKind = 'wood' | 'stone' | 'ore' | 'fruit' | 'pearl';
 
 export interface AllyCarrySatchel {
   wood: number;
   stone: number;
   ore: number;
   fruit: number;
+  pearl: number;
   ammoAdd: number;
   totalUnits: number;
   lastKind: AllyCarryResourceKind;
@@ -499,6 +500,7 @@ export function createEmptyAllyCarrySatchel(
     stone: 0,
     ore: 0,
     fruit: 0,
+    pearl: 0,
     ammoAdd: 0,
     totalUnits: 0,
     lastKind,
@@ -533,6 +535,7 @@ export function formatAllyCarrySummary(satchel: AllyCarrySatchel): string {
   if (satchel.stone > 0) parts.push(`+${satchel.stone} камня`);
   if (satchel.ore > 0) parts.push(`+${satchel.ore} руды`);
   if (satchel.fruit > 0) parts.push(`+${satchel.fruit} плодов`);
+  if (satchel.pearl > 0) parts.push(`+${satchel.pearl} жемчуга`);
   return parts.join(', ');
 }
 

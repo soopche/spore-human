@@ -145,11 +145,27 @@ export const WORLD_EVENT_ANCHORS: WorldEventAnchor[] = [
   { x: 158, z: 54, biomeHint: 'Предгорье вулкана' },
 ];
 
-export const WORLD_EVENT_FIRST_DELAY_SEC = 55;
+export const WORLD_EVENT_INITIAL_GRACE_SECONDS = 600;
+export const WORLD_EVENT_FIRST_DELAY_SEC = WORLD_EVENT_INITIAL_GRACE_SECONDS;
 export const WORLD_EVENT_SPAWN_INTERVAL_SEC = 165;
 export const WORLD_EVENT_DURATION_SEC = 150;
 export const CARAVAN_CAPTURE_SECONDS = 20.0;
 export const CARAVAN_INTERACT_RADIUS = 11.5;
+
+/**
+ * Pure scheduler gate for automatic random world events (caravan, meteor, obelisk, alpha hunt).
+ * Suppresses automatic spawning during the first 10 minutes (600s) of a match so early-game
+ * progression stays focused; manual Dev-panel triggers bypass this check.
+ */
+export function shouldAutoSpawnWorldEvent(params: {
+  worldElapsedSec: number;
+  hasActiveEvent: boolean;
+  cooldownTimer: number;
+}): boolean {
+  if (params.hasActiveEvent) return false;
+  if (params.worldElapsedSec < WORLD_EVENT_INITIAL_GRACE_SECONDS) return false;
+  return params.cooldownTimer <= 0;
+}
 
 /**
  * Scenic closed land loop across the island clear of water and all 5 settlement rings (even Era 6's 24m wallRadius).

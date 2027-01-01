@@ -9,6 +9,7 @@ import {
 import {
   SolidWallCollider,
   computeSettlementGateWaypoint,
+  isSegmentBlockedByIntactWall,
   isSettlementPerimeterBreached,
   resolveSiegePriorityTarget,
 } from './wallCollision';
@@ -781,6 +782,20 @@ export interface EnemyCombatPriorityParams {
   /** Settlement ownerId being raided/besieged (e.g. 'player' / homeSettlementId), or null if not besieging. */
   siegeTargetOwnerId: string | null;
   walls: SolidWallCollider[];
+  /** True for winged enemies that can fly over intact perimeter walls. */
+  canFly?: boolean;
+  /** True for ranged archers who can fire over/across walls at nearby defenders. */
+  isRanged?: boolean;
+  /**
+   * When true (ground melee raiders besieging a sealed city), defenders hiding behind an intact
+   * perimeter wall are treated as unreachable until a Gate/Wall segment is breached.
+   */
+  respectIntactWallBlocking?: boolean;
+  /**
+   * True when a ground raider marching toward the city moved < 0.3m over 1.0s against a closed
+   * perimeter -> guarantees immediate fallback to Priority 1 Gate or Priority 2 nearest Wall!
+   */
+  stuckAgainstPerimeter?: boolean;
 }
 
 export interface EnemyCombatDecision {
@@ -794,11 +809,12 @@ export interface EnemyCombatDecision {
 /**
  * Pure enemy combat target priority solver:
  * 1) ALWAYS retaliate immediately when hit (`provokedTimer > 0`) and prioritize living Player / Player Squad / City Guard
- *    within engage range BEFORE ever hitting gates or buildings!
- * 2) When no player/ally defender is engaging nearby and besieging a sealed city: target the City Gate FIRST (`preferGate: true`)
- *    so raiders concentrate on smashing open the entrance and entering the city.
- * 3) The instant the Gate or any wall is breached: pivot straight to the Main Building (`isMainHall`),
- *    while STILL turning back immediately to fight the player or squad if attacked!
+ *    within aggro/engage range (without an intact blocking wall for ground melee) BEFORE hitting gates or buildings!
+ * 2) When besieging a sealed city and either no reachable defender is outside the walls OR a ground raider
+ *    is blocked/stuck against a closed perimeter (`stuckAgainstPerimeter` / wall LOS blocked):
+ *    target the nearest intact City Gate FIRST (`preferGate: true`) or nearest intact Wall SECOND.
+ * 3) The instant the Gate or any wall is breached: immediately retarget living defenders / player inside
+ *    or pivot straight to the Main Building (`isMainHall`).
  */
 export function resolveEnemyCombatPriority(
   params: EnemyCombatPriorityParams
@@ -813,21 +829,45 @@ export function resolveEnemyCombatPriority(
     engageRadius,
     siegeTargetOwnerId,
     walls,
+    canFly = false,
+    isRanged = false,
+    respectIntactWallBlocking = false,
+    stuckAgainstPerimeter = false,
   } = params;
   const provokedRange = params.provokedMaxRange ?? 65;
+  const citySealed = Boolean(
+    siegeTargetOwnerId && !isSettlementPerimeterBreached(siegeTargetOwnerId, walls)
+  );
+  const checkWallBlock = Boolean(
+    respectIntactWallBlocking && !canFly && citySealed && siegeTargetOwnerId
+  );
+
+  const isBlockedBySiegeWall = (d: EnemyDefenderCandidate): boolean => {
+    if (!checkWallBlock || !siegeTargetOwnerId) return false;
+    return isSegmentBlockedByIntactWall(posX, posZ, d.x, d.z, walls, siegeTargetOwnerId);
+  };
 
   let closestDefender: EnemyDefenderCandidate | null = null;
   let closestDefenderDist = Infinity;
+  let closestReachable: EnemyDefenderCandidate | null = null;
+  let closestReachableDist = Infinity;
   let provokedDefender: EnemyDefenderCandidate | null = null;
   let provokedDefenderDist = Infinity;
+  let provokedReachable = false;
 
   for (let i = 0; i < defenders.length; i++) {
     const d = defenders[i];
     if (!d.alive) continue;
     const dist = Math.hypot(d.x - posX, d.z - posZ);
+    const blocked = isBlockedBySiegeWall(d);
+
     if (dist < closestDefenderDist) {
       closestDefenderDist = dist;
       closestDefender = d;
+    }
+    if (!blocked && dist < closestReachableDist) {
+      closestReachableDist = dist;
+      closestReachable = d;
     }
     if (provokedTimer > 0) {
       const matchesProvoker =
@@ -836,23 +876,68 @@ export function resolveEnemyCombatPriority(
       if (matchesProvoker && dist <= provokedRange) {
         provokedDefender = d;
         provokedDefenderDist = dist;
+        provokedReachable = !blocked || (isRanged && dist <= 18.5);
       }
     }
   }
 
-  // Priority 1A: If an attacker is right in melee interception range (<= 11m), ALWAYS fight the closest living defender!
-  if (closestDefender && closestDefenderDist <= 11.0) {
+  const pickSiegeTarget = (): EnemyCombatDecision | null => {
+    if (!siegeTargetOwnerId) return null;
+    const siege = resolveSiegePriorityTarget(
+      siegeTargetOwnerId,
+      posX,
+      posZ,
+      walls,
+      { preferGate: true }
+    );
+    if (!siege.targetWall) return null;
+    const kind =
+      siege.stage === 'attack_hall'
+        ? 'main_hall'
+        : siege.targetWall.isGate
+          ? 'gate'
+          : 'breach_wall';
     return {
-      kind: closestDefender.kind,
-      targetId: closestDefender.id,
+      kind,
+      targetId: siege.targetWall.id,
+      wall: siege.targetWall,
+      x: siege.targetWall.centerX,
+      z: siege.targetWall.centerZ,
+    };
+  };
+
+  // Priority 0: If a ground raider got stuck against a closed perimeter, immediately switch to Gate/Wall siege
+  // UNLESS a reachable defender (clear LOS, no intact wall between them) is right in melee/aggro range (<= 15.5m)!
+  if (stuckAgainstPerimeter && citySealed && !canFly) {
+    if (closestReachable && closestReachableDist <= 15.5) {
+      return {
+        kind: closestReachable.kind,
+        targetId: closestReachable.id,
+        wall: null,
+        x: closestReachable.x,
+        z: closestReachable.z,
+      };
+    }
+    const forcedSiege = pickSiegeTarget();
+    if (forcedSiege) return forcedSiege;
+  }
+
+  // Priority 1A: If a reachable defender (clear LOS) is within close/aggro range (<= 15.5m), ALWAYS engage them!
+  const directPool = checkWallBlock ? closestReachable : closestDefender;
+  const directDist = checkWallBlock ? closestReachableDist : closestDefenderDist;
+  if (directPool && directDist <= 15.5) {
+    return {
+      kind: directPool.kind,
+      targetId: directPool.id,
       wall: null,
-      x: closestDefender.x,
-      z: closestDefender.z,
+      x: directPool.x,
+      z: directPool.z,
     };
   }
 
-  // Priority 1B: If recently hit by the player or an ally (even from bow/sniper range!), retaliate against them!
-  if (provokedDefender && provokedDefenderDist <= provokedRange) {
+  // Priority 1B: If recently hit by the player or an ally (even from bow/sniper range!), retaliate immediately!
+  // (If ground melee raider was shot by someone hiding behind an intact sealed wall, fall through to smash Gate/Wall!)
+  if (provokedDefender && provokedDefenderDist <= provokedRange && (!checkWallBlock || provokedReachable)) {
     return {
       kind: provokedDefender.kind,
       targetId: provokedDefender.id,
@@ -862,8 +947,25 @@ export function resolveEnemyCombatPriority(
     };
   }
 
-  // Priority 1C: Engage any living player or squad member within engage radius (or extended radius if provoked)
+  // Priority 1C: Engage any reachable living player or squad member within engage radius (or extended radius if provoked)
   const effectiveEngage = provokedTimer > 0 ? Math.max(engageRadius, 36) : engageRadius;
+  if (directPool && directDist <= effectiveEngage) {
+    return {
+      kind: directPool.kind,
+      targetId: directPool.id,
+      wall: null,
+      x: directPool.x,
+      z: directPool.z,
+    };
+  }
+
+  // Priority 2 & 3: Besiege City Gate FIRST while sealed -> pivot to Main Hall immediately once breached!
+  const siegeDecision = pickSiegeTarget();
+  if (siegeDecision) {
+    return siegeDecision;
+  }
+
+  // Fallback for non-siege garrison/patrol enemies if wall-check filtered out everyone
   if (closestDefender && closestDefenderDist <= effectiveEngage) {
     return {
       kind: closestDefender.kind,
@@ -872,32 +974,6 @@ export function resolveEnemyCombatPriority(
       x: closestDefender.x,
       z: closestDefender.z,
     };
-  }
-
-  // Priority 2 & 3: Besiege City Gate FIRST while sealed -> pivot to Main Hall immediately once breached!
-  if (siegeTargetOwnerId) {
-    const siege = resolveSiegePriorityTarget(
-      siegeTargetOwnerId,
-      posX,
-      posZ,
-      walls,
-      { preferGate: true }
-    );
-    if (siege.targetWall) {
-      const kind =
-        siege.stage === 'attack_hall'
-          ? 'main_hall'
-          : siege.targetWall.isGate
-            ? 'gate'
-            : 'breach_wall';
-      return {
-        kind,
-        targetId: siege.targetWall.id,
-        wall: siege.targetWall,
-        x: siege.targetWall.centerX,
-        z: siege.targetWall.centerZ,
-      };
-    }
   }
 
   return { kind: 'none', targetId: null, wall: null, x: posX, z: posZ };

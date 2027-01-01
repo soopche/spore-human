@@ -3444,11 +3444,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     const recruitedAllies = hud.squadMembers.filter((m) => m.recruited);
                     const commander = recruitedAllies.find((m) => m.isCommander) ?? null;
                     const regularAllies = recruitedAllies.filter((m) => !m.isCommander);
-                    const carryLabels: Record<'wood' | 'stone' | 'ore' | 'fruit', { icon: ResourceIconKind }> = {
+                    const carryLabels: Record<'wood' | 'stone' | 'ore' | 'fruit' | 'pearl', { icon: ResourceIconKind }> = {
                       wood: { icon: 'wood' },
                       stone: { icon: 'stone' },
                       ore: { icon: 'ore' },
                       fruit: { icon: 'food' },
+                      pearl: { icon: 'pearls' },
                     };
                     const selectedProf = getSquadClassProfile(hireRole);
                     const willBeCommander = !commander && !hud.recruitQueue?.some((q) => q.isCommander);
