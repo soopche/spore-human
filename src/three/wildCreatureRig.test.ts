@@ -77,6 +77,12 @@ test('Wild rigs strictly share pooled BufferGeometries and static Materials acro
             `${arch}: mesh "${obj.name}" must reuse geometry from WildGeoPool instead of allocating a new BufferGeometry`
           );
 
+          assert.equal(
+            obj.receiveShadow,
+            false,
+            `${arch}: mesh "${obj.name}" must have receiveShadow=false for 60 FPS safety`
+          );
+
           if (obj.castShadow) {
             shadowCasters++;
             assert.ok(

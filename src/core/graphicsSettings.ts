@@ -15,6 +15,8 @@ export interface GraphicsSettings {
   effectsDetail: EffectsDetail;
   /** Toggles purely decorative ground foliage (grass blades, bushes, shells) without hiding harvestables. */
   showFoliageDecor: boolean;
+  /** Smoothly animates felled trees growing from sapling to full height over 180s (off by default for max FPS). */
+  animateTreeGrowth: boolean;
   fpsCap: FpsCapOption;
 }
 
@@ -39,6 +41,7 @@ export const GRAPHICS_PRESETS: Record<Exclude<GraphicsPresetId, 'custom'>, Graph
       simplifiedAnimations: true,
       effectsDetail: 'minimal',
       showFoliageDecor: false,
+      animateTreeGrowth: false,
       fpsCap: 30,
     },
   },
@@ -53,6 +56,7 @@ export const GRAPHICS_PRESETS: Record<Exclude<GraphicsPresetId, 'custom'>, Graph
       simplifiedAnimations: true,
       effectsDetail: 'low',
       showFoliageDecor: false,
+      animateTreeGrowth: false,
       fpsCap: 45,
     },
   },
@@ -67,6 +71,7 @@ export const GRAPHICS_PRESETS: Record<Exclude<GraphicsPresetId, 'custom'>, Graph
       simplifiedAnimations: false,
       effectsDetail: 'medium',
       showFoliageDecor: true,
+      animateTreeGrowth: false,
       fpsCap: 60,
     },
   },
@@ -81,6 +86,7 @@ export const GRAPHICS_PRESETS: Record<Exclude<GraphicsPresetId, 'custom'>, Graph
       simplifiedAnimations: false,
       effectsDetail: 'high',
       showFoliageDecor: true,
+      animateTreeGrowth: false,
       fpsCap: 0,
     },
   },
@@ -113,6 +119,7 @@ export function detectMatchingPreset(
       s.simplifiedAnimations === ref.simplifiedAnimations &&
       s.effectsDetail === ref.effectsDetail &&
       s.showFoliageDecor === ref.showFoliageDecor &&
+      s.animateTreeGrowth === ref.animateTreeGrowth &&
       s.fpsCap === ref.fpsCap
     ) {
       return id;
@@ -152,6 +159,10 @@ export function normalizeGraphicsSettings(raw: unknown): GraphicsSettings {
     typeof obj.showFoliageDecor === 'boolean'
       ? obj.showFoliageDecor
       : fallback.showFoliageDecor;
+  const animateTreeGrowth =
+    typeof obj.animateTreeGrowth === 'boolean'
+      ? obj.animateTreeGrowth
+      : fallback.animateTreeGrowth;
   const fpsCap = validFps.includes(obj.fpsCap as FpsCapOption)
     ? (obj.fpsCap as FpsCapOption)
     : fallback.fpsCap;
@@ -163,6 +174,7 @@ export function normalizeGraphicsSettings(raw: unknown): GraphicsSettings {
     simplifiedAnimations,
     effectsDetail,
     showFoliageDecor,
+    animateTreeGrowth,
     fpsCap,
   };
 

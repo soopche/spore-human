@@ -1973,7 +1973,24 @@ export function buildWildCreatureMesh(
   shadow.scale.setScalar(shadowRadius);
   shadow.position.y = 0.025;
   shadow.visible = !isAquaticArchetype && !isFlyingArchetype;
+  shadow.castShadow = false;
+  shadow.receiveShadow = false;
   root.add(shadow);
+
+  // Explicit 60 FPS shadow safety: disable receiveShadow on all animal meshes and ensure
+  // small details (eyes, pupils, lids, ears, horns, teeth, claws, spikes, contact shadow) never cast shadows.
+  root.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) {
+      obj.receiveShadow = false;
+      if (
+        obj.name === 'wild_contact_shadow' ||
+        obj.name.startsWith('wild_eye') ||
+        obj.name.startsWith('wild_detail')
+      ) {
+        obj.castShadow = false;
+      }
+    }
+  });
 
   return {
     root,

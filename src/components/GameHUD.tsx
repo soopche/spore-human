@@ -3687,7 +3687,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                               hud.dnaPoints >= upCost.dna &&
                               hud.campResources.wood >= upCost.wood &&
                               hud.campResources.stone >= upCost.stone &&
-                              hud.campResources.ore >= upCost.ore
+                              hud.campResources.ore >= upCost.ore &&
+                              hud.pearls >= (upCost.pearl ?? 0)
                           );
                           const cmdStats = computeAllyStats(commander.role, commander.level, hud.eraIndex, {
                             isCommander: true,
@@ -3760,6 +3761,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                                     )}
                                     {upCost.ore > 0 && (
                                       <span className="inline-flex items-center gap-0.5"><ResourceIcon kind="ore" size={11} />{upCost.ore}</span>
+                                    )}
+                                    {(upCost.pearl ?? 0) > 0 && (
+                                      <span className="inline-flex items-center gap-0.5"><ResourceIcon kind="pearls" size={11} />{upCost.pearl}</span>
                                     )}
                                   </button>
                                 ) : (

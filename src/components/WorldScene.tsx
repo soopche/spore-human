@@ -56,6 +56,7 @@ import {
   RESOURCE_PICKUP_RADIUS_M,
   RESOURCE_PICKUP_RADIUS_VEHICLE_M,
   ResourceInteractCandidate,
+  formatTreeRegrowStatus,
   pickBestResourceCandidate,
   resolveInteractPriority,
 } from '../core/interactPriority';
@@ -7409,14 +7410,16 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           showToast(`${ally.name} уже достиг максимального уровня (${maxLvl}/${maxLvl})!`);
           return;
         }
+        const pearlCost = cost.pearl ?? 0;
         if (
           state.dnaPoints < cost.dna ||
           state.campResources.wood < cost.wood ||
           state.campResources.stone < cost.stone ||
-          state.campResources.ore < cost.ore
+          state.campResources.ore < cost.ore ||
+          state.inventory.pearls < pearlCost
         ) {
           showToast(
-            `Для прокачки нужно: ${cost.dna} ДНК, ${cost.wood} дер.${cost.stone > 0 ? `, ${cost.stone} кам.` : ''}${cost.ore > 0 ? `, ${cost.ore} руды` : ''}`,
+            `Для прокачки нужно: ${cost.dna} ДНК, ${cost.wood} дер.${cost.stone > 0 ? `, ${cost.stone} кам.` : ''}${cost.ore > 0 ? `, ${cost.ore} руды` : ''}${pearlCost > 0 ? `, ${pearlCost} жемч.` : ''}`,
             3.2
           );
           return;
@@ -7425,6 +7428,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         state.campResources.wood -= cost.wood;
         state.campResources.stone -= cost.stone;
         state.campResources.ore -= cost.ore;
+        if (pearlCost > 0) state.inventory.pearls -= pearlCost;
         const prevVisualTier = getAllyVisualTier(ally.level, ally.upgradeTier);
         ally.level = Math.min(maxLvl, ally.level + 1);
         ally.xp = 0;
@@ -12779,15 +12783,18 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
               if (syncSpd > 0.15 || w.isAquatic || w.isFlying) {
                 w.walkPhase += Math.max(1.2, syncSpd) * dt * (w.isFlying ? 3.8 : 2.5 / Math.sqrt(w.baseScale));
               }
-              animateWildCreatureRig(w, {
-                archetype: w.archetype,
-                phase: w.walkPhase,
-                moveSpeed: syncSpd,
-                isFlying: w.isFlying,
-                isAquatic: w.isAquatic,
-                state: w.state,
-                elapsed,
-              });
+              const camDistSq = w.pos.distanceToSquared(camera.position);
+              if (camDistSq <= 70 * 70 || (gfxFrameTick % 3) === 0) {
+                animateWildCreatureRig(w, {
+                  archetype: w.archetype,
+                  phase: w.walkPhase,
+                  moveSpeed: syncSpd,
+                  isFlying: w.isFlying,
+                  isAquatic: w.isAquatic,
+                  state: w.state,
+                  elapsed,
+                });
+              }
             }
           }
           continue;
@@ -13121,15 +13128,18 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
           w.walkPhase += Math.max(1.2, moveSpd) * dt * (w.isFlying ? 3.8 : 2.5 / Math.sqrt(w.baseScale));
         }
         if (w.root.visible) {
-          animateWildCreatureRig(w, {
-            archetype: w.archetype,
-            phase: w.walkPhase,
-            moveSpeed: moveSpd,
-            isFlying: w.isFlying,
-            isAquatic: w.isAquatic,
-            state: w.state,
-            elapsed,
-          });
+          const camDistSq = w.pos.distanceToSquared(camera.position);
+          if (camDistSq <= 70 * 70 || (gfxFrameTick % 3) === 0) {
+            animateWildCreatureRig(w, {
+              archetype: w.archetype,
+              phase: w.walkPhase,
+              moveSpeed: moveSpd,
+              isFlying: w.isFlying,
+              isAquatic: w.isAquatic,
+              state: w.state,
+              elapsed,
+            });
+          }
         }
       }
 
@@ -13144,7 +13154,7 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
         water.update(elapsed, sunFactor);
       }
       worldProps.updateFish(dt, elapsed, playerPos, Math.min(vision.effectiveRangeMeters, drawCaps.entityCullDist));
-      worldProps.updateFlora(dt);
+      worldProps.updateFlora(dt, { animateTreeGrowth: activeGfx.animateTreeGrowth });
 
       let anyParticleUpdated = false;
       for (let i = 0; i < PARTICLE_COUNT; i++) {
@@ -13443,7 +13453,16 @@ export const WorldScene: React.FC<WorldSceneProps> = ({
 
         // Inspect Nearby Resources (10 Tree Species, Logs, Iron Ore Veins, Pearl Shells), Fruits, Stones, Fish
         for (const r of worldProps.resourceNodes) {
-          if (r.collected) continue;
+          if (r.collected) {
+            if (r.subtype === 'tree' && r.respawnTimer > 0) {
+              considerLook(r.position.x, r.position.y + 0.85, r.position.z, 12, 0.24, {
+                title: r.label,
+                subtitle: formatTreeRegrowStatus(r.respawnTimer),
+                color: '#86efac',
+              });
+            }
+            continue;
+          }
           const sub =
             r.subtype === 'tree'
               ? `Рубка (${r.hitsTaken}/${r.maxHits}) · +${r.yieldAmount} дер.`

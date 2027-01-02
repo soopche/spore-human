@@ -174,6 +174,7 @@ export interface SquadRecruitCost {
   wood: number;
   stone: number;
   ore: number;
+  pearl?: number;
 }
 
 /**
@@ -618,8 +619,7 @@ export function getAllyUpgradeCost(
 /**
  * Direct level upgrade cost in Camp Modal:
  * - Regular warriors, mercenaries, vassals, and City Guard: levels 1 -> 20.
- * - Immortal Commander («Полководец»): levels 1 -> 30.
- * Uses a soft tapering step curve above Lv 10 and Lv 20 so late-game upgrades stay fair.
+ * - Immortal Commander («Полководец»): levels 1 -> 30, requires Pearls, and becomes noticeably harder after Lv 15.
  */
 export function getAllyLevelUpgradeCost(
   currentLevel: number,
@@ -633,11 +633,38 @@ export function getAllyLevelUpgradeCost(
     Math.min(step - 1, 9) +
     Math.min(Math.max(0, step - 10), 10) * 0.6 +
     Math.max(0, step - 20) * 0.4;
+
+  const baseDna = (isCommander ? 36 : 28) + softStep * (isCommander ? 14 : 11);
+  const baseWood = 4 + softStep * 1.8;
+  const baseStone = step >= 2 ? 2 + softStep * 1.3 : 0;
+  const baseOre = step >= 4 ? Math.max(1, (softStep - 2) * 1.6) : 0;
+
+  if (!isCommander) {
+    return {
+      dna: Math.round(baseDna),
+      wood: Math.round(baseWood),
+      stone: Math.round(baseStone),
+      ore: Math.round(baseOre),
+    };
+  }
+
+  // Immortal Commander requires Pearls on every level-up, and ramps steeply after Lv 15 (15->16 .. 29->30)
+  const over15 = Math.max(0, step - 14);
+  const extraDna = over15 > 0 ? over15 * 22 + over15 * over15 * 1.8 : 0;
+  const extraWood = over15 > 0 ? over15 * 5 + over15 * over15 * 0.42 : 0;
+  const extraStone = over15 > 0 ? over15 * 4 + over15 * over15 * 0.34 : 0;
+  const extraOre = over15 > 0 ? over15 * 3.2 + over15 * over15 * 0.28 : 0;
+  const pearl =
+    over15 > 0
+      ? 3 + Math.round(over15 * 0.9 + over15 * over15 * 0.04)
+      : Math.max(1, Math.ceil(step / 5));
+
   return {
-    dna: Math.round((isCommander ? 36 : 28) + softStep * (isCommander ? 14 : 11)),
-    wood: Math.round(4 + softStep * 1.8),
-    stone: step >= 2 ? Math.round(2 + softStep * 1.3) : 0,
-    ore: step >= 4 ? Math.round(Math.max(1, (softStep - 2) * 1.6)) : 0,
+    dna: Math.round(baseDna + extraDna),
+    wood: Math.round(baseWood + extraWood),
+    stone: Math.round(baseStone + extraStone),
+    ore: Math.round(baseOre + extraOre),
+    pearl,
   };
 }
 

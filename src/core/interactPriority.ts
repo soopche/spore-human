@@ -25,6 +25,13 @@ export interface TreeSpeciesSpec {
   scaleRange: [number, number];
 }
 
+/** Exact 3-minute (180 seconds) regrowth duration for every felled standing tree. */
+export const TREE_RESPAWN_SEC = 180;
+/** Initial visible scale of a regrowing sapling right after felling when animateTreeGrowth is enabled. */
+export const TREE_SAPLING_MIN_SCALE = 0.18;
+/** Throttled matrix update interval (4x/sec) for active regrowing saplings. */
+export const TREE_GROWTH_TICK_SEC = 0.25;
+
 export const TREE_SPECIES_CATALOG: readonly TreeSpeciesSpec[] = [
   {
     id: 'oak',
@@ -33,7 +40,7 @@ export const TREE_SPECIES_CATALOG: readonly TreeSpeciesSpec[] = [
     biomes: ['forest', 'plains'],
     maxHits: 4,
     woodYield: 4,
-    respawnSec: 156,
+    respawnSec: TREE_RESPAWN_SEC,
     scaleRange: [1.05, 1.38],
   },
   {
@@ -43,7 +50,7 @@ export const TREE_SPECIES_CATALOG: readonly TreeSpeciesSpec[] = [
     biomes: ['forest', 'mountains'],
     maxHits: 4,
     woodYield: 4,
-    respawnSec: 150,
+    respawnSec: TREE_RESPAWN_SEC,
     scaleRange: [1.05, 1.36],
   },
   {
@@ -53,7 +60,7 @@ export const TREE_SPECIES_CATALOG: readonly TreeSpeciesSpec[] = [
     biomes: ['mountains', 'forest'],
     maxHits: 3,
     woodYield: 3,
-    respawnSec: 132,
+    respawnSec: TREE_RESPAWN_SEC,
     scaleRange: [0.95, 1.24],
   },
   {
@@ -63,7 +70,7 @@ export const TREE_SPECIES_CATALOG: readonly TreeSpeciesSpec[] = [
     biomes: ['plains', 'forest'],
     maxHits: 3,
     woodYield: 3,
-    respawnSec: 126,
+    respawnSec: TREE_RESPAWN_SEC,
     scaleRange: [0.92, 1.2],
   },
   {
@@ -73,7 +80,7 @@ export const TREE_SPECIES_CATALOG: readonly TreeSpeciesSpec[] = [
     biomes: ['beach'],
     maxHits: 3,
     woodYield: 3,
-    respawnSec: 132,
+    respawnSec: TREE_RESPAWN_SEC,
     scaleRange: [0.96, 1.28],
   },
   {
@@ -83,7 +90,7 @@ export const TREE_SPECIES_CATALOG: readonly TreeSpeciesSpec[] = [
     biomes: ['lakeside', 'beach'],
     maxHits: 5,
     woodYield: 4,
-    respawnSec: 162,
+    respawnSec: TREE_RESPAWN_SEC,
     scaleRange: [1.04, 1.3],
   },
   {
@@ -93,7 +100,7 @@ export const TREE_SPECIES_CATALOG: readonly TreeSpeciesSpec[] = [
     biomes: ['plains', 'mountains'],
     maxHits: 2,
     woodYield: 2,
-    respawnSec: 108,
+    respawnSec: TREE_RESPAWN_SEC,
     scaleRange: [0.92, 1.22],
   },
   {
@@ -103,7 +110,7 @@ export const TREE_SPECIES_CATALOG: readonly TreeSpeciesSpec[] = [
     biomes: ['plains', 'forest'],
     maxHits: 5,
     woodYield: 4,
-    respawnSec: 174,
+    respawnSec: TREE_RESPAWN_SEC,
     scaleRange: [1.08, 1.32],
   },
   {
@@ -113,7 +120,7 @@ export const TREE_SPECIES_CATALOG: readonly TreeSpeciesSpec[] = [
     biomes: ['plains', 'lakeside', 'forest'],
     maxHits: 2,
     woodYield: 2,
-    respawnSec: 114,
+    respawnSec: TREE_RESPAWN_SEC,
     scaleRange: [0.88, 1.14],
   },
   {
@@ -123,7 +130,7 @@ export const TREE_SPECIES_CATALOG: readonly TreeSpeciesSpec[] = [
     biomes: ['forest', 'plains'],
     maxHits: 3,
     woodYield: 3,
-    respawnSec: 126,
+    respawnSec: TREE_RESPAWN_SEC,
     scaleRange: [0.94, 1.22],
   },
 ] as const;
@@ -135,6 +142,21 @@ export const TREE_SPECIES_BY_ID: Record<TreeSpeciesId, TreeSpeciesSpec> = TREE_S
   },
   {} as Record<TreeSpeciesId, TreeSpeciesSpec>,
 );
+
+/** Formats remaining tree regrowth seconds as compact crosshair tooltip «Вырастет · М:СС». */
+export function formatTreeRegrowStatus(remainingSec: number): string {
+  const sec = Math.max(0, Math.ceil(remainingSec));
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `Вырастет · ${m}:${String(s).padStart(2, '0')}`;
+}
+
+/** Pure sapling scale progression from TREE_SAPLING_MIN_SCALE (0.18) up to 1.0 over totalSec (180s). */
+export function computeSaplingScale(remainingSec: number, totalSec = TREE_RESPAWN_SEC): number {
+  const safeTotal = Math.max(1, totalSec);
+  const t = Math.max(0, Math.min(1, 1 - remainingSec / safeTotal));
+  return TREE_SAPLING_MIN_SCALE + (1 - TREE_SAPLING_MIN_SCALE) * t;
+}
 
 /** Default on-foot pickup/interact radius for resources (stone, ore, pearl, log, tree, fruit). */
 export const RESOURCE_PICKUP_RADIUS_M = 3.4;

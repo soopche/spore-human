@@ -10,9 +10,12 @@ import {
   groundHeightAt,
 } from './terrain';
 import {
+  TREE_GROWTH_TICK_SEC,
+  TREE_RESPAWN_SEC,
   TREE_SPECIES_BY_ID,
   type TreeSizeClass,
   type TreeSpeciesId,
+  computeSaplingScale,
   selectTreeSpeciesForZone,
   stepHarvestStrike,
 } from '../core/interactPriority';
@@ -98,7 +101,7 @@ export interface WorldPropsBundle {
   hitStoneNode: (node: StoneNode) => HitNodeResult;
   hitResourceNode: (node: ResourceNode) => HitNodeResult;
   updateFish: (dt: number, elapsed: number, playerPos?: THREE.Vector3, visionRange?: number) => void;
-  updateFlora: (dt: number) => void;
+  updateFlora: (dt: number, opts?: { animateTreeGrowth?: boolean }) => void;
   setDecorVisible: (visible: boolean) => void;
   dispose: () => void;
 }
@@ -784,11 +787,11 @@ export function buildWorldProps(opts?: { compact?: boolean; includeStaticNest?: 
   const discCanopyInst = makeInst(discCanopyGeo, foliageMat, discCanopyCap, true, true);
   const flameCanopyInst = makeInst(flameCanopyGeo, foliageMat, flameCanopyCap, true, true);
   const palmFrondInst = makeInst(palmFrondGeo, palmFrondMat, palmFrondCap, true, true);
-  const palmCoconutInst = makeInst(palmCoconutGeo, palmCoconutMat, palmCoconutCap, false, true);
-  const willowDrapeInst = makeInst(willowDrapeGeo, foliageMat, willowDrapeCap, false, true);
+  const palmCoconutInst = makeInst(palmCoconutGeo, palmCoconutMat, palmCoconutCap, false, false);
+  const willowDrapeInst = makeInst(willowDrapeGeo, foliageMat, willowDrapeCap, false, false);
 
-  const stumpInst = makeInst(stumpGeo, darkBarkMat, treePlacements.length, false, true);
-  const stumpTopInst = makeInst(stumpTopGeo, stumpTopMat, treePlacements.length, false, true);
+  const stumpInst = makeInst(stumpGeo, darkBarkMat, treePlacements.length, false, false);
+  const stumpTopInst = makeInst(stumpTopGeo, stumpTopMat, treePlacements.length, false, false);
 
   let darkTrunkCursor = 0;
   let birchTrunkCursor = 0;
@@ -1584,8 +1587,8 @@ export function buildWorldProps(opts?: { compact?: boolean; includeStaticNest?: 
   disposableMats.push(oreGraphiteMat, oreRustMat, oreSteelMat);
 
   const oreGraphiteInst = makeInst(oreGraphiteGeo, oreGraphiteMat, oreSpecs.length, true, true);
-  const oreRustInst = makeInst(oreRustSpikeGeo, oreRustMat, oreSpecs.length * 2, false, true);
-  const oreSteelInst = makeInst(oreSteelVeinGeo, oreSteelMat, oreSpecs.length * 2, false, true);
+  const oreRustInst = makeInst(oreRustSpikeGeo, oreRustMat, oreSpecs.length * 2, false, false);
+  const oreSteelInst = makeInst(oreSteelVeinGeo, oreSteelMat, oreSpecs.length * 2, false, false);
 
   let rustCursor = 0;
   let steelCursor = 0;
@@ -1930,15 +1933,77 @@ export function buildWorldProps(opts?: { compact?: boolean; includeStaticNest?: 
     stoneInst.instanceMatrix.needsUpdate = true;
   };
 
+  // Pre-allocated scratch matrices for zero-GC tree/deposit shake & sapling growth animation!
+  const _fDummy = new THREE.Object3D();
+  const _pivotToOrigin = new THREE.Matrix4();
+  const _pivotBack = new THREE.Matrix4();
+  const _shakeRot = new THREE.Matrix4();
+  const _shakeTransform = new THREE.Matrix4();
+  const _shakeFinal = new THREE.Matrix4();
+
+  // Active set of felled trees regrowing over exactly 180s (avoids scanning all trees every frame)
+  const regrowingTrees = new Set<ResourceNode>();
+  let lastAnimateTreeGrowth = false;
+  let treeGrowTickAccum = 0;
+
+  const applySaplingScaleToTree = (node: ResourceNode, scale: number) => {
+    const parts = resourcePartsMap.get(node);
+    if (!parts || parts.length === 0) return;
+    const p0 = parts[0];
+    _pivotToOrigin.makeTranslation(-p0.pivotX, -p0.pivotY, -p0.pivotZ);
+    _shakeRot.makeScale(scale, scale, scale);
+    _pivotBack.makeTranslation(p0.pivotX, p0.pivotY, p0.pivotZ);
+    _shakeTransform.copy(_pivotBack).multiply(_shakeRot).multiply(_pivotToOrigin);
+    for (const p of parts) {
+      _shakeFinal.copy(_shakeTransform).multiply(p.baseMatrix);
+      p.mesh.setMatrixAt(p.index, _shakeFinal);
+      dirtyMeshes.add(p.mesh);
+    }
+    const stump = treeStumpMap.get(node);
+    if (stump) {
+      stumpInst.setMatrixAt(stump.stumpIdx, hiddenMat);
+      stumpTopInst.setMatrixAt(stump.stumpIdx, hiddenMat);
+      dirtyMeshes.add(stumpInst);
+      dirtyMeshes.add(stumpTopInst);
+    }
+  };
+
+  const applyStaticStumpToTree = (node: ResourceNode) => {
+    const parts = resourcePartsMap.get(node);
+    if (parts) {
+      for (const p of parts) {
+        p.mesh.setMatrixAt(p.index, hiddenMat);
+        dirtyMeshes.add(p.mesh);
+      }
+    }
+    const stump = treeStumpMap.get(node);
+    if (stump) {
+      stumpInst.setMatrixAt(stump.stumpIdx, stump.baseMatrix);
+      stumpTopInst.setMatrixAt(stump.stumpIdx, stump.topMatrix);
+      dirtyMeshes.add(stumpInst);
+      dirtyMeshes.add(stumpTopInst);
+    }
+  };
+
   const markResourceCollected = (node: ResourceNode) => {
     node.collected = true;
     node.hitsTaken = 0;
     node.shakeTimer = 0;
     shakingResources.delete(node);
 
-    if (node.subtype === 'tree' && node.speciesId) {
-      node.respawnTimer = TREE_SPECIES_BY_ID[node.speciesId].respawnSec; // 108..174s (~2–3 min!)
-    } else if (node.subtype === 'pearl_shell') {
+    if (node.subtype === 'tree') {
+      node.respawnTimer = TREE_RESPAWN_SEC; // Exact 3-minute (180s) tree regrowth!
+      regrowingTrees.add(node);
+      if (lastAnimateTreeGrowth) {
+        applySaplingScaleToTree(node, computeSaplingScale(node.respawnTimer, TREE_RESPAWN_SEC));
+      } else {
+        applyStaticStumpToTree(node);
+      }
+      flushDirtyMeshes();
+      return;
+    }
+
+    if (node.subtype === 'pearl_shell') {
       node.respawnTimer = 225; // 3x rarer/slower pearl respawn (~3.75 min!)
     } else if (node.subtype === 'ore_deposit') {
       node.respawnTimer = 138; // 3x slower iron ore vein respawn (~2.3 min!)
@@ -1952,14 +2017,6 @@ export function buildWorldProps(opts?: { compact?: boolean; includeStaticNest?: 
         p.mesh.setMatrixAt(p.index, hiddenMat);
         dirtyMeshes.add(p.mesh);
       }
-    }
-    // Reveal cut tree stump cleanly when a standing tree is felled!
-    const stump = treeStumpMap.get(node);
-    if (stump) {
-      stumpInst.setMatrixAt(stump.stumpIdx, stump.baseMatrix);
-      stumpTopInst.setMatrixAt(stump.stumpIdx, stump.topMatrix);
-      dirtyMeshes.add(stumpInst);
-      dirtyMeshes.add(stumpTopInst);
     }
     flushDirtyMeshes();
   };
@@ -1987,14 +2044,6 @@ export function buildWorldProps(opts?: { compact?: boolean; includeStaticNest?: 
     }
     return { depleted: res.depleted, hitsTaken: res.hitsTaken, maxHits: res.maxHits };
   };
-
-  // Pre-allocated scratch matrices for zero-GC tree/deposit shake animation!
-  const _fDummy = new THREE.Object3D();
-  const _pivotToOrigin = new THREE.Matrix4();
-  const _pivotBack = new THREE.Matrix4();
-  const _shakeRot = new THREE.Matrix4();
-  const _shakeTransform = new THREE.Matrix4();
-  const _shakeFinal = new THREE.Matrix4();
 
   const updateFish = (dt: number, elapsed: number, playerPos?: THREE.Vector3, visionRange = 140) => {
     const cullRangeSq = Math.pow(Math.max(55, visionRange + 26), 2);
@@ -2090,7 +2139,11 @@ export function buildWorldProps(opts?: { compact?: boolean; includeStaticNest?: 
     fishTailMesh.instanceMatrix.needsUpdate = true;
   };
 
-  const updateFlora = (dt: number) => {
+  const updateFlora = (dt: number, opts?: { animateTreeGrowth?: boolean }) => {
+    const animateTreeGrowth = Boolean(opts?.animateTreeGrowth);
+    const growthModeChanged = animateTreeGrowth !== lastAnimateTreeGrowth;
+    lastAnimateTreeGrowth = animateTreeGrowth;
+
     // 1. Fruit regrow
     let fruitDirty = false;
     for (const node of fruitNodes) {
@@ -2144,43 +2197,53 @@ export function buildWorldProps(opts?: { compact?: boolean; includeStaticNest?: 
     }
     if (stoneDirty) stoneInst.instanceMatrix.needsUpdate = true;
 
-    // 3. Tree / log / ore / pearl respawn (with visible sapling regrowth during the last 30s for felled trees!)
-    const TREE_SAPLING_GROW_SEC = 30;
+    // 3A. Non-tree resource respawn (fallen logs, iron ore veins/chunks, rare pearls)
     for (const r of resourceNodes) {
-      if (r.collected) {
-        r.respawnTimer -= dt;
+      if (!r.collected || r.subtype === 'tree') continue;
+      r.respawnTimer -= dt;
+      if (r.respawnTimer <= 0) {
+        r.collected = false;
+        r.hitsTaken = 0;
         const parts = resourcePartsMap.get(r);
-        const stump = treeStumpMap.get(r);
+        if (parts) {
+          for (const p of parts) {
+            p.mesh.setMatrixAt(p.index, p.baseMatrix);
+            dirtyMeshes.add(p.mesh);
+          }
+        }
+      }
+    }
 
+    // 3B. Exact 3-minute (180s) standing tree regrowth (active set only!)
+    if (regrowingTrees.size > 0) {
+      // Immediately switch visual representation if the user toggles animateTreeGrowth mid-regrowth
+      if (growthModeChanged) {
+        treeGrowTickAccum = 0;
+        for (const r of regrowingTrees) {
+          if (animateTreeGrowth) {
+            applySaplingScaleToTree(r, computeSaplingScale(r.respawnTimer, TREE_RESPAWN_SEC));
+          } else {
+            applyStaticStumpToTree(r);
+          }
+        }
+      }
+
+      // Tick regrowth timers & restore mature full-size trees when 180s completes
+      for (const r of regrowingTrees) {
+        r.respawnTimer -= dt;
         if (r.respawnTimer <= 0) {
           r.collected = false;
           r.hitsTaken = 0;
+          r.respawnTimer = 0;
+          regrowingTrees.delete(r);
+          const parts = resourcePartsMap.get(r);
           if (parts) {
             for (const p of parts) {
               p.mesh.setMatrixAt(p.index, p.baseMatrix);
               dirtyMeshes.add(p.mesh);
             }
           }
-          if (stump) {
-            stumpInst.setMatrixAt(stump.stumpIdx, hiddenMat);
-            stumpTopInst.setMatrixAt(stump.stumpIdx, hiddenMat);
-            dirtyMeshes.add(stumpInst);
-            dirtyMeshes.add(stumpTopInst);
-          }
-        } else if (r.subtype === 'tree' && r.respawnTimer <= TREE_SAPLING_GROW_SEC && parts && parts.length > 0) {
-          // Smoothly grow young sapling from 20% -> 100% over the last 30s before becoming mature & choppable!
-          const growT = THREE.MathUtils.clamp(1 - r.respawnTimer / TREE_SAPLING_GROW_SEC, 0, 1);
-          const saplingScale = 0.2 + growT * 0.8;
-          const p0 = parts[0];
-          _pivotToOrigin.makeTranslation(-p0.pivotX, -p0.pivotY, -p0.pivotZ);
-          _shakeRot.makeScale(saplingScale, saplingScale, saplingScale);
-          _pivotBack.makeTranslation(p0.pivotX, p0.pivotY, p0.pivotZ);
-          _shakeTransform.copy(_pivotBack).multiply(_shakeRot).multiply(_pivotToOrigin);
-          for (const p of parts) {
-            _shakeFinal.copy(_shakeTransform).multiply(p.baseMatrix);
-            p.mesh.setMatrixAt(p.index, _shakeFinal);
-            dirtyMeshes.add(p.mesh);
-          }
+          const stump = treeStumpMap.get(r);
           if (stump) {
             stumpInst.setMatrixAt(stump.stumpIdx, hiddenMat);
             stumpTopInst.setMatrixAt(stump.stumpIdx, hiddenMat);
@@ -2189,6 +2252,21 @@ export function buildWorldProps(opts?: { compact?: boolean; includeStaticNest?: 
           }
         }
       }
+
+      // Mode animateTreeGrowth === true: throttle sapling scale updates to 4x/sec (every 0.25s) on regrowingTrees only
+      if (animateTreeGrowth && regrowingTrees.size > 0) {
+        treeGrowTickAccum += dt;
+        if (treeGrowTickAccum >= TREE_GROWTH_TICK_SEC) {
+          treeGrowTickAccum %= TREE_GROWTH_TICK_SEC;
+          for (const r of regrowingTrees) {
+            applySaplingScaleToTree(r, computeSaplingScale(r.respawnTimer, TREE_RESPAWN_SEC));
+          }
+        }
+      } else if (!animateTreeGrowth) {
+        treeGrowTickAccum = 0;
+      }
+    } else {
+      treeGrowTickAccum = 0;
     }
 
     // 4. Active tree/ore shudder animation (only runs for the 1–2 actively struck nodes!)

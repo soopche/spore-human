@@ -10,7 +10,12 @@ import {
 } from './ammoSystem';
 import {
   RESOURCE_PICKUP_RADIUS_M,
+  TREE_GROWTH_TICK_SEC,
+  TREE_RESPAWN_SEC,
+  TREE_SAPLING_MIN_SCALE,
   TREE_SPECIES_CATALOG,
+  computeSaplingScale,
+  formatTreeRegrowStatus,
   pickBestResourceCandidate,
   resolveInteractPriority,
   selectTreeSpeciesForZone,
@@ -5889,8 +5894,84 @@ test('selectTreeSpeciesForZone creates cohesive biome groves (beach palms, lakes
   );
 });
 
+test('Tree regrowth takes exactly 180s across all 10 species with compact M:SS tooltip and smooth 0.18->1.0 sapling curve', () => {
+  assert.equal(TREE_RESPAWN_SEC, 180);
+  assert.equal(TREE_SAPLING_MIN_SCALE, 0.18);
+  assert.equal(TREE_GROWTH_TICK_SEC, 0.25);
 
+  for (const spec of TREE_SPECIES_CATALOG) {
+    assert.equal(spec.respawnSec, 180, `Tree ${spec.id} must regrow in exactly 180s`);
+  }
 
+  assert.equal(formatTreeRegrowStatus(180), 'Вырастет · 3:00');
+  assert.equal(formatTreeRegrowStatus(164.2), 'Вырастет · 2:45');
+  assert.equal(formatTreeRegrowStatus(5), 'Вырастет · 0:05');
+  assert.equal(formatTreeRegrowStatus(0), 'Вырастет · 0:00');
 
+  assert.ok(Math.abs(computeSaplingScale(180, 180) - 0.18) < 1e-6);
+  assert.ok(Math.abs(computeSaplingScale(90, 180) - 0.59) < 1e-6);
+  assert.ok(Math.abs(computeSaplingScale(0, 180) - 1.0) < 1e-6);
+});
 
+test('animateTreeGrowth defaults to false across all 4 graphics presets and persists through normalization', () => {
+  for (const id of ['potato', 'low', 'medium', 'high'] as const) {
+    assert.equal(GRAPHICS_PRESETS[id].settings.animateTreeGrowth, false, `Preset ${id} must default animateTreeGrowth to false`);
+    assert.equal(applyGraphicsPreset(id).animateTreeGrowth, false);
+  }
 
+  // Legacy saved settings without animateTreeGrowth safely default to false and match preset
+  const legacyMedium = normalizeGraphicsSettings({
+    resolutionScale: 1.25,
+    drawDistance: 'far',
+    shadows: 'medium',
+    simplifiedAnimations: false,
+    effectsDetail: 'medium',
+    showFoliageDecor: true,
+    fpsCap: 60,
+  });
+  assert.equal(legacyMedium.animateTreeGrowth, false);
+  assert.equal(legacyMedium.preset, 'medium');
+
+  // Enabling animateTreeGrowth preserves true and marks preset as custom
+  const customEnabled = normalizeGraphicsSettings({
+    ...applyGraphicsPreset('medium'),
+    animateTreeGrowth: true,
+  });
+  assert.equal(customEnabled.animateTreeGrowth, true);
+  assert.equal(customEnabled.preset, 'custom');
+  assert.equal(detectMatchingPreset(customEnabled), 'custom');
+});
+
+test('Commander level upgrades require Pearls and scale noticeably steeper after Lv 15 while regular allies need 0 Pearls', () => {
+  // Regular warriors require 0 pearls at all levels
+  for (const lvl of [1, 5, 14, 15, 19]) {
+    const regCost = getAllyLevelUpgradeCost(lvl, false);
+    assert.ok(regCost !== null);
+    assert.equal(regCost.pearl ?? 0, 0, `Regular ally Lv ${lvl} must not require pearls`);
+  }
+
+  // Commanders require Pearls on every level-up (1..29)
+  const cmdLv1 = getAllyLevelUpgradeCost(1, true)!;
+  const cmdLv10 = getAllyLevelUpgradeCost(10, true)!;
+  const cmdLv14 = getAllyLevelUpgradeCost(14, true)!;
+  const cmdLv15 = getAllyLevelUpgradeCost(15, true)!;
+  const cmdLv20 = getAllyLevelUpgradeCost(20, true)!;
+  const cmdLv29 = getAllyLevelUpgradeCost(29, true)!;
+
+  assert.ok((cmdLv1.pearl ?? 0) >= 1, 'Commander Lv 1->2 must require at least 1 pearl');
+  assert.ok((cmdLv10.pearl ?? 0) > (cmdLv1.pearl ?? 0), 'Commander pearl cost should grow with level');
+  assert.ok((cmdLv15.pearl ?? 0) > (cmdLv14.pearl ?? 0), 'Commander Lv 15->16 must increase pearl requirement');
+
+  // Steep post-Lv15 resource ramp: step jump 14->15->16 and 15->20->29 must be significantly steeper than pre-15
+  const pre15WoodJump = cmdLv14.wood - getAllyLevelUpgradeCost(13, true)!.wood;
+  const post15WoodJump = cmdLv15.wood - cmdLv14.wood;
+  assert.ok(
+    post15WoodJump > pre15WoodJump * 2,
+    `Expected post-Lv15 wood step jump (${post15WoodJump}) to exceed 2x pre-15 jump (${pre15WoodJump})`
+  );
+  assert.ok(cmdLv20.wood >= cmdLv14.wood * 2.5, 'Commander Lv 20->21 wood cost should be much steeper after Lv 15');
+  assert.ok(cmdLv20.stone >= cmdLv14.stone * 2.5, 'Commander Lv 20->21 stone cost should be much steeper after Lv 15');
+  assert.ok(cmdLv20.ore >= cmdLv14.ore * 2.5, 'Commander Lv 20->21 ore cost should be much steeper after Lv 15');
+  assert.ok((cmdLv29.pearl ?? 0) >= 15, `Commander Lv 29->30 pearl cost should be substantial, got ${cmdLv29.pearl}`);
+  assert.ok(cmdLv29.wood >= 150 && cmdLv29.ore >= 100, 'Commander Lv 29->30 should be a demanding late-game upgrade');
+});

@@ -63,6 +63,7 @@ export const GraphicsSettingsModal: React.FC<GraphicsSettingsModalProps> = ({
       simplifiedAnimations: partial.simplifiedAnimations ?? settings.simplifiedAnimations,
       effectsDetail: partial.effectsDetail ?? settings.effectsDetail,
       showFoliageDecor: partial.showFoliageDecor ?? settings.showFoliageDecor,
+      animateTreeGrowth: partial.animateTreeGrowth ?? settings.animateTreeGrowth,
       fpsCap: partial.fpsCap ?? settings.fpsCap,
     };
     const next = writeGraphicsSettings({
@@ -311,6 +312,25 @@ export const GraphicsSettingsModal: React.FC<GraphicsSettingsModalProps> = ({
               </div>
               <p className="text-[10px] opacity-80 mt-0.5 leading-snug">
                 Убирает лишние декоративные валуны и камыши, оставляя все ресурсы.
+              </p>
+            </button>
+
+            <button
+              type="button"
+              data-testid="graphics-toggle-tree-growth"
+              onClick={() => commit({ animateTreeGrowth: !settings.animateTreeGrowth })}
+              className={`sm:col-span-2 rounded-xl border px-3 py-2 text-left transition cursor-pointer ${
+                settings.animateTreeGrowth
+                  ? 'bg-teal-500/20 border-teal-400/50 text-teal-100'
+                  : 'bg-white/5 border-white/10 text-stone-300 hover:bg-white/10'
+              }`}
+            >
+              <div className="flex items-center justify-between text-[11px] font-bold">
+                <span>Плавный рост деревьев</span>
+                <span>{settings.animateTreeGrowth ? 'ВКЛ' : 'ВЫКЛ'}</span>
+              </div>
+              <p className="text-[10px] opacity-80 mt-0.5 leading-snug">
+                Саженцы плавно растут 3 мин (выкл = быстрее FPS)
               </p>
             </button>
           </div>
